@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/render", "crates/preview"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+authors = ["Playvas"]
+license = "GPL-3.0-or-later"
+repository = "https://github.com/devplayvas/playvas-calendar"
+publish = false
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
+
+[profile.test]
+opt-level = 2

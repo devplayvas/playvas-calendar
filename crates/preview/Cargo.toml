@@ -1,0 +1,13 @@
+[package]
+name = "playvas-calendar-preview"
+description = "Renders the calendar at any size without a window"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+playvas-calendar-core = { path = "../core" }
+playvas-calendar-render = { path = "../render" }

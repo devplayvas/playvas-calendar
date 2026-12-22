@@ -1,0 +1,18 @@
+/target
+*.log
+.env
+.env.*
+!.env.example
+*.keystore
+*.jks
+*.p8
+*.p12
+*.pfx
+client_secret*.json
+.xwin-cache
+
+# Local notes (not part of the public repository)
+CLAUDE.md
+.claude/
+docs/internal/
+/dist

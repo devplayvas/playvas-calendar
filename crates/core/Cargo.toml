@@ -1,0 +1,12 @@
+[package]
+name = "playvas-calendar-core"
+description = "Dates, Korean holidays and the size-dependent layout"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+unicode-segmentation = "1.14.0"

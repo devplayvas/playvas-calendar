@@ -1,0 +1,115 @@
+//! Clock, monitors, the notification area and starting with Windows.
+use playvas_calendar_core::{date::Date, place::Area};
+use playvas_calendar_render::{Canvas, Fonts, Picture};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::{Registry::*, SystemInformation::GetLocalTime};
+use windows::Win32::UI::{HiDpi::*, Shell::*, WindowsAndMessaging::*};
+use windows::core::*;
+
+pub const TRAY: u32 = WM_APP + 1;
+
+pub fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
+
+pub fn message(owner: Option<HWND>, text: &str) {
+    unsafe { MessageBoxW(owner, &HSTRING::from(text), w!("Playvas Calendar"), MB_OK | MB_ICONWARNING); }
+}
+
+/// Today, and the milliseconds until tomorrow.
+pub fn now() -> (Date, u32) {
+    let t = unsafe { GetLocalTime() };
+    let today = Date::new(t.wYear as i32, t.wMonth as u32, t.wDay as u32).unwrap_or(Date::from_number(0));
+    let passed = ((t.wHour as u32 * 60 + t.wMinute as u32) * 60 + t.wSecond as u32) * 1000 + t.wMilliseconds as u32;
+    (today, 86_400_000u32.saturating_sub(passed))
+}
+
+pub fn area(r: &RECT) -> Area { Area { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top } }
+
+/// Work areas of all monitors, the primary one first.
+pub fn work_areas() -> Vec<Area> {
+    unsafe extern "system" fn add(m: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) -> BOOL { unsafe {
+        let list = &mut *(list.0 as *mut Vec<(bool, Area)>);
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetMonitorInfoW(m, &mut info).as_bool() { list.push((info.dwFlags & MONITORINFOF_PRIMARY == 0, area(&info.rcWork))) }
+        true.into()
+    } }
+    let mut list: Vec<(bool, Area)> = Vec::new();
+    unsafe { let _ = EnumDisplayMonitors(None, None, Some(add), LPARAM(&mut list as *mut _ as isize)); }
+    list.sort_by_key(|m| m.0);
+    list.into_iter().map(|m| m.1).collect()
+}
+
+/// Top-down 32-bit bitmap filled with the picture.
+pub fn bitmap(p: &Picture) -> Result<HBITMAP> { unsafe {
+    let head = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: p.w as i32, biHeight: -(p.h as i32), biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+    let mut bits = std::ptr::null_mut();
+    let b = CreateDIBSection(None, &head, DIB_RGB_COLORS, &mut bits, None, 0)?;
+    if let Err(e) = p.copy_to(std::slice::from_raw_parts_mut(bits.cast(), (p.w * p.h * 4) as usize)) {
+        let _ = DeleteObject(b.into());
+        return Err(e);
+    }
+    Ok(b)
+} }
+
+pub struct Tray { hwnd: HWND, icon: std::cell::Cell<HICON> }
+impl Tray {
+    pub fn new(hwnd: HWND) -> Tray { Tray { hwnd, icon: Default::default() } }
+    fn data(&self) -> NOTIFYICONDATAW { NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: self.hwnd, uID: 1, ..Default::default() } }
+    /// Adds the icon, or updates it.
+    pub fn show(&self, canvas: &Canvas, fonts: &Fonts, today: Date) -> Result<()> { unsafe {
+        let px = GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()).max(16) as u32;
+        let color = bitmap(&canvas.day_icon(px, today.day(), fonts)?)?;
+        let mask = CreateBitmap(px as i32, px as i32, 1, 1, Some(vec![0u8; (px.div_ceil(16) * 2 * px) as usize].as_ptr().cast()));
+        let icon = CreateIconIndirect(&ICONINFO { fIcon: true.into(), hbmColor: color, hbmMask: mask, ..Default::default() });
+        let _ = DeleteObject(color.into());
+        let _ = DeleteObject(mask.into());
+        let icon = icon?;
+        let mut d = self.data();
+        d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+        d.uCallbackMessage = TRAY;
+        d.hIcon = icon;
+        let (y, m, day) = today.ymd();
+        for (to, from) in d.szTip.iter_mut().zip(wide(&format!("Playvas Calendar\n{y}-{m:02}-{day:02}"))) { *to = from }
+        if !Shell_NotifyIconW(NIM_MODIFY, &d).as_bool() { let _ = Shell_NotifyIconW(NIM_ADD, &d); }
+        let old = self.icon.replace(icon);
+        if !old.is_invalid() { let _ = DestroyIcon(old); }
+        Ok(())
+    } }
+    /// Short message next to the notification area.
+    pub fn notify(&self, text: &str) { unsafe {
+        let mut d = self.data();
+        d.uFlags = NIF_INFO;
+        d.dwInfoFlags = NIIF_WARNING;
+        for (to, from) in d.szInfoTitle.iter_mut().zip(wide("Playvas Calendar")) { *to = from }
+        for (to, from) in d.szInfo.iter_mut().zip(wide(text).into_iter().take(255)) { *to = from }
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
+    } }
+    pub fn remove(&self) { unsafe { let _ = Shell_NotifyIconW(NIM_DELETE, &self.data()); } }
+}
+
+const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+/// Task Manager keeps its own on/off state here. An odd first byte means off.
+const APPROVED: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
+const NAME: PCWSTR = w!("PlayvasCalendar");
+
+fn command() -> Option<String> { Some(format!("\"{}\"", std::env::current_exe().ok()?.to_str()?)) }
+pub fn starts_with_windows() -> bool { unsafe {
+    let mut text = [0u16; 1024];
+    let mut size = size_of_val(&text) as u32;
+    let set = RegGetValueW(HKEY_CURRENT_USER, RUN, NAME, RRF_RT_REG_SZ, None, Some(text.as_mut_ptr().cast()), Some(&mut size)).is_ok()
+        && command().is_some_and(|c| wide(&c)[..] == text[..(size as usize / 2).min(text.len())]);
+    let mut state = [0u8; 12];
+    let mut size = 12;
+    let off = RegGetValueW(HKEY_CURRENT_USER, APPROVED, NAME, RRF_RT_REG_BINARY, None, Some(state.as_mut_ptr().cast()), Some(&mut size)).is_ok() && state[0] & 1 == 1;
+    set && !off
+} }
+pub fn start_with_windows(on: bool) -> Result<()> { unsafe {
+    if on {
+        let c = wide(&command().ok_or_else(Error::empty)?);
+        RegSetKeyValueW(HKEY_CURRENT_USER, RUN, NAME, REG_SZ.0, Some(c.as_ptr().cast()), c.len() as u32 * 2).ok()?;
+        let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, APPROVED, NAME);
+        Ok(())
+    } else {
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, NAME).ok()
+    }
+} }

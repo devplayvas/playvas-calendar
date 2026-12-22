@@ -21,7 +21,7 @@ pub const THEMES: [Theme; 3] = [
     Theme { name: "hanji", header: (0xf8f2e5, 0.95), cell: (0xf8f2e5, 0.94), other: (0xeae0cc, 0.93), holiday: (0xf6dcd2, 0.96), ink: 0x2c2520, sub: 0x5a4d40, red: 0xad1f12, blue: 0x35618f, accent: 0x2f6b52, on_accent: 0xfff8ec, on_red: 0xfff8ec, radius: 0.0 },
     Theme { name: "ink", header: (0x0e1013, 1.0), cell: (0x0e1013, 1.0), other: (0x17191d, 1.0), holiday: (0x2a1110, 1.0), ink: 0xeceae4, sub: 0x9c9a92, red: 0xff5b47, blue: 0x6fa8dc, accent: 0xffd23f, on_accent: 0x15130a, on_red: 0x1c0503, radius: 0.0 },
 ];
-const PALETTE: [u32; 7] = [0xc8412f, 0x9a5f12, 0x2f7d50, 0x127a69, 0x3270c0, 0x7d5bbf, 0x606c7a];
+pub const PALETTE: [u32; 7] = [0xc8412f, 0x9a5f12, 0x2f7d50, 0x127a69, 0x3270c0, 0x7d5bbf, 0x606c7a];
 
 impl Theme {
     fn dark(&self) -> bool { luminance(self.cell.0) < 0.2 }
@@ -60,21 +60,30 @@ fn color(rgb: u32, a: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r: f(16), g: f(8), b: f(0), a }
 }
 
+pub const FONT_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/Pretendard-Regular.otf");
+pub const FONT_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/Pretendard-SemiBold.otf");
+pub const FONT_BOLD: &[u8] = include_bytes!("../../../assets/fonts/Pretendard-Bold.otf");
+
 pub struct Fonts {
     dw: IDWriteFactory5,
     own: Option<IDWriteFontCollection1>,
+    /// The collection reads the font data through it.
+    loader: IDWriteInMemoryFontFileLoader,
     symbols: HSTRING,
     formats: RefCell<HashMap<(u32, Weight), IDWriteTextFormat>>,
     widths: RefCell<HashMap<(String, u32, Weight), f32>>,
 }
 impl Fonts {
-    /// Loads the bundled Pretendard from `dir`, or falls back to Malgun Gothic.
-    pub fn new(dir: &Path) -> Result<Fonts> { unsafe {
+    /// Loads the bundled Pretendard, or falls back to Malgun Gothic.
+    pub fn new() -> Result<Fonts> { unsafe {
         let dw: IDWriteFactory5 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+        let loader = dw.CreateInMemoryFontFileLoader()?;
+        dw.RegisterFontFileLoader(&loader)?;
         let load = || -> Result<IDWriteFontCollection1> {
             let set = dw.CreateFontSetBuilder()?;
-            for name in ["Regular", "SemiBold", "Bold"] {
-                let file = dw.CreateFontFileReference(&HSTRING::from(dir.join(format!("Pretendard-{name}.otf")).as_os_str()), None)?;
+            for data in [FONT_REGULAR, FONT_SEMIBOLD, FONT_BOLD] {
+                // With an owner given the data is used in place instead of being copied.
+                let file = loader.CreateInMemoryFontFileReference(&dw, data.as_ptr().cast(), data.len() as u32, &dw)?;
                 set.AddFontFile(&file)?;
             }
             dw.CreateFontCollectionFromFontSet(&set.CreateFontSet()?)
@@ -84,8 +93,10 @@ impl Fonts {
         dw.GetSystemFontCollection(false, &mut system, false)?;
         let has = |name: &str| { let (mut i, mut found) = (0, BOOL(0)); system.as_ref().is_some_and(|s| s.FindFamilyName(&HSTRING::from(name), &mut i, &mut found).is_ok()) && found.as_bool() };
         let symbols = HSTRING::from(if has("Segoe Fluent Icons") { "Segoe Fluent Icons" } else { "Segoe MDL2 Assets" });
-        Ok(Fonts { dw, own, symbols, formats: Default::default(), widths: Default::default() })
+        Ok(Fonts { dw, own, loader, symbols, formats: Default::default(), widths: Default::default() })
     } }
+    /// Font family with the symbols of this Windows version.
+    pub fn symbols(&self) -> String { self.symbols.to_string() }
     pub fn bundled(&self) -> bool { self.own.is_some() }
     fn format(&self, px: f32, weight: Weight) -> Result<IDWriteTextFormat> { unsafe {
         if let Some(f) = self.formats.borrow().get(&(px.to_bits(), weight)) { return Ok(f.clone()) }
@@ -100,6 +111,13 @@ impl Fonts {
         let wide: Vec<u16> = text.encode_utf16().collect();
         self.dw.CreateTextLayout(&wide, &self.format(px, weight)?, 100_000.0, 1000.0)
     } }
+}
+impl Drop for Fonts {
+    fn drop(&mut self) {
+        self.formats.borrow_mut().clear();
+        self.own = None;
+        unsafe { let _ = self.dw.UnregisterFontFileLoader(&self.loader); }
+    }
 }
 impl Measure for Fonts {
     fn width(&self, text: &str, px: f32, weight: Weight) -> f32 {
@@ -116,14 +134,17 @@ impl Measure for Fonts {
 
 pub struct Canvas { d2d: ID2D1Factory, wic: IWICImagingFactory }
 pub struct Picture { pub w: u32, pub h: u32, bitmap: IWICBitmap }
+impl Picture {
+    /// Premultiplied BGRA, top row first. `out` holds `w * h * 4` bytes.
+    pub fn copy_to(&self, out: &mut [u8]) -> Result<()> { unsafe { self.bitmap.CopyPixels(std::ptr::null(), self.w * 4, out) } }
+}
 
 impl Canvas {
     pub fn new() -> Result<Canvas> { unsafe {
         Ok(Canvas { d2d: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?, wic: CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)? })
     } }
 
-    pub fn draw(&self, l: &Layout, fonts: &Fonts, theme: &Theme, f: Frame) -> Result<Picture> { unsafe {
-        let (w, h) = (f.w.max((MIN_WIDTH * f.scale).round() as i32) as u32, f.h.max((MIN_HEIGHT * f.scale).round() as i32) as u32);
+    fn target(&self, w: u32, h: u32) -> Result<(IWICBitmap, ID2D1RenderTarget)> { unsafe {
         let bitmap = self.wic.CreateBitmap(w, h, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad)?;
         let props = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
@@ -133,6 +154,35 @@ impl Canvas {
         let rt = self.d2d.CreateWicBitmapRenderTarget(&bitmap, &props)?;
         // ClearType does not work on a transparent window.
         rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        Ok((bitmap, rt))
+    } }
+
+    /// Calendar sheet with a day number, for the notification area.
+    pub fn day_icon(&self, px: u32, day: u32, fonts: &Fonts) -> Result<Picture> { unsafe {
+        let (bitmap, rt) = self.target(px, px)?;
+        let s = px as f32;
+        let brush = rt.CreateSolidColorBrush(&color(0xffffff, 1.0), None)?;
+        let sheet = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: 0.0, top: 0.0, right: s, bottom: s }, radiusX: s * 0.16, radiusY: s * 0.16 };
+        rt.BeginDraw();
+        rt.Clear(Some(&color(0, 0.0)));
+        rt.FillRoundedRectangle(&sheet, &brush);
+        let band = (s * 0.2).round();
+        rt.PushAxisAlignedClip(&D2D_RECT_F { left: 0.0, top: 0.0, right: s, bottom: band }, D2D1_ANTIALIAS_MODE_ALIASED);
+        brush.SetColor(&color(0xe0483a, 1.0));
+        rt.FillRoundedRectangle(&sheet, &brush);
+        rt.PopAxisAlignedClip();
+        let t = fonts.shape(&day.to_string(), (s * 0.72).round(), Weight::Bold)?;
+        let mut m = DWRITE_TEXT_METRICS::default();
+        t.GetMetrics(&mut m)?;
+        brush.SetColor(&color(0x1c2430, 1.0));
+        rt.DrawTextLayout(Vector2 { X: (s - m.width) / 2.0, Y: band + (s - band - m.height) / 2.0 }, &t, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+        rt.EndDraw(None, None)?;
+        Ok(Picture { w: px, h: px, bitmap })
+    } }
+
+    pub fn draw(&self, l: &Layout, fonts: &Fonts, theme: &Theme, f: Frame) -> Result<Picture> { unsafe {
+        let (w, h) = (f.w.max((MIN_WIDTH * f.scale).round() as i32) as u32, f.h.max((MIN_HEIGHT * f.scale).round() as i32) as u32);
+        let (bitmap, rt) = self.target(w, h)?;
         let brush = rt.CreateSolidColorBrush(&color(0, 1.0), None)?;
         let paint = |rgb: u32, a: f32| { brush.SetColor(&color(rgb, a)); &brush };
         let ink = |i: Ink| match i {
@@ -179,7 +229,7 @@ impl Canvas {
                     }
                 }
                 Shape::Icon { rect: r, icon } => {
-                    let glyph = match icon { Icon::Prev => 0xE76B, Icon::Next => 0xE76C, Icon::Search => 0xE721, Icon::Sync => 0xE753, Icon::Lock => 0xE72E, Icon::Settings => 0xE713, Icon::More => 0xE712u16 };
+                    let glyph = match icon { Icon::Prev => 0xE76B, Icon::Next => 0xE76C, Icon::Search => 0xE721, Icon::Sync => 0xE753, Icon::Lock => 0xE72E, Icon::Unlock => 0xE785, Icon::Settings => 0xE713, Icon::More => 0xE712u16 };
                     let px = match icon { Icon::Prev | Icon::Next => r.h * 0.42, _ => r.h * 0.52 };
                     let t = fonts.dw.CreateTextFormat(&fonts.symbols, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px.round(), w!("ko-kr"))?;
                     t.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;

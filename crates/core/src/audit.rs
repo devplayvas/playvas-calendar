@@ -80,7 +80,7 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
     if l.days.windows(2).any(|p| p[1].date != p[0].date.add(1)) { bad.push("dates not consecutive".into()) }
     if l.days.first().is_some_and(|p| p.date.weekday() != o.week_start) { bad.push("wrong first weekday".into()) }
     let this_month = c.today.month() == c.month && c.today.ymd().0 == c.year;
-    if this_month && !l.days.iter().any(|p| p.date == c.today) { bad.push("today not visible".into()) }
+    if this_month && o.skip.is_none() && !l.days.iter().any(|p| p.date == c.today) { bad.push("today not visible".into()) }
     for p in l.days.iter().take(7) {
         let name = WEEKDAYS[p.date.weekday() as usize];
         let found = words.iter().find(|w| w.text == name && w.rect.y > 0.0 && w.rect.bottom() <= p.rect.y && w.rect.x >= p.rect.x - 0.6 && w.rect.right() <= p.rect.right() + 0.6);

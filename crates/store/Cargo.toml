@@ -1,0 +1,16 @@
+[package]
+name = "playvas-calendar-store"
+description = "Entries and settings in a SQLite file, with undo and backups"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+playvas-calendar-core = { path = "../core" }
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
+
+[dev-dependencies]
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }

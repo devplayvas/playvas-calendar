@@ -28,6 +28,13 @@ impl Date {
         (yoe + era * 400 + i32::from(m <= 2), m, d)
     }
 
+    /// Days since 1970-01-01, for storage.
+    pub fn number(self) -> i32 {
+        self.0
+    }
+    pub fn from_number(days: i32) -> Date {
+        Date(days)
+    }
     pub fn add(self, days: i32) -> Date {
         Date(self.0 + days)
     }

@@ -1,0 +1,168 @@
+use playvas_calendar_core::{date::Date, note};
+use playvas_calendar_store::*;
+use std::path::PathBuf;
+
+struct Folder(PathBuf);
+impl Folder {
+    fn new(name: &str) -> Folder {
+        let p = std::env::temp_dir().join(format!("playvas-calendar-store-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        Folder(p)
+    }
+    fn file(&self) -> PathBuf { self.0.join("calendar.db") }
+    fn open(&self) -> Store { Store::open(&self.file()).unwrap() }
+}
+impl Drop for Folder { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+
+fn d(day: u32) -> Date { Date::new(2026, 12, day).unwrap() }
+fn lines(text: &str) -> Vec<note::Line> { text.lines().filter_map(note::parse).collect() }
+fn write(s: &mut Store, day: Date, to: &[note::Line]) -> Result<bool> { let now = s.range(day, day)?; s.set_day(day, &now, to) }
+fn text(s: &Store, day: u32) -> String { s.range(d(day), d(day)).unwrap().iter().map(|e| note::format(&e.line)).collect::<Vec<_>>().join("\n") }
+
+#[test]
+fn entries_survive_a_restart() {
+    let f = Folder::new("restart");
+    let all = "15:30 은행 상담\n☐ 장보기\n☑ 00:00 '따옴표'; DROP TABLE entry\n🇰🇷 경기";
+    {
+        let mut s = f.open();
+        assert!(write(&mut s, d(22), &lines(all)).unwrap());
+        assert!(!write(&mut s, d(22), &lines(all)).unwrap(), "nothing changed");
+        s.set_setting("theme", "1").unwrap();
+        s.set_setting("theme", "2").unwrap();
+    }
+    let s = f.open();
+    assert_eq!(text(&s, 22), all);
+    assert_eq!((text(&s, 21), s.setting("theme").unwrap().as_deref(), s.setting("none").unwrap()), (String::new(), Some("2"), None));
+}
+
+#[test]
+fn colours_stay_with_their_lines() {
+    let f = Folder::new("colour");
+    let mut s = f.open();
+    write(&mut s, d(1), &lines("가\n나\n다")).unwrap();
+    let id = s.range(d(1), d(1)).unwrap()[1].id.clone();
+    s.set_color(&id, 0).unwrap();
+    let find = |s: &Store| s.range(d(1), d(1)).unwrap().into_iter().find(|e| e.id == id).map(|e| (e.line.title, e.color));
+    // moved, given a time, and finally renamed in place
+    for (text, title) in [("나\n새 줄\n가\n다", "나"), ("10:00 나\n가", "나"), ("10:00 나 바꿈\n가", "나 바꿈")] {
+        write(&mut s, d(1), &lines(text)).unwrap();
+        assert_eq!(find(&s), Some((title.to_string(), 0)), "{text}");
+    }
+    write(&mut s, d(1), &lines("가")).unwrap();
+    assert_eq!(find(&s), None);
+}
+
+#[test]
+fn undo_and_redo() {
+    let f = Folder::new("undo");
+    let mut s = f.open();
+    let mut states = vec![String::new()];
+    for t in ["가", "가\n나", "나", "☐ 나\n다\n라", ""] {
+        write(&mut s, d(5), &lines(t)).unwrap();
+        states.push(text(&s, 5));
+    }
+    for want in states.iter().rev().skip(1) {
+        assert_eq!(s.undo().unwrap(), Some(d(5)));
+        assert_eq!(&text(&s, 5), want);
+    }
+    assert_eq!((s.undo().unwrap(), s.can_undo()), (None, false));
+    for want in &states[1..] { s.redo().unwrap(); assert_eq!(&text(&s, 5), want) }
+    assert!(!s.can_redo());
+    s.undo().unwrap();
+    let id = s.range(d(5), d(5)).unwrap()[0].id.clone();
+    assert!(s.set_done(&id, true).unwrap() && !s.can_redo() && !s.set_done(&id, true).unwrap());
+    assert!(s.remove(&id).unwrap() && !s.remove(&id).unwrap() && !s.set_color("missing", 1).unwrap());
+    assert_eq!(text(&s, 5), "다\n라");
+    s.undo().unwrap();
+    assert_eq!(text(&s, 5), "☑ 나\n다\n라");
+}
+
+#[test]
+fn backups_keep_seven_days() {
+    let f = Folder::new("backup");
+    let mut s = f.open();
+    assert!(!s.backup(d(1)).unwrap(), "nothing to copy yet");
+    write(&mut s, d(1), &lines("가")).unwrap();
+    let folder = f.0.join("backup");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("note.txt"), "mine").unwrap();
+    std::fs::write(folder.join("calendar-20261201.part"), "cut off").unwrap();
+    for day in 1..=10 { assert!(s.backup(d(day)).unwrap() && !s.backup(d(day)).unwrap()) }
+    let mut names: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    assert_eq!(names.len(), 8);
+    assert_eq!((names[0].as_str(), names[7].as_str()), ("calendar-20261204.db", "note.txt"));
+    assert_eq!(text(&Store::open(&folder.join("calendar-20261210.db")).unwrap(), 1), "가");
+}
+
+#[test]
+fn unreadable_files_are_left_alone() {
+    let f = Folder::new("damaged");
+    let junk = vec![7u8; 5000];
+    std::fs::write(f.file(), &junk).unwrap();
+    assert!(Store::open(&f.file()).is_err());
+    assert_eq!(std::fs::read(f.file()).unwrap(), junk);
+    std::fs::remove_file(f.file()).unwrap();
+    let old = f.open();
+    drop(old);
+    rusqlite::Connection::open(f.file()).unwrap().pragma_update(None, "user_version", 99).unwrap();
+    let before = std::fs::read(f.file()).unwrap();
+    assert!(Store::open(&f.file()).is_err());
+    assert_eq!(std::fs::read(f.file()).unwrap(), before);
+}
+
+#[test]
+fn only_what_was_edited_is_written() {
+    let f = Folder::new("merge");
+    let mut s = f.open();
+    write(&mut s, d(3), &lines("☐ 가\n☐ 나\n다\n라")).unwrap();
+    let base = s.range(d(3), d(3)).unwrap();
+    // Meanwhile: one is done, one is removed, one gets a colour
+    s.set_done(&base[0].id, true).unwrap();
+    s.remove(&base[2].id).unwrap();
+    s.set_color(&base[1].id, 0).unwrap();
+    s.set_day(d(3), &base, &lines("☐ 10:00 가\n☐ 나 바꿈\n다\n라\n마")).unwrap();
+    assert_eq!(text(&s, 3), "☑ 10:00 가\n☐ 나 바꿈\n라\n마");
+    assert_eq!(s.range(d(3), d(3)).unwrap()[1].color, 0);
+    // An entry from elsewhere is kept, one that was edited here comes back
+    let base = s.range(d(3), d(3)).unwrap();
+    write(&mut s, d(3), &lines("☐ 나 바꿈\n라\n마\n바")).unwrap();
+    s.set_day(d(3), &base, &lines("☑ 10:00 가 바꿈\n☐ 나 바꿈\n라\n마")).unwrap();
+    assert_eq!(text(&s, 3), "☑ 10:00 가 바꿈\n☐ 나 바꿈\n라\n마\n바");
+}
+
+#[test]
+fn a_new_line_is_a_new_entry() {
+    let f = Folder::new("identity");
+    let mut s = f.open();
+    write(&mut s, d(4), &lines("치과\n장보기")).unwrap();
+    let old = s.range(d(4), d(4)).unwrap();
+    s.set_color(&old[0].id, 0).unwrap();
+    write(&mut s, d(4), &lines("장보기\n회식")).unwrap();
+    let now = s.range(d(4), d(4)).unwrap();
+    assert_eq!((&now[0].id, now[1].color, now[1].id == old[0].id), (&old[1].id, COLOR, false));
+}
+
+#[test]
+fn opening_and_closing_a_day_changes_nothing() {
+    let f = Folder::new("untouched");
+    let mut s = f.open();
+    write(&mut s, d(6), &lines("가\n나\n다")).unwrap();
+    let id = s.range(d(6), d(6)).unwrap()[1].id.clone();
+    s.remove(&id).unwrap();
+    s.set_done(&s.range(d(6), d(6)).unwrap()[0].id.clone(), true).unwrap();
+    s.undo().unwrap();
+    assert!(!write(&mut s, d(6), &lines("가\n다")).unwrap() && s.can_redo());
+}
+
+#[test]
+fn backups_survive_a_wrong_clock() {
+    let f = Folder::new("clock");
+    let mut s = f.open();
+    write(&mut s, d(1), &lines("가")).unwrap();
+    for day in 20..=28 { s.backup(d(day)).unwrap(); }
+    for day in 1..=9 { s.backup(d(day)).unwrap(); assert!(f.0.join(format!("backup/calendar-2026120{day}.db")).exists()) }
+    let names: Vec<_> = std::fs::read_dir(f.0.join("backup")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    assert!(names.len() == 7 && names.iter().all(|n| n.as_str() < "calendar-20261210.db"), "{names:?}");
+}

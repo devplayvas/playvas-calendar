@@ -18,8 +18,11 @@ A free and open-source desktop calendar for Windows 10 and 11.
 | Feature | What it does |
 |---|---|
 | **Any size** | From 180 × 140 pixels to the whole screen. Text is laid out again for every size instead of being stretched: a large calendar shows times and titles, a small one shows dates and colour dots, a tall one adds a list of upcoming entries |
+| **On the desktop** | Stays behind all other windows and in front of the wallpaper, also after Win+D. Moves and resizes by dragging, and can be locked so that clicks pass through |
+| **Quick entry** | Double-click a day and write one line per entry. `15:30 bank` becomes an appointment, `[] milk` a to-do. Colours, undo and redo |
 | **Red days** | Saturdays, Sundays and Korean public holidays in red at every size, including lunar holidays and substitute holidays from 2025 to 2040 |
-| **Light on memory** | Drawn directly with Direct2D on the CPU, without a browser engine or a graphics device |
+| **Light on memory** | Drawn directly with Direct2D on the CPU, without a browser engine or a graphics device. Nothing runs while nothing changes |
+| **Local data** | Entries are kept in one SQLite file on the computer, with a daily copy of the last seven days. No account and no network access |
 | **Themes** | Glass, Hanji and Ink, each checked for readable contrast |
 
 The calendar is in Korean.
@@ -30,7 +33,7 @@ In development. There is no download yet; the project can be built from source.
 
 ## Build
 
-Requires Rust 1.88 or later. On Windows:
+Requires Rust 1.89 or later. On Windows:
 
 ```
 cargo build --release
@@ -45,8 +48,10 @@ cargo xwin build --release --target x86_64-pc-windows-msvc
 Tests of the calendar rules and the layout run on any system:
 
 ```
-cargo test -p playvas-calendar-core
+cargo test -p playvas-calendar-core -p playvas-calendar-store
 ```
+
+The program is a single file, `PlayvasCalendar.exe`. `--data <folder>` keeps the entries in another folder.
 
 `scripts/preview.sh` renders the calendar at any size to PNG files without opening a window.
 
@@ -55,7 +60,9 @@ cargo test -p playvas-calendar-core
 | Folder | Contents |
 |---|---|
 | `crates/core` | Dates, holidays, layout, and the audit that checks layouts for overlaps, cut text and missing entries |
+| `crates/store` | Entries and settings, undo, backups |
 | `crates/render` | Direct2D drawing and themes |
+| `crates/app` | The desktop window, the entry window and the notification area icon |
 | `crates/preview` | Command-line tool that renders and checks sizes |
 
 ## License

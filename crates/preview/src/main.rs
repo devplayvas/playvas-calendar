@@ -1,7 +1,8 @@
 //! Renders the calendar at any size without a window, and checks layouts with the real font.
-//!   preview shot <font folder> <output folder> <name:WxH[:scale[:text[:theme]]]>...
-//!   preview check <font folder>
-//!   preview contrast <font folder>
+//!   preview shot <output folder> <name:WxH[:scale[:text[:theme]]]>...
+//!   preview icon <output folder>
+//!   preview check
+//!   preview contrast
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use playvas_calendar_core::{audit::audit, date::Date, layout::*, sample};
@@ -9,14 +10,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use std::{path::PathBuf, time::Instant};
     init()?;
     let args: Vec<String> = std::env::args().collect();
-    let fonts = Fonts::new(&PathBuf::from(args.get(2).ok_or("font folder expected")?))?;
+    let fonts = Fonts::new()?;
     println!("bundled font: {}", if fonts.bundled() { "yes" } else { "no (Malgun Gothic)" });
     let o = Options::default();
     match args[1].as_str() {
         "shot" => {
             let canvas = Canvas::new()?;
             let c = sample::december();
-            for spec in &args[4..] {
+            for spec in &args[3..] {
                 let p: Vec<&str> = spec.split(':').collect();
                 let (w, h) = p[1].split_once('x').ok_or("size is WxH")?;
                 let num = |i: usize| p.get(i).and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
@@ -27,8 +28,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let made = t.elapsed();
                 let pic = canvas.draw(&l, &fonts, theme, f)?;
                 println!("{:<12} {:>4}x{:<4} {:?} weeks:{} list:{} text:{:.1}px layout:{:.1}ms draw:{:.1}ms problems:{}", p[0], f.w, f.h, l.detail, l.weeks, l.list, l.body_px, made.as_secs_f64() * 1e3, (t.elapsed() - made).as_secs_f64() * 1e3, audit(&l, f, &c, &o, &fonts).len());
-                canvas.save(&pic, &PathBuf::from(&args[3]).join(format!("{}.png", p[0])))?;
+                canvas.save(&pic, &PathBuf::from(&args[2]).join(format!("{}.png", p[0])))?;
             }
+        }
+        "icon" => {
+            let canvas = Canvas::new()?;
+            for px in [16, 20, 24, 32, 48] { for day in [1, 23] {
+                canvas.save(&canvas.day_icon(px, day, &fonts)?, &PathBuf::from(&args[2]).join(format!("icon-{px}-{day}.png")))?;
+            } }
         }
         "contrast" => {
             let mut low = false;

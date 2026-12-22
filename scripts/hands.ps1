@@ -1,0 +1,71 @@
+# Uses the real mouse and keyboard, so it waits until the user is away and stops as soon as the mouse is moved by someone else.
+param([string]$Folder, [int]$Away = 45, [int]$Wait = 540)
+. "$Folder\drive.ps1" -Folder $Folder -Steps 'info'
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class H {
+  [StructLayout(LayoutKind.Sequential)] struct L { public uint n, t; } [StructLayout(LayoutKind.Sequential)] public struct P { public int x, y; }
+  [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref L l);
+  [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern bool GetCursorPos(out P p);
+  [DllImport("user32.dll")] static extern void mouse_event(uint f, int x, int y, int d, IntPtr e); [DllImport("user32.dll")] static extern void keybd_event(byte v, byte s, uint f, IntPtr e);
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(P p);
+  [DllImport("imm32.dll")] static extern IntPtr ImmGetDefaultIMEWnd(IntPtr h); [DllImport("user32.dll")] static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  public static bool Korean(IntPtr edit) { return ((long)SendMessageW(ImmGetDefaultIMEWnd(edit), 0x283, (IntPtr)1, IntPtr.Zero) & 1) == 1; }
+  public static uint Idle() { var l = new L(); l.n = 8; GetLastInputInfo(ref l); return ((uint)Environment.TickCount - l.t) / 1000; }
+  static P last; static bool placed;
+  public static void Free() { placed = false; }
+  static void Same() { P p; GetCursorPos(out p); if (placed && (Math.Abs(p.x - last.x) > 2 || Math.Abs(p.y - last.y) > 2)) throw new Exception("the user is back"); }
+  public static void To(int x, int y) { Same(); SetCursorPos(x, y); last = new P { x = x, y = y }; placed = true; System.Threading.Thread.Sleep(15); }
+  public static void Down() { Same(); mouse_event(2, 0, 0, 0, IntPtr.Zero); System.Threading.Thread.Sleep(40); } public static void Up() { mouse_event(4, 0, 0, 0, IntPtr.Zero); System.Threading.Thread.Sleep(60); }
+  public static void Right() { Same(); mouse_event(8, 0, 0, 0, IntPtr.Zero); System.Threading.Thread.Sleep(40); mouse_event(16, 0, 0, 0, IntPtr.Zero); }
+  public static void Key(byte v) { Same(); keybd_event(v, 0, 0, IntPtr.Zero); keybd_event(v, 0, 2, IntPtr.Zero); System.Threading.Thread.Sleep(40); }
+  public static void WinD() { keybd_event(0x5B,0,1,IntPtr.Zero); keybd_event(0x44,0,0,IntPtr.Zero); keybd_event(0x44,0,2,IntPtr.Zero); keybd_event(0x5B,0,3,IntPtr.Zero); System.Threading.Thread.Sleep(1300); }
+  public static IntPtr At(int x, int y) { return WindowFromPoint(new P { x = x, y = y }); }
+  public static void Drag(int x, int y, int dx, int dy) { To(x, y); Down(); for (int i = 1; i <= 20; i++) To(x + dx * i / 20, y + dy * i / 20); Up(); }
+}
+'@
+$t = 0; while ([H]::Idle() -lt $Away) { Start-Sleep 5; $t += 5; if ($t -ge $Wait) { 'the user stayed, not tested'; exit } }
+$home0 = New-Object H+P; [void][H]::GetCursorPos([ref]$home0)
+function size($n) { $r = rect $cal; "$n $($r.L),$($r.T) $($r.Rr-$r.L)x$($r.B-$r.T)" }
+$start = rect $cal
+[H]::WinD(); $shown = $true
+try {
+  "on top after Win+D: $([D]::Class([H]::At($start.L + 200, $start.T + 200)))"; order
+  if ([H]::At($start.L + 200, $start.T + 200) -ne $cal) { throw 'the calendar is covered' }
+  size 'before      '
+  [H]::Drag($start.Rr - 2, $start.B - 2, -150, 120); size 'corner      '
+  $r = rect $cal; [H]::Drag($r.L + 1, $r.T + 200, -100, 0); size 'left edge   '
+  $r = rect $cal; [H]::Drag($r.L + 300, $r.T + 14, -200, 90); size 'header      '
+  $r = rect $cal; [H]::Drag($r.L + 1, $r.T + 200, 700, 0); size 'smallest    '
+  [void][D]::SetWindowPos($cal, [IntPtr]::Zero, $start.L, $start.T, $start.Rr - $start.L, $start.B - $start.T, 0x14)
+  # A menu must not send the calendar behind the desktop
+  [H]::To($start.L + 200, $start.T + 200); [H]::Right(); Start-Sleep -Milliseconds 400
+  "with the menu open: $([D]::Class([H]::At($start.L + 100, $start.T + 150)))"
+  $m = win '#32768'; if ($m -ne [IntPtr]::Zero) { [D]::Shot($m, "$Folder\menu.png") } else { 'no menu' }
+  [H]::Key(0x1B); Start-Sleep -Milliseconds 300; "after the menu: $([D]::Class([H]::At($start.L + 100, $start.T + 150)))"
+  # Korean text that is still being composed when the editor closes: "gksrmf" gives two syllables
+  [H]::To($start.L + 390, $start.T + 470); [H]::Down(); [H]::Up(); [H]::Down(); [H]::Up(); Start-Sleep -Milliseconds 500
+  $e = win 'PlayvasCalendarEditor'
+  if ([D]::GetForegroundWindow() -ne $e) { throw 'the editor is not in front' }
+  $t = edit; $was = [H]::Korean($t); if (-not $was) { [H]::Key(0x15) }; Start-Sleep -Milliseconds 200; "Korean input: $([H]::Korean($t))"
+  foreach ($c in 'GKSRMF'.ToCharArray()) { [H]::Key([byte][int]$c) }
+  $r = rect $cal; [H]::To($r.L + 390, $r.T + 100); [H]::Down(); [H]::Up(); Start-Sleep -Milliseconds 500
+  "editor closed by the click outside: $((win 'PlayvasCalendarEditor') -eq [IntPtr]::Zero)"
+  [D]::Shot($cal, "$Folder\hands.png")
+  # Ctrl+Z goes to the calendar that was just clicked. Escape closes the editor.
+  [void][D]::PostMessageW($cal, 0x203, [IntPtr]1, (xy 390 470)); Start-Sleep -Milliseconds 500
+  $t = edit; $b = New-Object Text.StringBuilder 400; [void][D]::GetText($t, 0xD, [IntPtr]400, $b); "saved text: $($b.ToString().Trim())"
+  # The to-do button in the middle of a syllable
+  $e = win 'PlayvasCalendarEditor'
+  if ([D]::GetForegroundWindow() -ne $e) { throw 'the editor is not in front' }
+  foreach ($c in 'GKSRMF'.ToCharArray()) { [H]::Key([byte][int]$c) }
+  $r = rect $e; [H]::To($r.L + 20, $r.B - 17); [H]::Down(); [H]::Up(); Start-Sleep -Milliseconds 300
+  [void]$b.Clear(); [void][D]::GetText((edit), 0xD, [IntPtr]400, $b); "after the to-do button: $($b.ToString().Trim() -replace "`r`n", ' / ')"
+  if (-not $was) { [H]::Key(0x15) }
+  [H]::Key(0x1B); Start-Sleep -Milliseconds 400; "editor closed by Escape: $((win 'PlayvasCalendarEditor') -eq [IntPtr]::Zero)"
+} catch { "stopped: $_" } finally {
+  [H]::Up()
+  [void][D]::SetWindowPos($cal, [IntPtr]::Zero, $start.L, $start.T, $start.Rr - $start.L, $start.B - $start.T, 0x14)
+  [H]::WinD(); [H]::Free(); [H]::To($home0.x, $home0.y)
+}
+"after leaving the desktop:"; order

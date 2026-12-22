@@ -162,3 +162,43 @@ fn unusual_entries_are_placed() {
         assert_eq!(audit(&l, f, &c, &Options::default(), &Rough), Vec::<String>::new(), "{w}x{h}");
     }
 }
+
+#[test]
+fn clicks_find_what_is_drawn() {
+    let c = sample::december();
+    for (w, h) in [(960, 680), (620, 500), (320, 560), (180, 140), (420, 150)] {
+        let o = Options { icons: &[Icon::Lock, Icon::More], ..Default::default() };
+        let l = compose(Frame { w, h, scale: 1.0, text: 1.0 }, &c, &o, &Rough);
+        let mid = |r: &Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        for s in &l.shapes {
+            match s {
+                Shape::Icon { rect, icon } => { let (x, y) = mid(rect); assert_eq!(l.hit(x, y), Some(Hit::Icon(*icon))) }
+                Shape::Check { rect, done, .. } => {
+                    let (x, y) = mid(rect);
+                    let Some(Hit::Check(d, n)) = l.hit(x, y) else { panic!("no check box at {x} {y}") };
+                    assert_eq!(c.items[&d][n].kind, Kind::Todo { done: *done });
+                }
+                Shape::Text { rect, text, .. } if text == "오늘" => { let (x, y) = mid(rect); assert_eq!(l.hit(x, y), Some(Hit::Today)) }
+                Shape::Text { rect, text, .. } => {
+                    let (x, y) = mid(rect);
+                    if let Some(Hit::Item(d, n)) = l.hit(x, y) && !text.contains(':') { assert_eq!(text.trim_end_matches('…'), &c.items[&d][n].title[..text.trim_end_matches('…').len()]) }
+                }
+                _ => {}
+            }
+        }
+        for d in &l.days { assert_eq!(l.hit(d.rect.x + 1.0, d.rect.y + 1.0), Some(Hit::Day(d.date))) }
+        assert!(l.shapes.iter().any(|s| matches!(s, Shape::Icon { icon: Icon::More, .. })));
+        assert_eq!(l.hit(-1.0, 5.0), None);
+    }
+}
+
+#[test]
+fn a_low_window_can_show_every_week() {
+    let c = sample::december();
+    let f = Frame { w: 420, h: 150, scale: 1.0, text: 1.0 };
+    let at = |skip| { let o = Options { skip, ..Default::default() }; let l = compose(f, &c, &o, &Rough); assert_eq!(audit(&l, f, &c, &o, &Rough), Vec::<String>::new()); l };
+    let auto = at(None);
+    assert!(auto.last_skip > 0 && auto.skip <= auto.last_skip);
+    assert_eq!(at(Some(0)).days[0].date, d(2026, 11, 29));
+    assert_eq!(at(Some(99)).days.last().unwrap().date, d(2027, 1, 2));
+}

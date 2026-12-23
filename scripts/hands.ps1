@@ -1,5 +1,5 @@
 ﻿# Uses the real mouse and keyboard, so it waits until the user is away and stops as soon as the mouse is moved by someone else.
-param([string]$Folder, [int]$Away = 45, [int]$Wait = 540, [switch]$DragOnly)
+param([string]$Folder, [int]$Away = 45, [int]$Wait = 540, [switch]$DragOnly, [switch]$KeysOnly)
 . "$Folder\drive.ps1" -Folder $Folder -Steps 'info'
 Add-Type @'
 using System; using System.Runtime.InteropServices;
@@ -19,6 +19,7 @@ public static class H {
   public static void Down() { Same(); mouse_event(2, 0, 0, 0, IntPtr.Zero); System.Threading.Thread.Sleep(40); } public static void Up() { mouse_event(4, 0, 0, 0, IntPtr.Zero); System.Threading.Thread.Sleep(60); }
   public static void Right() { Same(); mouse_event(8, 0, 0, 0, IntPtr.Zero); System.Threading.Thread.Sleep(40); mouse_event(16, 0, 0, 0, IntPtr.Zero); }
   public static void Key(byte v) { Same(); keybd_event(v, 0, 0, IntPtr.Zero); keybd_event(v, 0, 2, IntPtr.Zero); System.Threading.Thread.Sleep(40); }
+  public static void Global(byte v) { Same(); foreach (byte k in new byte[] { 0x11, 0x12, v }) keybd_event(k, 0, 0, IntPtr.Zero); foreach (byte k in new byte[] { v, 0x12, 0x11 }) keybd_event(k, 0, 2, IntPtr.Zero); System.Threading.Thread.Sleep(500); }
   public static void Undo() { Same(); keybd_event(0x11,0,0,IntPtr.Zero); keybd_event(0x5A,0,0,IntPtr.Zero); keybd_event(0x5A,0,2,IntPtr.Zero); keybd_event(0x11,0,2,IntPtr.Zero); System.Threading.Thread.Sleep(60); }
   public static void WinD() { keybd_event(0x5B,0,1,IntPtr.Zero); keybd_event(0x44,0,0,IntPtr.Zero); keybd_event(0x44,0,2,IntPtr.Zero); keybd_event(0x5B,0,3,IntPtr.Zero); System.Threading.Thread.Sleep(1300); }
   [StructLayout(LayoutKind.Sequential)] struct R { public int L, T, Rr, B; }
@@ -39,6 +40,19 @@ $t = 0; while ([H]::Idle() -lt $Away) { Start-Sleep 5; $t += 5; if ($t -ge $Wait
 $home0 = New-Object H+P; [void][H]::GetCursorPos([ref]$home0)
 function size($n) { $r = rect $cal; "$n $($r.L),$($r.T) $($r.Rr-$r.L)x$($r.B-$r.T)" }
 $start = rect $cal
+if ($KeysOnly) { # The shortcut for quick entry over whatever is in front, and Enter in the middle of a syllable: "gksrmf"
+  $before = [D]::GetForegroundWindow()
+  try {
+    [H]::Global(0x4E); $q = win 'PlayvasCalendarQuick'
+    if ($q -eq [IntPtr]::Zero -or [D]::GetForegroundWindow() -ne $q) { throw 'quick entry is not in front' }
+    $t = [D]::FindWindowExW($q, [IntPtr]::Zero, 'Edit', $null); $was = [H]::Korean($t); if (-not $was) { [H]::Key(0x15) }
+    foreach ($c in 'GKSRMF'.ToCharArray()) { [H]::Key([byte][int]$c) }
+    [D]::Shot($q, "$Folder\keys0.png"); [H]::Key(0x0D); Start-Sleep -Milliseconds 300; "closed by Enter: $((win 'PlayvasCalendarQuick') -eq [IntPtr]::Zero)"
+    [H]::Global(0x4E); if (-not $was) { [H]::Key(0x15) }; [H]::Key(0x1B); Start-Sleep -Milliseconds 300; "closed by Escape: $((win 'PlayvasCalendarQuick') -eq [IntPtr]::Zero), back in front: $([D]::GetForegroundWindow() -eq $before)"
+    [H]::Global(0x56); order; [H]::Global(0x56); order; [D]::Shot($cal, "$Folder\keys1.png")
+  } catch { "stopped: $_" }
+  return
+}
 [H]::WinD(); $shown = $true
 try {
   "on top after Win+D: $([D]::Class([H]::At($start.L + 200, $start.T + 200)))"; order

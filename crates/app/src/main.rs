@@ -1,7 +1,11 @@
 //! Desktop calendar window.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #[cfg(windows)] mod app;
+#[cfg(windows)] mod corner;
 #[cfg(windows)] mod editor;
+#[cfg(windows)] mod months;
+#[cfg(windows)] mod peek;
+#[cfg(windows)] mod quick;
 #[cfg(windows)] mod search;
 #[cfg(windows)] mod settings;
 #[cfg(windows)] mod sheet;

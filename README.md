@@ -21,7 +21,13 @@ A free and open-source desktop calendar for Windows 10 and 11.
 |---|---|
 | **Any size** | From 180 × 140 pixels to the whole screen. Text is laid out again for every size instead of being stretched: a large calendar shows times and titles, a small one shows dates and colour dots, a tall one adds a list of upcoming entries |
 | **On the desktop** | Stays behind all other windows and in front of the wallpaper, also after Win+D. Moves and resizes by dragging, and can be locked so that clicks pass through |
-| **Quick entry** | Double-click a day and write one line per entry. `15:30 bank` becomes an appointment, `[] milk` a to-do. Entries move to another day by dragging, also across months. Colours, undo and redo |
+| **Writing in a day** | Double-click a day, or click its plus sign, and write one line per entry. `15:30 bank` becomes an appointment, `[] milk` a to-do. Entries move to another day by dragging, also across months. Colours, undo and redo |
+| **Quick entry from anywhere** | `Ctrl+Alt+N` opens one line over any program. `내일 오후 5시 케이크 찾기` is read as tomorrow at 17:00, shown before it is saved, next to what is already planned for that day. Dates such as `다음 주 화요일`, `말일`, `3일 뒤` and `1/5` are understood |
+| **Calendar at the taskbar** | A click on the icon in the notification area opens a small calendar with the entries of the coming days and a line for a new one, also while windows cover the desktop |
+| **Bring to front** | `Ctrl+Alt+V` lifts the calendar over the other windows and puts it back when another window is used |
+| **Whole day at a glance** | Resting the mouse on a day whose entries do not all fit shows them all. The wheel moves by weeks, with Ctrl by months, and the name of the month opens a choice of months |
+| **Hidden titles** | `Ctrl+Alt+G` replaces titles with bars, in every window and in notifications. The calendar can also be left out of screenshots and shared screens |
+| **Shortcuts** | Can be changed or switched off. One that another program already uses is marked in the settings |
 | **Repeating entries** | `매주 수 21:00 기타` repeats every Wednesday. Daily, weekly, monthly, yearly and lunar rules, with public holidays kept, left out or moved to the next working day. A change applies to one day, to all later days, or to all |
 | **Several days** | `12/28~12/31 휴가` is drawn as one bar across the days. Dragging over empty days creates one, dragging its ends changes the days |
 | **Reminders** | `30분 전 알림` shows a Windows notification with buttons to be reminded again or to check off a to-do. Reminders missed while the computer was off are shown together afterwards |

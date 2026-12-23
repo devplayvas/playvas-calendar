@@ -1,6 +1,6 @@
-//! Windows besides the calendar, drawn with the same shapes: the search and the settings.
+//! Windows besides the calendar, drawn with the same shapes: the search, the settings, the quick entry and small ones next to the calendar.
 //! `A` is what a click means.
-use crate::{find, layout::*};
+use crate::{find, layout::*, theme::{THEMES, Theme}};
 use std::ops::Range;
 
 /// Colours of these windows. They are light or dark like the calendar, but never transparent.
@@ -9,10 +9,11 @@ pub struct Shade {
     pub back: u32, pub side: u32, pub ink: u32, pub sub: u32, pub line: u32, pub edge: u32,
     /// Behind something that can be clicked, that is chosen, or that is switched off.
     pub chip: u32, pub tint: u32, pub off: u32,
-    pub accent: u32, pub on_accent: u32, pub red: u32, pub on_red: u32,
+    pub accent: u32, pub on_accent: u32, pub red: u32, pub on_red: u32, /// Two entries close to each other.
+    pub near: u32,
 }
-pub const DARK: Shade = Shade { back: 0x1d2430, side: 0x262d39, ink: 0xeef1f5, sub: 0xabb6c4, line: 0x2f3745, edge: 0x4a5567, chip: 0x2d3543, tint: 0x28494a, off: 0x6f7a8a, accent: 0x5fd0b4, on_accent: 0x06251f, red: 0xff8a7e, on_red: 0x2b0508 };
-pub const LIGHT: Shade = Shade { back: 0xfbfaf7, side: 0xf0eee8, ink: 0x23272d, sub: 0x5f6873, line: 0xe5e2da, edge: 0xc6c1b6, chip: 0xefede6, tint: 0xd9ece5, off: 0x9a9ea3, accent: 0x17735c, on_accent: 0xffffff, red: 0xb3281a, on_red: 0xffffff };
+pub const DARK: Shade = Shade { back: 0x1d2430, side: 0x262d39, ink: 0xeef1f5, sub: 0xabb6c4, line: 0x2f3745, edge: 0x4a5567, chip: 0x2d3543, tint: 0x28494a, off: 0x6f7a8a, accent: 0x5fd0b4, on_accent: 0x06251f, red: 0xff8a7e, on_red: 0x2b0508, near: 0xf0b35f };
+pub const LIGHT: Shade = Shade { back: 0xfbfaf7, side: 0xf0eee8, ink: 0x23272d, sub: 0x5f6873, line: 0xe5e2da, edge: 0xc6c1b6, chip: 0xefede6, tint: 0xd9ece5, off: 0x9a9ea3, accent: 0x17735c, on_accent: 0xffffff, red: 0xb3281a, on_red: 0xffffff, near: 0x94590f };
 pub fn shade(dark: bool) -> &'static Shade { if dark { &DARK } else { &LIGHT } }
 
 /// Text sizes at 100%.
@@ -140,6 +141,8 @@ pub enum Value<A> {
     Slider { range: Range3, now: u32, text: String, does: fn(u32) -> A, auto: Option<(String, bool, A)> },
     /// Pictures with their names, on this colour.
     Pictures(Vec<(String, bool, A)>, u32),
+    /// Keys that are pressed together. `waits` = the next ones that are pressed are taken, and `off` leaves it without any.
+    Key { name: String, taken: bool, waits: bool, does: A, off: A },
     /// The text control, as wide as the name leaves room.
     Field,
     /// Small buttons over the whole width, in as many lines as needed.
@@ -199,6 +202,11 @@ pub fn settings<A: Clone>(h: f32, s: f32, m: &dyn Measure, c: &'static Shade, pa
                         Value::Confirm { no, yes } => {
                             x = p.button(x, y, tall, &no.0, Look::Other, Some(no.1.clone())) - p.px(6.0);
                             x = p.button(x, y, tall, &yes.0, Look::Warning, Some(yes.1.clone()));
+                        }
+                        Value::Key { name, taken, waits, does, off } => {
+                            x = p.button(x, y, tall, if *waits { "키 입력" } else { name }, if *waits { Look::Chosen } else { Look::Other }, Some(does.clone())) - p.px(8.0);
+                            if *waits { x = p.button(x, y, tall, "끔", Look::Other, Some(off.clone())) - p.px(8.0) }
+                            else if *taken { let tw = p.wide("사용 중", SMALL, Weight::Regular); x -= tw; p.text(x, y, tall, "사용 중", SMALL, Weight::Regular, c.red, tw + 0.5); }
                         }
                         Value::Text(t) => { let tw = p.wide(t, BODY, Weight::Regular).min((right - left) * 0.7); x -= tw; p.text(x, y, tall, t, BODY, Weight::Regular, c.sub, tw + 0.5); }
                         Value::Colors(all, by_itself) => {
@@ -307,7 +315,7 @@ const LINE_H: f32 = 28.0;
 
 /// The search. Its height follows from the number of lines. `first` = the uppermost line, `chosen` = the one that Enter opens.
 #[allow(clippy::too_many_arguments)]
-pub fn search<A: Clone>(s: f32, m: &dyn Measure, c: &'static Shade, kinds: &[(&str, bool, A)], found: &[Found], open: impl Fn(usize) -> A, first: usize, chosen: usize, count: bool) -> (Panel<A>, f32) {
+pub fn search<A: Clone>(s: f32, m: &dyn Measure, c: &'static Shade, kinds: &[(&str, bool, A)], found: &[Found], open: impl Fn(usize) -> A, first: usize, chosen: usize, count: bool, veil: bool) -> (Panel<A>, f32) {
     let mut p = Pen { m, s, c, out: Vec::new(), hits: Vec::new(), slides: Vec::new() };
     let w = p.px(SEARCH);
     let top = p.px(82.0);
@@ -345,7 +353,8 @@ pub fn search<A: Clone>(s: f32, m: &dyn Measure, c: &'static Shade, kinds: &[(&s
         p.text(end, rect.y, line, &f.right, SMALL, Weight::Regular, c.sub, rw + 0.5);
         let most = end - x - if rw > 0.0 { p.px(8.0) } else { 0.0 };
         // Measured in bold, so that it fits with every part of it in bold
-        if let Some((title, _)) = fit(m, &f.title, BODY * s, Weight::Bold, most) {
+        if let Some((title, wide)) = fit(m, &f.title, BODY * s, Weight::Bold, most) {
+            if veil { p.veil(x, rect.y, line, wide); p.hits.push((rect, open(i))); continue }
             for (text, bold) in find::parts(&title, &f.at) {
                 // As it is, with the spaces at its ends
                 let weight = if bold { Weight::Bold } else { Weight::Regular };
@@ -360,4 +369,172 @@ pub fn search<A: Clone>(s: f32, m: &dyn Measure, c: &'static Shade, kinds: &[(&s
     p.bar(w, top, h - p.px(6.0), most * line, first as f32 * line);
     p.frame(Rect { x: 0.0, y: 0.0, w, h }, c.edge, 1.0);
     (Panel { shapes: p.out, hits: p.hits, slides: p.slides, field: Some(field), most }, h)
+}
+
+/// An entry in a small list.
+#[derive(Clone, Debug)]
+pub struct Entry { /// `10:00`, or the last day of one that goes on.
+    pub when: String, pub title: String, pub color: u32, /// `Some` for a to-do.
+    pub done: Option<bool>, /// At the right end.
+    pub note: String }
+impl<A: Clone> Pen<'_, A> {
+    /// A bar in place of a title.
+    fn veil(&mut self, x: f32, y: f32, h: f32, w: f32) { let k = self.px(8.0); self.out.push(Shape::Veil { rect: Rect { x: x.round(), y: y + ((h - k) / 2.0).round(), w: w.floor().max(1.0), h: k }, faded: false }) }
+    fn entry(&mut self, e: &Entry, veil: bool, x: f32, y: f32, h: f32, right: f32) {
+        let (c, mut x) = (self.c, x);
+        match e.done {
+            Some(done) => { let k = self.px(13.0); self.out.push(Shape::Check { rect: Rect { x, y: y + ((h - k) / 2.0).round(), w: k, h: k }, done, faded: false, on_bar: false }); x += k + self.px(7.0) }
+            None => { let k = self.px(13.0); self.fill(Rect { x, y: y + ((h - k) / 2.0).round(), w: self.px(3.0), h: k }, e.color, 1.0); x += self.px(10.0) }
+        }
+        let mut right = right;
+        if !e.note.is_empty() { let w = self.wide(&e.note, SMALL, Weight::SemiBold); right -= w; self.text(right, y, h, &e.note, SMALL, Weight::SemiBold, c.near, w + 0.5); right -= self.px(10.0) }
+        let w = self.text(x, y, h, &e.when, SMALL, Weight::Regular, c.sub, right - x);
+        if w > 0.0 { x += w + self.px(7.0) }
+        let Some((text, w)) = fit(self.m, &e.title, BODY * self.s, Weight::Regular, right - x) else { return };
+        if veil { return self.veil(x, y, h, w) }
+        let done = e.done == Some(true);
+        self.out.push(Shape::Text { rect: Rect { x, y, w, h }, text, px: BODY * self.s, weight: Weight::Regular, ink: Ink::Rgb(if done { c.sub } else { c.ink }), faded: false, strike: done });
+    }
+    /// Width that an entry needs to be read as a whole.
+    fn needs(&self, e: &Entry) -> f32 {
+        let when = if e.when.is_empty() { 0.0 } else { self.wide(&e.when, SMALL, Weight::Regular) + self.px(7.0) };
+        self.px(20.0) + when + self.wide(&one_line(&e.title), BODY, Weight::Regular) + 1.0
+    }
+}
+
+/// All of one day, next to it.
+#[derive(Clone, Debug, Default)]
+pub struct Day { pub number: String, /// `금` or `오늘`
+    pub weekday: String, pub red: bool, pub holiday: String, /// Solar term and duty.
+    pub words: String, pub lunar: String, pub entries: Vec<Entry> }
+impl Shade {
+    /// For shapes that take their colours from a theme.
+    pub fn theme(&self) -> Theme { Theme { sheet: (self.back, 1.0), ink: self.ink, sub: self.sub, shadow: false, ..THEMES[0] } }
+}
+/// Entries that are shown there at most.
+pub const PEEK: usize = 14;
+/// Returns its size as well.
+pub fn peek(s: f32, m: &dyn Measure, c: &'static Shade, d: &Day, veil: bool) -> (Vec<Shape>, (f32, f32)) {
+    let mut p: Pen<()> = Pen { m, s, c, out: Vec::new(), hits: Vec::new(), slides: Vec::new() };
+    let (pad, head, line) = (p.px(12.0), p.px(38.0), p.px(26.0));
+    let shown = if d.entries.len() > PEEK { PEEK - 1 } else { d.entries.len() };
+    // Everything in the first line, with the gaps between
+    let words = [(&d.number, 16.0, Weight::Bold), (&d.weekday, SMALL, Weight::SemiBold), (&d.holiday, SMALL, Weight::SemiBold), (&d.words, SMALL, Weight::Regular), (&d.lunar, SMALL, Weight::Regular)];
+    let first = words.iter().filter(|w| !w.0.is_empty()).map(|(t, px, k)| p.wide(t, *px, *k) + p.px(7.0)).sum::<f32>() + p.px(8.0);
+    let widest = d.entries.iter().take(shown).map(|e| p.needs(e)).fold(first, f32::max);
+    let w = (widest + pad * 2.0).clamp(p.px(170.0), p.px(360.0)).ceil();
+    let rows = shown + usize::from(shown < d.entries.len());
+    let h = head + line * rows as f32 + if rows > 0 { p.px(8.0) } else { 0.0 };
+    p.fill(Rect { x: 0.0, y: 0.0, w, h }, c.back, 0.0);
+    let ink = if d.red { c.red } else { c.ink };
+    let mut right = w - pad;
+    if !d.lunar.is_empty() { let k = p.wide(&d.lunar, SMALL, Weight::Regular); right -= k; p.text(right, 0.0, head, &d.lunar, SMALL, Weight::Regular, c.sub, k + 0.5); right -= p.px(8.0) }
+    let mut x = pad;
+    for ((text, px, weight), color) in words.into_iter().take(4).zip([ink, ink, c.red, c.sub]) {
+        let k = p.text(x, 0.0, head, text, px, weight, color, right - x);
+        if k > 0.0 { x += k + p.px(7.0) }
+    }
+    for (i, e) in d.entries.iter().take(shown).enumerate() { p.entry(e, veil, pad, head + line * i as f32, line, w - pad) }
+    if rows > shown { p.text(pad, head + line * shown as f32, line, &format!("+{}", d.entries.len() - shown), SMALL, Weight::SemiBold, c.sub, w); }
+    p.frame(Rect { x: 0.0, y: 0.0, w, h }, c.edge, 1.0);
+    (p.out, (w, h))
+}
+
+/// What a click in the choice of a month means.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pick { /// Another year.
+    Year(i32), Month(i32, u32) }
+pub const MONTHS: (f32, f32) = (212.0, 162.0);
+/// `shown` = the month in the calendar, `now` = the one of today.
+pub fn months(s: f32, m: &dyn Measure, c: &'static Shade, year: i32, shown: (i32, u32), now: (i32, u32)) -> Panel<Pick> {
+    let mut p = Pen { m, s, c, out: Vec::new(), hits: Vec::new(), slides: Vec::new() };
+    let (w, h, head, pad) = (p.px(MONTHS.0), p.px(MONTHS.1), p.px(40.0), p.px(10.0));
+    p.fill(Rect { x: 0.0, y: 0.0, w, h }, c.back, 0.0);
+    let name = year.to_string();
+    let nw = p.wide(&name, 15.0, Weight::Bold);
+    p.text(((w - nw) / 2.0).round(), 0.0, head, &name, 15.0, Weight::Bold, c.ink, nw + 0.5);
+    for (icon, x, to) in [(Icon::Prev, pad, year - 1), (Icon::Next, w - pad - p.px(30.0), year + 1)] {
+        if !(1900..=2100).contains(&to) { continue }
+        let rect = Rect { x, y: p.px(5.0), w: p.px(30.0), h: p.px(30.0) };
+        p.out.push(Shape::Icon { rect, icon, ink: Ink::Rgb(c.sub) });
+        p.hits.push((rect, Pick::Year(to)));
+    }
+    let gap = p.px(5.0);
+    let (cw, ch) = (((w - pad * 2.0 - gap * 3.0) / 4.0).floor(), p.px(32.0));
+    for i in 0..12u32 {
+        let rect = Rect { x: pad + (cw + gap) * (i % 4) as f32, y: head + (ch + gap) * (i / 4) as f32, w: cw, h: ch };
+        let this = (year, i + 1);
+        p.chip(rect, &format!("{}월", i + 1), if this == shown { Look::Chosen } else { Look::Other }, Some(Pick::Month(year, i + 1)));
+        if this == now && this != shown { p.frame(rect, c.edge, 1.0) }
+    }
+    p.frame(Rect { x: 0.0, y: 0.0, w, h }, c.edge, 1.0);
+    Panel { shapes: p.out, hits: p.hits, slides: p.slides, field: None, most: 0.0 }
+}
+
+/// Width of the quick entry, and the height of its line.
+pub const QUICK: (f32, f32) = (640.0, 50.0);
+/// Entries of the day that are shown at most.
+pub const QUICK_LINES: usize = 5;
+/// The quick entry: one line, what was read in it, and the entries of that day. Returns its height as well.
+pub fn quick(s: f32, m: &dyn Measure, c: &'static Shade, read: &[(Icon, String)], colors: &[(u32, bool)], entries: &[Entry], more: usize, veil: bool) -> (Panel<usize>, f32) {
+    let mut p = Pen { m, s, c, out: Vec::new(), hits: Vec::new(), slides: Vec::new() };
+    let (w, top, chips, line) = (p.px(QUICK.0), p.px(QUICK.1), p.px(41.0), p.px(26.0));
+    let h = top + chips + if entries.is_empty() { 0.0 } else { line * entries.len() as f32 + p.px(10.0) };
+    p.fill(Rect { x: 0.0, y: 0.0, w, h }, c.back, 0.0);
+    p.out.push(Shape::Icon { rect: Rect { x: p.px(8.0), y: p.px(10.0), w: p.px(30.0), h: p.px(30.0) }, icon: Icon::Add, ink: Ink::Rgb(c.sub) });
+    let field = Rect { x: p.px(42.0), y: p.px(14.0), w: w - p.px(58.0), h: p.px(23.0) };
+    p.fill(Rect { x: 0.0, y: top, w, h: p.px(1.0).max(1.0) }, c.line, 0.0);
+    // Colours at the right end
+    let (k, step, around) = (p.px(15.0), p.px(22.0), p.px(3.0));
+    let from = w - p.px(12.0) - step * colors.len() as f32;
+    for (i, (color, on)) in colors.iter().enumerate() {
+        let cell = Rect { x: from + step * i as f32, y: top, w: step, h: chips };
+        let dot = Rect { x: cell.x + ((step - k) / 2.0).round(), y: top + ((chips - k) / 2.0).round(), w: k, h: k };
+        if *on { p.frame(Rect { x: dot.x - around, y: dot.y - around, w: k + around * 2.0, h: k + around * 2.0 }, c.ink, 1.3) }
+        p.fill(dot, *color, 3.0);
+        p.hits.push((cell, i));
+    }
+    let (mut x, tall) = (p.px(12.0), p.px(24.0));
+    let room = from - p.px(8.0) - x + p.px(6.0);
+    let over = |all: &[f32]| all.iter().map(|w| w + p.px(6.0)).sum::<f32>() > room;
+    let wide = |end: f32| read.iter().map(|(_, text)| (p.wide(text, SMALL, Weight::SemiBold) + p.px(28.0 + end)).ceil()).collect::<Vec<f32>>();
+    let mut widths = wide(9.0);
+    if over(&widths) { widths = wide(5.0) }
+    // Rules and reminders are cut first, if need be to their pictures, then the longest of all
+    for (all, least) in [(false, p.px(28.0)), (true, p.px(64.0))] {
+        while over(&widths) && let Some(w) = widths.iter_mut().zip(read).filter(|(_, r)| all || matches!(r.0, Icon::Repeat | Icon::Bell)).map(|(w, _)| w).max_by(|a, b| a.total_cmp(b)).filter(|w| **w > least) { *w -= 1.0 }
+    }
+    for ((icon, text), wide) in read.iter().zip(widths) {
+        let rect = Rect { x, y: top + ((chips - tall) / 2.0).round(), w: wide, h: tall };
+        p.fill(rect, c.tint, 4.0);
+        p.frame(rect, c.accent, 1.0);
+        p.out.push(Shape::Icon { rect: Rect { x: rect.x + p.px(3.0), w: tall, ..rect }, icon: *icon, ink: Ink::Rgb(c.accent) });
+        p.text(rect.x + p.px(28.0), rect.y, tall, text, SMALL, Weight::SemiBold, c.ink, wide - p.px(28.0));
+        x += wide + p.px(6.0);
+    }
+    if !entries.is_empty() { p.fill(Rect { x: 0.0, y: top + chips, w, h: p.px(1.0).max(1.0) }, c.line, 0.0) }
+    for (i, e) in entries.iter().enumerate() {
+        let y = top + chips + p.px(5.0) + line * i as f32;
+        let mut right = w - p.px(16.0);
+        if more > 0 && i + 1 == entries.len() { let n = format!("+{more}"); let nw = p.wide(&n, SMALL, Weight::SemiBold); right -= nw; p.text(right, y, line, &n, SMALL, Weight::SemiBold, c.sub, nw + 0.5); right -= p.px(10.0) }
+        p.entry(e, veil, p.px(16.0), y, line, right);
+    }
+    p.frame(Rect { x: 0.0, y: 0.0, w, h }, c.edge, 1.0);
+    (Panel { shapes: p.out, hits: p.hits, slides: p.slides, field: Some(field), most: 0.0 }, h)
+}
+
+/// Height of the line below the small calendar of the taskbar.
+pub const LINE: f32 = 40.0;
+/// That line, at `y`: the day an entry goes to, and the text control next to it.
+pub fn line(s: f32, m: &dyn Measure, c: &'static Shade, w: f32, y: f32, day: &str) -> (Vec<Shape>, Rect) {
+    let mut p: Pen<()> = Pen { m, s, c, out: Vec::new(), hits: Vec::new(), slides: Vec::new() };
+    let h = p.px(LINE);
+    p.fill(Rect { x: 0.0, y, w, h }, c.back, 0.0);
+    p.fill(Rect { x: 0.0, y, w, h: p.px(1.0).max(1.0) }, c.line, 0.0);
+    p.out.push(Shape::Icon { rect: Rect { x: p.px(4.0), y: y + p.px(6.0), w: p.px(28.0), h: p.px(28.0) }, icon: Icon::Add, ink: Ink::Rgb(c.sub) });
+    let x = p.px(35.0);
+    let used = p.text(x, y, h, day, SMALL, Weight::Regular, c.sub, w * 0.45);
+    let from = (x + used + p.px(9.0)).round();
+    let field = Rect { x: from, y: y + p.px(11.0), w: w - from - p.px(10.0), h: p.px(19.0) };
+    (p.out, field)
 }

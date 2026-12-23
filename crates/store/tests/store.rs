@@ -199,3 +199,41 @@ fn entries_move_to_another_day() {
     s.remove(&milk, Scope::This).unwrap();
     assert!(!s.move_by(&milk, 7).unwrap(), "a removed entry stays where it is");
 }
+
+#[test]
+fn one_entry_is_added_without_touching_the_others() {
+    let f = Folder::new("add");
+    let mut s = f.open();
+    write(&mut s, d(24), &on(d(24), "09:00 회의\n장보기\n18:00 저녁\n매주 목 12:00 점심\n12/23~12/26 여행")).unwrap();
+    let before = s.range(d(20), d(31)).unwrap();
+    // The same title and time as another one is still an entry of its own
+    for (text, color) in [("15:30 은행", Some(2)), ("메모", None), ("09:00 회의", None), ("12/24~12/25 출장", None)] { assert!(s.add(d(24), on(d(24), text).remove(0), color).unwrap()) }
+    let after = s.range(d(20), d(31)).unwrap();
+    for e in &before { assert_eq!(after.iter().filter(|a| a.key() == e.key() && a.line == e.line && a.color == e.color).count(), 1, "{e:?}") }
+    assert_eq!(after.len(), before.len() + 4);
+}
+#[test]
+fn an_added_entry_is_put_at_its_time_and_undone_at_once() {
+    let f = Folder::new("add-order");
+    let mut s = f.open();
+    write(&mut s, d(24), &lines("09:00 회의\n장보기\n18:00 저녁")).unwrap();
+    s.add(d(24), lines("15:30 은행").remove(0), Some(2)).unwrap();
+    s.add(d(24), lines("메모").remove(0), None).unwrap();
+    assert_eq!(text(&s, 24), "09:00 회의\n장보기\n15:30 은행\n18:00 저녁\n메모");
+    assert_eq!(s.range(d(24), d(24)).unwrap().iter().map(|e| e.color).collect::<Vec<_>>(), [COLOR, COLOR, 2, COLOR, COLOR]);
+    s.undo().unwrap();
+    s.undo().unwrap();
+    assert_eq!(text(&s, 24), "09:00 회의\n장보기\n18:00 저녁");
+    // Also next to one over several days with a time of its own
+    let long = Folder::new("add-long");
+    let mut l = long.open();
+    write(&mut l, d(24), &on(d(24), "12/24~12/26 18:00 여행\n09:00 회의\n장보기\n12:00 점심")).unwrap();
+    l.add(d(24), lines("10:00 은행").remove(0), None).unwrap();
+    let titles: Vec<String> = l.range(d(24), d(24)).unwrap().into_iter().filter(|e| e.line.span.is_none()).map(|e| e.line.title).collect();
+    assert_eq!(titles, ["회의", "장보기", "은행", "점심"]);
+    // A rule begins on the first day it gives
+    let mut rule = on(d(24), "매주 월 07:00 수영").remove(0);
+    rule.done = Some(false);
+    s.add(d(24), rule, None).unwrap();
+    assert_eq!((text(&s, 24), text(&s, 28)), ("09:00 회의\n장보기\n18:00 저녁".into(), "☐ 매주 월 07:00 수영".into()));
+}

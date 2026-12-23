@@ -53,18 +53,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             } }
         }
         "panel" => {
-            use playvas_calendar_core::{duty::{self, Duties}, find::find, panel::{self, Found}, settings::{self, Act, PAGES, State}};
+            use playvas_calendar_core::{duty::{self, Duties}, find::find, hotkey::HOTKEYS, panel::{self, Found}, settings::{self, Act, PAGES, State}};
             let canvas = Canvas::new()?;
             let scale = args.get(3).map_or(Ok(1.0), |s| s.parse::<f32>())?;
             let seen = |c: u32| tone::look(&[c]);
-            let save = |name: String, shapes: &[Shape], pictures: &[Picture], w: f32, h: f32| canvas.save(&canvas.shapes(shapes, pictures, fonts, &THEMES[0], w as u32, h as u32, scale)?, &PathBuf::from(&args[2]).join(name + ".png"));
+            let save = |name: String, shapes: &[Shape], pictures: &[Picture], w: f32, h: f32| canvas.save(&canvas.shapes(shapes, pictures, fonts, &panel::shade(!name.contains("light")).theme(), w as u32, h as u32, scale)?, &PathBuf::from(&args[2]).join(name + ".png"));
             let today = Date::new(2026, 12, 23).unwrap();
             let mut duties = Duties::default();
             duties.set(duty::read("주간 주간 야간 야간 비번 휴무"), today, None);
             for (name, dark, desktop) in [("dark", true, 0x4f7a56), ("light", false, 0xe6ebe4)] {
                 let s = State {
                     today, start: true, visible: true, locked: false, week_start: 0, text: 100, weeks: 0, dim_past: true, lunar: 1, terms: true, week_numbers: false, ddays: true, saturday_blue: false, theme: 0, follow: true, accent: None, opacity: 0, dense: 86, least: 80, dark, desktop, color: 4,
-                    duties: duties.clone(), duties_on: true, usable: (true, false), remind: true, again: 10, several: false, backups: (0..9).map(|n| settings::Backup { day: today.add(-(n % 7)), before: (n > 6).then_some((15, 47)), file: format!("{n}") }).collect(), ask: Some(Act::Restore("1".into())), version: env!("CARGO_PKG_VERSION").into(),
+                    duties: duties.clone(), duties_on: true, usable: (true, false), remind: true, again: 10, shield: false, by_weeks: true, one_click: false, peek: true, tray_date: true, tray_opens: true, keys: [(Some(HOTKEYS[0].2), false), (Some(HOTKEYS[1].2), true), (Some(HOTKEYS[2].2), false), (None, false)], listens: Some(2), several: false, backups: (0..9).map(|n| settings::Backup { day: today.add(-(n % 7)), before: (n > 6).then_some((15, 47)), file: format!("{n}") }).collect(), ask: Some(Act::Restore("1".into())), version: env!("CARGO_PKG_VERSION").into(),
                 };
                 let pictures = canvas.small_calendars(fonts, &sample::december(), scale, |theme| { let t = tone::dress(Choice { theme, follow: true, accent: None, opacity: 0 }, seen(desktop).as_ref()); (t, Options { look: t.look, ..o }) });
                 for (i, _) in PAGES.iter().enumerate() {
@@ -72,10 +72,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     save(format!("settings-{name}-{i}"), &p.shapes, &pictures, (panel::SETTINGS.0 * scale).round(), (panel::SETTINGS.1 * scale).round())?;
                 }
             }
+            // The small windows next to the calendar
+            let entry = |when: &str, title: &str, color: usize, done, note: &str| panel::Entry { when: when.into(), title: title.into(), color: PALETTE[color], done, note: note.into() };
+            let list = [entry("~31일", "연말 휴가", 4, None, ""), entry("10:00", "팀 회의", 4, None, ""), entry("18:00", "저녁 약속", 5, None, "30분 차이"), entry("", "장보기", 6, Some(false), ""), entry("", "택배 반품", 6, Some(true), "")];
+            for (name, dark, veil) in [("dark", true, false), ("light", false, false), ("dark-veil", true, true)] {
+                let c = panel::shade(dark);
+                let day = |number: &str, weekday: &str, holiday: &str, words: &str| panel::Day { number: number.into(), weekday: weekday.into(), red: !holiday.is_empty(), holiday: holiday.into(), words: words.into(), lunar: "음 11.14".into(), entries: list.to_vec() };
+                for (i, d) in [day("22", "오늘", "", "동지 야간"), day("25", "금", "성탄절", ""), panel::Day { entries: Vec::new(), ..day("25", "금", "성탄절", "") }].iter().enumerate() {
+                    let (shapes, (w, h)) = panel::peek(scale, fonts, c, d, veil);
+                    save(format!("day-{name}-{i}"), &shapes, &[], w, h)?;
+                }
+                let months = panel::months(scale, fonts, c, 2026, (2026, 11), (2026, 12));
+                save(format!("months-{name}"), &months.shapes, &[], (panel::MONTHS.0 * scale).round(), (panel::MONTHS.1 * scale).round())?;
+                let colors: Vec<(u32, bool)> = PALETTE.iter().enumerate().map(|(i, c)| (*c, i == 4)).collect();
+                let read = [(Icon::Date, "12월 24일 목"), (Icon::Clock, "17:30"), (Icon::Repeat, "매주 목"), (Icon::Bell, "30분 전"), (Icon::Entries, "할 일"), (Icon::Flag, "D-day")].map(|(i, t)| (i, t.to_string()));
+                let (q, h) = panel::quick(scale, fonts, c, &read, &colors, &list, 3, veil);
+                save(format!("quick-{name}"), &q.shapes, &[], (panel::QUICK.0 * scale).round(), h)?;
+                for n in [0, 1, 3] {
+                    let t = THEMES[n];
+                    let t = Theme { sheet: (t.sheet.0, 1.0), look: Look { radius: 0.0, ..t.look }, ..t };
+                    let f = Frame { w: (340.0 * scale) as i32, h: (564.0 * scale) as i32, scale, text: 1.0 };
+                    let content = sample::december();
+                    let mut l = compose(f, &content, &Options { look: t.look, icons: &[], veil, list_from: Date::new(2026, 12, 24), ..o }, &fonts.of(&t));
+                    l.mark(Date::new(2026, 12, 24).unwrap(), scale);
+                    let (line, _) = panel::line(scale, fonts, panel::shade(t.dark()), f.w as f32, f.h as f32, "12월 24일");
+                    l.shapes.extend(line);
+                    canvas.save(&canvas.shapes(&l.shapes, &[], fonts, &t, f.w as u32, (604.0 * scale) as u32, scale)?, &PathBuf::from(&args[2]).join(format!("corner-{name}-{n}.png")))?;
+                }
+                // The mouse on a day, and titles that are hidden
+                for (w, h, d) in [(300, 280, 18), (620, 500, 24), (1040, 740, 23)] {
+                    let f = Frame { w: (w as f32 * scale) as i32, h: (h as f32 * scale) as i32, scale, text: 1.0 };
+                    let t = THEMES[usize::from(!dark)];
+                    let mut l = compose(f, &sample::december(), &Options { look: t.look, veil, ..o }, &fonts.of(&t));
+                    l.point_at(Date::new(2026, 12, d).unwrap(), scale);
+                    canvas.save(&canvas.draw(&l, fonts, &t, f)?, &PathBuf::from(&args[2]).join(format!("mouse-{name}-{w}.png")))?;
+                }
+            }
             let lines: Vec<Found> = [("2026-12-24 목", "헬스", "19:30"), ("2026-12-17 목", "헬스", "19:30"), ("2026-11-19 목", "헬스 등록 연장", ""), ("2026-10-02 금", "회사 근처 새로 생긴 헬스장 위치와 가격 알아보고 비교하기", "18:00")].into_iter().cycle().take(20).enumerate()
                 .map(|(i, (d, t, r))| Found { date: d.into(), title: t.into(), at: find(t, "헬스").unwrap(), right: r.into(), color: PALETTE[i % 7] }).collect();
             for (name, n) in [("search", 20), ("search-few", 3), ("search-none", 0)] {
-                let (p, h) = panel::search(scale, fonts, panel::shade(n != 3), &[("전체", true, 100), ("일정", false, 101), ("할 일", false, 102), ("D-day", false, 103)], &lines[..n], |i| i, 0, 0, true);
+                let (p, h) = panel::search(scale, fonts, panel::shade(n != 3), &[("전체", true, 100), ("일정", false, 101), ("할 일", false, 102), ("D-day", false, 103)], &lines[..n], |i| i, 0, 0, true, n == 3);
                 save(name.into(), &p.shapes, &[], (panel::SEARCH * scale).round(), h)?;
             }
         }

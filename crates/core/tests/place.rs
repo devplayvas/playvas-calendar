@@ -52,3 +52,18 @@ fn preset_sizes() {
     assert_eq!(preset(Preset::Large, a(2600, 0, 300, 300), &WORK, 1.5), a(2560, 0, 1080, 1110));
     assert_eq!(first(&WORK, 1.0), a(1924, 16, 620, 500));
 }
+
+#[test]
+fn a_small_window_stands_next_to_its_cell() {
+    let at = |cell: Area, below| { let r = beside(cell, (200, 150), 6, below, &WORK); (r.x, r.y) };
+    assert_eq!(at(a(1000, 500, 100, 80), false), (794, 500));
+    assert_eq!(at(a(1000, 500, 40, 30), true), (920, 536));
+    // No room on the left, at the bottom, at the edges
+    assert_eq!(at(a(100, 500, 100, 80), false), (206, 500));
+    assert_eq!(at(a(1000, 950, 100, 80), false), (794, 890));
+    assert_eq!(at(a(1000, 1000, 40, 30), true), (920, 844));
+    assert_eq!(at(a(2, 300, 40, 30), true), (0, 336));
+    // On the monitor of the cell
+    assert_eq!(at(a(2570, 500, 100, 80), false), (2676, 500));
+    assert_eq!(beside(a(10, 10, 50, 50), (5000, 5000), 6, true, &WORK), WORK[0]);
+}

@@ -1,4 +1,4 @@
-use playvas_calendar_core::{date::Date, duty::{self, Duties}, find, layout::*, panel::{self, *}, settings::{self, *}, theme::{THEMES, contrast}};
+use playvas_calendar_core::{date::Date, duty::{self, Duties}, find, hotkey::{HOTKEYS, Key}, layout::*, panel::{self, *}, settings::{self, *}, theme::{THEMES, contrast}};
 
 struct Rough;
 impl Measure for Rough {
@@ -14,7 +14,7 @@ fn state(order: &str) -> State {
     duties.set(duty::read(order), today, None);
     State {
         today, start: true, visible: true, locked: false, week_start: 0, text: 100, weeks: 0, dim_past: true, lunar: 1, terms: false, week_numbers: false, ddays: true, saturday_blue: false, theme: 0, follow: true, accent: None, opacity: 0, dense: 86, least: 80, dark: true, desktop: 0x808080, color: 4,
-        duties, duties_on: true, usable: (true, false), remind: true, again: 10, several: false, backups: (0..9).map(|n| settings::Backup { day: today.add(-(n % 7)), before: (n > 6).then_some((15, 47)), file: format!("{n}") }).collect(), ask: Some(Act::Restore("1".into())), version: "0.0.1".into(),
+        duties, duties_on: true, usable: (true, false), remind: true, again: 10, shield: false, by_weeks: true, one_click: false, peek: true, tray_date: true, tray_opens: true, keys: [(Some(HOTKEYS[0].2), false), (Some(HOTKEYS[1].2), true), (Some(HOTKEYS[2].2), false), (None, false)], listens: Some(2), several: false, backups: (0..9).map(|n| settings::Backup { day: today.add(-(n % 7)), before: (n > 6).then_some((15, 47)), file: format!("{n}") }).collect(), ask: Some(Act::Restore("1".into())), version: "0.0.1".into(),
     }
 }
 fn overlap(a: &Rect, b: &Rect) -> bool { a.right().min(b.right()) - a.x.max(b.x) > 0.6 && a.bottom().min(b.bottom()) - a.y.max(b.y) > 0.6 }
@@ -61,7 +61,7 @@ fn clicks_in_the_settings_do_what_they_show() {
     assert_eq!(on(&p(0), "2주"), Some(Act::Weeks(2)));
     assert_eq!(on(&p(0), "그대로"), Some(Act::DimPast(false)));
     for (n, t) in THEMES.iter().enumerate() { assert_eq!(on(&p(0), t.name), Some(Act::Theme(n))) }
-    assert_eq!(on(&p(1), "자료"), Some(Act::Page(4)));
+    assert_eq!(on(&p(1), "자료"), Some(Act::Page(5)));
     assert_eq!(on(&p(1), "모든 날"), Some(Act::Lunar(2)));
     assert_eq!(on(&p(1), "음력"), None);
     // The desktop can only be followed by themes that have colours for it
@@ -71,7 +71,7 @@ fn clicks_in_the_settings_do_what_they_show() {
     assert_eq!(on(&p(DUTY), "오늘부터"), None, "cannot be used now");
     // The first name on the page is that of today, colours come after it
     assert!(p(DUTY).hits().iter().any(|h| h.1 == Act::Align(1)) && p(DUTY).hits().iter().any(|h| h.1 == Act::DutyColor("야간".into(), 6)));
-    assert!(p(4).hits().iter().any(|h| h.1 == Act::Restore("1".into())) && p(4).hits().iter().any(|h| h.1 == Act::Ask(None)));
+    assert!(p(5).hits().iter().any(|h| h.1 == Act::Restore("1".into())) && p(5).hits().iter().any(|h| h.1 == Act::Ask(None)));
     assert_eq!(p(0).hit(730.0, 5.0), Some(Act::Close));
     // Older orders are only removed after a question
     let all = Act::Order { all: true };
@@ -102,7 +102,7 @@ fn both_shades_can_be_read() {
     for c in [&DARK, &LIGHT] {
         for on in [c.back, c.side, c.tint] { assert!(contrast(c.ink, on) >= 7.0 && contrast(c.sub, on) >= 4.5, "{on:06x}: {} {}", contrast(c.ink, on), contrast(c.sub, on)) }
         assert!(contrast(c.ink, c.chip) >= 7.0 && contrast(c.accent, c.back) >= 4.5 && contrast(c.accent, c.tint) >= 4.0 && contrast(c.on_accent, c.accent) >= 4.5 && contrast(c.on_red, c.red) >= 4.5 && contrast(c.red, c.back) >= 4.5);
-        assert!(contrast(c.off, c.back) >= 2.5);
+        assert!(contrast(c.off, c.back) >= 2.5 && contrast(c.near, c.back) >= 4.5);
     }
 }
 
@@ -115,7 +115,7 @@ fn found(n: usize) -> Vec<Found> {
 fn the_search_shows_its_lines() {
     let kinds = [("전체", true, 100), ("일정", false, 101), ("할 일", false, 102), ("D-day", false, 103)];
     for scale in SCALES { for n in [0, 1, 5, 12, 13, 400] { for first in [0, 1, 388, 9999] {
-        let (p, h) = panel::search(scale, &Rough, &LIGHT, &kinds, &found(n), |i| i, first, 0, true);
+        let (p, h) = panel::search(scale, &Rough, &LIGHT, &kinds, &found(n), |i| i, first, 0, true, false);
         check(&p, (SEARCH * scale).round(), h, 0.0, &format!("{n} at {scale} from {first}"));
         let lines: Vec<usize> = p.hits().iter().map(|h| h.1).filter(|i| *i < 100 || n > 100 && !(100..104).contains(i)).collect();
         let from = first.min(n.saturating_sub(LINES));
@@ -142,5 +142,78 @@ fn a_low_screen_can_be_scrolled() {
         let end = settings::compose_in(h, scale, &Rough, &s, page, open.most);
         check(&end, (SETTINGS.0 * scale).round(), h, (TOP * scale).round(), PAGES[page].0);
         if page == 0 { assert!(open.most > 0.0 && end.hits().iter().any(|(r, a)| *a == Act::Size(3) && r.bottom() <= h), "{h}") }
+    } }
+}
+
+#[test]
+fn keys_are_chosen_and_switched_off_in_the_settings() {
+    let s = state("");
+    let hits = |s: &State| settings::compose(1.0, &Rough, s, CONTROLS, 0.0).hits().iter().map(|h| h.1.clone()).collect::<Vec<_>>();
+    let all = hits(&s);
+    for a in [Act::Listen(Some(0)), Act::Listen(Some(1)), Act::Listen(None), Act::Key(2, None), Act::Listen(Some(3)), Act::ByWeeks(false), Act::OneClick(true), Act::Peek(false), Act::TrayDate(false), Act::TrayOpens(false)] { assert!(all.contains(&a), "{a:?}") }
+    assert!(!all.contains(&Act::Key(0, None)));
+    let texts = |s: &State| settings::compose(1.0, &Rough, s, CONTROLS, 0.0).shapes.into_iter().filter_map(|k| match k { Shape::Text { text, .. } => Some(text), _ => None }).collect::<Vec<_>>();
+    assert_eq!(texts(&s).iter().filter(|t| *t == "사용 중").count(), 1);
+    // The longest name still fits
+    let long = Key { control: true, alt: true, shift: true, code: 0x7b };
+    let s = State { keys: [(Some(long), true); 4], listens: None, ..s };
+    assert_eq!(texts(&s).iter().filter(|t| *t == "Ctrl + Alt + Shift + F12").count(), 4);
+}
+
+fn entries(n: usize) -> Vec<panel::Entry> {
+    let titles = ["송년회", "부서 전체 분기 실적 발표 및 다음 분기 계획 공유 회의 자료 정리와 배포", "", "👨 가족 모임 🇰🇷"];
+    (0..n).map(|i| panel::Entry { when: ["18:30", "", "~12.31"][i % 3].into(), title: titles[i % 4].into(), color: 1, done: (i % 4 == 1).then_some(i % 8 == 1), note: if i % 5 == 0 { "30분 차이".into() } else { String::new() } }).collect()
+}
+
+#[test]
+fn a_day_is_shown_as_a_whole() {
+    let mut empty = panel::months(1.0, &Rough, &DARK, 2026, (2026, 12), (2026, 12));
+    for scale in SCALES { for n in [0, 1, 4, 14, 15, 60] { for veil in [false, true] {
+        let day = panel::Day { number: "25".into(), weekday: "오늘".into(), red: true, holiday: "부처님오신날 대체공휴일".into(), words: "입춘 야간당직근무조".into(), lunar: "음 윤12.15".into(), entries: entries(n) };
+        let (shapes, (w, h)) = panel::peek(scale, &Rough, &LIGHT, &day, veil);
+        let titles = shapes.iter().filter(|s| matches!(s, Shape::Text { text, .. } if text.contains("송년회") || text.contains("가족"))).count();
+        assert_eq!(titles == 0, veil || n == 0);
+        let shown = shapes.iter().filter(|s| matches!(s, Shape::Check { .. })).count() + shapes.iter().filter(|s| matches!(s, Shape::Fill { rect, .. } if rect.w <= 3.0 * scale + 1.0)).count();
+        assert_eq!(shown, if n > PEEK { PEEK - 1 } else { n });
+        assert_eq!(n > PEEK, shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if *text == format!("+{}", n.saturating_sub(PEEK - 1)))));
+        assert!(shapes.iter().all(|s| !matches!(s, Shape::Text { rect, .. } if rect.right() > w + 0.6 || rect.bottom() > h + 0.6)));
+        empty.shapes = shapes;
+        check(&empty, w.max(MONTHS.0 * 2.5), h.max(MONTHS.1 * 2.5), 0.0, &format!("{n} at {scale}"));
+    } } }
+}
+
+#[test]
+fn a_month_is_chosen_with_one_click() {
+    for scale in SCALES { for year in [1900, 2026, 2100] {
+        let p = panel::months(scale, &Rough, &DARK, year, (2026, 12), (2026, 11));
+        check(&p, (MONTHS.0 * scale).round(), (MONTHS.1 * scale).round(), 0.0, &format!("{year} at {scale}"));
+        assert_eq!(p.hits().iter().filter(|h| matches!(h.1, Pick::Month(y, _) if y == year)).count(), 12);
+        assert_eq!(p.hits().iter().filter(|h| matches!(h.1, Pick::Year(_))).count(), if year == 2026 { 2 } else { 1 });
+        assert!(p.hits().iter().all(|(r, _)| r.bottom() <= (MONTHS.1 * scale).round()));
+    } }
+}
+
+#[test]
+fn the_quick_entry_shows_what_it_read() {
+    let colors: Vec<_> = (0..7).map(|i| (i, i == 4)).collect();
+    let read = [(Icon::Date, "2027년 12월 24일 목"), (Icon::Clock, "17:30"), (Icon::Repeat, "매월 셋째 수 공휴일 다음 평일"), (Icon::Bell, "30분 전"), (Icon::Flag, "D-day")].map(|(i, t)| (i, t.to_string()));
+    for scale in SCALES { for n in 0..=QUICK_LINES { for k in 0..=read.len() { for veil in [false, true] {
+        let (p, h) = panel::quick(scale, &Rough, &DARK, &read[..k], &colors, &entries(n), if n == QUICK_LINES { 12 } else { 0 }, veil);
+        check(&p, (QUICK.0 * scale).round(), h, 0.0, &format!("{n} entries, {k} parts at {scale}"));
+        let f = p.field.unwrap();
+        assert!(f.w > 500.0 * scale && f.bottom() < QUICK.1 * scale && p.hits().len() == 7);
+        if k == 2 { assert!(p.shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == "17:30"))) }
+    } } } }
+    // Every part stays, and the day and the time are not cut
+    let long: Vec<(Icon, String)> = [(Icon::Date, "12월 28일 월"), (Icon::Clock, "09:00"), (Icon::Repeat, "매주 월수금 공휴일 다음 평일 ~ 1/31"), (Icon::Bell, "정각, 30분 전, 1시간 전, 1일 전"), (Icon::Entries, "할 일"), (Icon::Flag, "D-day")].map(|(i, t)| (i, t.to_string())).to_vec();
+    for scale in SCALES {
+        let (p, h) = panel::quick(scale, &Rough, &DARK, &long, &colors, &[], 0, false);
+        check(&p, (QUICK.0 * scale).round(), h, 0.0, &format!("long parts at {scale}"));
+        for (icon, _) in &long { assert!(p.shapes.iter().any(|s| matches!(s, Shape::Icon { icon: i, .. } if i == icon)), "{icon:?} at {scale}") }
+        for whole in ["12월 28일 월", "09:00"] { assert!(p.shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == whole)), "{whole} at {scale}") }
+    }
+    for scale in SCALES { for day in ["12월 23일", "2027년 12월 23일"] {
+        let (shapes, field) = panel::line(scale, &Rough, &LIGHT, 340.0 * scale, 500.0, day);
+        assert!(field.w > 120.0 * scale && field.right() <= 340.0 * scale && shapes.iter().all(|s| !matches!(s, Shape::Text { rect, .. } if rect.right() > field.x)));
     } }
 }

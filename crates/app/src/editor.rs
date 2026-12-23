@@ -69,6 +69,7 @@ pub fn open(app: &App, date: Date, at: Option<&Key>, draft: Option<String>, cell
     let y = cell.y.min(work.bottom() - h).max(work.y);
     let instance = GetModuleHandleW(None)?.into();
     let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, CLASS, w!("Playvas Calendar"), WS_POPUP | WS_CLIPCHILDREN, x, y, w, h, None, None, Some(instance), None)?;
+    app.guard(hwnd);
     let corner = DWMWCP_ROUND;
     let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as *const _, size_of_val(&corner) as u32);
     let style = WS_CHILD | WS_VISIBLE | WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL) as u32);
@@ -102,6 +103,7 @@ pub fn open(app: &App, date: Date, at: Option<&Key>, draft: Option<String>, cell
     Ok(())
 } }
 
+pub fn is_open() -> bool { current().is_some() }
 /// Saves and closes. `false` when saving failed; the window then stays open with its text.
 pub fn close() -> bool {
     let Some(e) = current() else { return true };

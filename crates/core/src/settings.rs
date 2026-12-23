@@ -1,8 +1,9 @@
 //! Content of the settings: what stands on each page, and what a click does.
-use crate::{date::Date, duty::Duties, layout::*, panel::{self, Group, Panel, Row, Value}, theme::{PALETTE, SHOWN, THEMES}, tone::{ACCENTS, swatch}};
+use crate::{date::Date, duty::Duties, hotkey::{HOTKEYS, Key}, layout::*, panel::{self, Group, Panel, Row, Value}, theme::{PALETTE, SHOWN, THEMES}, tone::{ACCENTS, swatch}};
 
-pub const PAGES: [(&str, Icon); 6] = [("화면", Icon::Screen), ("날짜", Icon::Date), ("일정", Icon::Entries), ("근무", Icon::Duties), ("자료", Icon::Data), ("정보", Icon::About)];
+pub const PAGES: [(&str, Icon); 7] = [("화면", Icon::Screen), ("날짜", Icon::Date), ("일정", Icon::Entries), ("근무", Icon::Duties), ("조작", Icon::Controls), ("자료", Icon::Data), ("정보", Icon::About)];
 pub const DUTY: usize = 3;
+pub const CONTROLS: usize = 4;
 /// Lowest and highest size of the text in percent, and the step.
 pub const TEXT: panel::Range3 = (80, 160, 5);
 pub const SIZE_NAMES: [&str; 4] = ["작게", "보통", "크게", "전체"];
@@ -25,6 +26,14 @@ pub enum Act {
     Order { all: bool }, /// Today has this place in the order.
     Align(usize), DutyColor(String, u8),
     Remind(bool), Again(u32),
+    /// The wheel turns by weeks, not by months.
+    ByWeeks(bool), /// Pictures of the screen show nothing of the calendar.
+    Shield(bool), /// One click on an empty place of a day is enough for a new entry.
+    OneClick(bool), Peek(bool),
+    TrayDate(bool), /// A click on the icon opens the small calendar.
+    TrayOpens(bool),
+    Key(usize, Option<Key>), /// The next keys that are pressed are for this one.
+    Listen(Option<usize>),
     BackUp, Folder,
     Restore(String), /// Asks before something that cannot be taken back.
     Ask(Option<Box<Act>>),
@@ -55,6 +64,11 @@ pub struct State {
     /// The order in the text control can be used: for all days, from today on.
     pub usable: (bool, bool),
     pub remind: bool, pub again: u32,
+    pub shield: bool, pub by_weeks: bool, pub one_click: bool, pub peek: bool, pub tray_date: bool, pub tray_opens: bool,
+    /// The key of each of `HOTKEYS`, and whether another program has it.
+    pub keys: [(Option<Key>, bool); 4],
+    /// The one that waits for keys.
+    pub listens: Option<usize>,
     /// More than one order is stored, and using one for all days removes the others.
     pub several: bool,
     /// The newest first, those made before a restore at the end.
@@ -120,7 +134,23 @@ pub fn page(s: &State, page: usize) -> Vec<Group<Act>> {
             }
             all
         }
-        4 => {
+        CONTROLS => vec![
+            group("단축키", HOTKEYS.iter().enumerate().map(|(i, k)| {
+                let (key, taken) = s.keys[i];
+                let waits = s.listens == Some(i);
+                row(k.0, Value::Key { name: key.map_or("끔".into(), |k| k.name()), taken, waits, does: Act::Listen((!waits).then_some(i)), off: Act::Key(i, None) })
+            }).chain([row("검색", Value::Text("Ctrl + F".into()))]).collect()),
+            group("마우스", vec![
+                row("휠", choice([("한 주".to_string(), true), ("한 달".to_string(), false)], s.by_weeks, Act::ByWeeks)),
+                row("빈 칸 클릭", choice([("한 번".to_string(), true), ("두 번".to_string(), false)], s.one_click, Act::OneClick)),
+                row("날짜 미리 보기", on(s.peek, Act::Peek(!s.peek))),
+            ]),
+            group("작업 표시줄", vec![
+                row("아이콘", choice([("오늘 날짜".to_string(), true), ("기본".to_string(), false)], s.tray_date, Act::TrayDate)),
+                row("아이콘 클릭", choice([("작은 달력".to_string(), true), ("달력 표시".to_string(), false)], s.tray_opens, Act::TrayOpens)),
+            ]),
+        ],
+        5 => {
             let last = s.backups.iter().find(|c| c.before.is_none());
             let mut all = vec![group("백업", vec![
                 row("자동 백업", Value::Text("매일".into())),
@@ -135,7 +165,7 @@ pub fn page(s: &State, page: usize) -> Vec<Group<Act>> {
             all
         }
         _ => vec![
-            group("실행", vec![row("시작 프로그램", on(s.start, Act::Start(!s.start))), row("달력 표시", on(s.visible, Act::Visible(!s.visible))), row("잠금", on(s.locked, Act::Locked(!s.locked)))]),
+            group("실행", vec![row("시작 프로그램", on(s.start, Act::Start(!s.start))), row("달력 표시", on(s.visible, Act::Visible(!s.visible))), row("잠금", on(s.locked, Act::Locked(!s.locked))), row("화면 캡처 제외", on(s.shield, Act::Shield(!s.shield)))]),
             group("Playvas Calendar", vec![
             row("버전", Value::Text(s.version.clone())), row("라이선스", Value::Text("GPL-3.0".into())), row("글꼴", Value::Text("Pretendard, 본명조 (OFL 1.1)".into())),
             row("소스 코드", Value::Buttons(vec![("GitHub".into(), Some(Act::Source))])),

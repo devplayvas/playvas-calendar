@@ -23,6 +23,11 @@ public static class D {
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int w, int t, uint f);
   [DllImport("user32.dll")] public static extern int GetWindowLongW(IntPtr h, int i);
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool on); [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] static extern bool SetKeyboardState(byte[] s); [DllImport("user32.dll")] static extern bool GetKeyboardState(byte[] s);
+  // A key together with others that only the window believes to be held down
+  public static void Chord(IntPtr h, int key, int[] held) { uint p; uint t = GetWindowThreadProcessId(h, out p), me = GetCurrentThreadId(); AttachThreadInput(me, t, true);
+    var was = new byte[256]; GetKeyboardState(was); var now = (byte[])was.Clone(); foreach (int k in held) now[k] = 0x80; SetKeyboardState(now); SendMessageW(h, 0x100, (IntPtr)key, (IntPtr)1); SetKeyboardState(was); AttachThreadInput(me, t, false); }
   [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
   [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr m); [DllImport("user32.dll")] static extern uint GetMenuState(IntPtr m, uint i, uint f);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetMenuStringW(IntPtr m, uint i, StringBuilder s, int n, uint f);
@@ -50,8 +55,8 @@ foreach ($s in $Steps -split ';') {
   switch ($a[0]) {
     'shot' { [D]::Shot($cal, "$Folder\$($a[1]).png") }
     'eshot' { $e = win 'PlayvasCalendarEditor'; if ($e -ne [IntPtr]::Zero) { [D]::Shot($e, "$Folder\$($a[1]).png") } else { 'no editor' } }
-    'on' { # on <s or g for search or settings> shot <name> | click <x> <y> | text <text> | key <code> | wheel <by> | slide <x> <y> <to x> | pull <x> <y> <to x>
-      $h = win $(if ($a[1] -eq 's') { 'PlayvasCalendarSearch' } else { 'PlayvasCalendarSettings' }); $b = $s.Trim() -split ' ', 5
+    'on' { # on <s search, g settings, q quick entry, t small calendar of the taskbar, m months, d day> shot <name> | click <x> <y> | text <text> | key <code> | wheel <by> | slide <x> <y> <to x> | pull <x> <y> <to x>
+      $h = win ('PlayvasCalendar' + @{ s = 'Search'; g = 'Settings'; q = 'Quick'; t = 'Corner'; m = 'Months'; d = 'Day' }[$a[1]]); $b = $s.Trim() -split ' ', 5
       if ($h -eq [IntPtr]::Zero) { "no window $($a[1])"; break }
       $f = [D]::FindWindowExW($h, [IntPtr]::Zero, 'EDIT', [NullString]::Value)
       switch ($b[2]) {
@@ -59,6 +64,8 @@ foreach ($s in $Steps -split ';') {
         'click' { [void][D]::PostMessageW($h, 0x201, [IntPtr]1, (xy ([int]$b[3]) ([int]$b[4]))) }
         'text' { [void][D]::SendMessageW($f, 0xB1, [IntPtr]0, [IntPtr](-1)); [void][D]::SendText($f, 0xC2, [IntPtr]1, (($s.Trim() -split ' ', 4)[3])) }
         'read' { $t = New-Object Text.StringBuilder 600; [void][D]::GetText($f, 0xD, [IntPtr]600, $t); "field: $t" }
+        'own' { [void][D]::PostMessageW($h, 0x100, [IntPtr]([int]$b[3]), [IntPtr]1) } # a key for the window itself
+        'chord' { $k = [int[]]($b[4] -split ' '); [D]::Chord($h, [int]$b[3], $k) } # chord <key> <held keys>
         'key' { [void][D]::PostMessageW($f, 0x100, [IntPtr]([int]$b[3]), [IntPtr]1) }
         'pull' { $x, $y, $to = [int[]]($b[3..4] -split ' '); [void][D]::SendMessageW($h, 0x201, [IntPtr]1, (xy $x $y)); [void][D]::SendMessageW($h, 0x200, [IntPtr]1, (xy $to $y)) } # as slide, without letting go
         'slide' { # slide <x> <y> <to x>: takes a slider and lets it go there, in ten steps
@@ -71,6 +78,12 @@ foreach ($s in $Steps -split ';') {
     'click' { [void][D]::PostMessageW($cal, 0x201, [IntPtr]1, (xy ([int]$a[1]) ([int]$a[2]))); [void][D]::PostMessageW($cal, 0x202, [IntPtr]0, (xy ([int]$a[1]) ([int]$a[2]))) }
     'down' { [void][D]::SendMessageW($cal, 0x201, [IntPtr]1, (xy ([int]$a[1]) ([int]$a[2]))) }
     'to' { [void][D]::SendMessageW($cal, 0x200, [IntPtr]1, (xy ([int]$a[1]) ([int]$a[2]))) }
+    'hover' { $k = [Diagnostics.Stopwatch]::StartNew(); [void][D]::SendMessageW($cal, 0x200, [IntPtr]0, (xy ([int]$a[1]) ([int]$a[2]))); "hover: $([math]::Round($k.Elapsed.TotalMilliseconds, 1)) ms" }
+    'leave' { [void][D]::SendMessageW($cal, 0x2A3, [IntPtr]0, [IntPtr]0) }
+    'over' { # moves over the days row by row: over <columns> <rows> <width> <height> <top>, and measures each move including drawing
+      $c, $n, $w, $h, $y = [int[]](($s.Trim() -split ' ')[1..5]); $t = [Diagnostics.Stopwatch]::StartNew(); $worst = 0
+      for ($i = 0; $i -lt $c * $n; $i++) { $k = $t.Elapsed.TotalMilliseconds; [void][D]::SendMessageW($cal, 0x200, [IntPtr]0, (xy ([int](($i % $c + 0.5) * $w / $c)) ([int]($y + ([math]::Floor($i / $c) + 0.5) * ($h - $y) / $n)))); $worst = [math]::Max($worst, $t.Elapsed.TotalMilliseconds - $k) }
+      "over: $([math]::Round($t.Elapsed.TotalMilliseconds / ($c * $n), 1)) ms on average, $([math]::Round($worst, 1)) ms at most" }
     'up' { [void][D]::SendMessageW($cal, 0x202, [IntPtr]0, (xy ([int]$a[1]) ([int]$a[2]))) }
     'glide' { # drags to a point in small steps and measures each step including drawing
       $n, $x, $y = [int[]]$a[1..3]; $t = [Diagnostics.Stopwatch]::StartNew(); $worst = 0

@@ -68,6 +68,8 @@ impl Theme {
     pub fn band(&self, color: u8) -> Rgba { (self.mark(color), if self.dark() { 0.26 } else { 0.17 }) }
     /// Colour of words next to a date. Red is kept for the days off.
     pub fn note(&self) -> u32 { if reddish(self.accent) { self.sub } else { self.accent } }
+    /// Stands for a title that is hidden.
+    pub fn veil(&self) -> Rgba { (self.sub, if self.shadow { 0.6 } else { 0.38 }) }
     pub fn edge(&self) -> Rgba { if self.dark() { (0xffffff, 0.08) } else { (0, 0.07) } }
 }
 

@@ -22,6 +22,17 @@ fn inside(a: Area, m: Area) -> Area {
     Area { x: a.x.clamp(m.x, m.right() - w), y: a.y.clamp(m.y, m.bottom() - h), w, h }
 }
 
+/// Puts a small window next to a cell, or on the other side of it when there is no room.
+pub fn beside(cell: Area, (w, h): (i32, i32), gap: i32, below: bool, work: &[Area]) -> Area {
+    let m = home(cell, work);
+    let (x, y) = if below {
+        (cell.x + (cell.w - w) / 2, if cell.bottom() + gap + h <= m.bottom() || cell.y - gap - h < m.y { cell.bottom() + gap } else { cell.y - gap - h })
+    } else {
+        (if cell.x - gap - w >= m.x || cell.right() + gap + w > m.right() { cell.x - gap - w } else { cell.right() + gap }, cell.y)
+    };
+    inside(Area { x, y, w, h }, m)
+}
+
 /// Moves the window back when its header cannot be reached with the mouse.
 pub fn reachable(a: Area, work: &[Area], scale: f32) -> Area {
     let px = |v: f32| (v * scale).round() as i32;

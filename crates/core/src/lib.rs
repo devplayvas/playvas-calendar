@@ -4,6 +4,7 @@ pub mod date;
 pub mod duty;
 pub mod find;
 pub mod holiday;
+pub mod hotkey;
 pub mod layout;
 pub mod lunar;
 mod lunar_table;

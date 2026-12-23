@@ -70,6 +70,9 @@ pub fn font(name: &str, px: i32, weight: i32) -> HFONT {
 /// Opens a folder or a page with the program that Windows has for it.
 pub fn show(what: &str) -> bool { unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(what), None, None, SW_SHOWNORMAL).0 as usize > 32 } }
 
+/// Leaves a window out of pictures and videos of the screen, or not.
+pub fn shield(hwnd: HWND, on: bool) -> Result<()> { unsafe { SetWindowDisplayAffinity(hwnd, if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) } }
+
 /// Work areas of all monitors, the primary one first.
 pub fn work_areas() -> Vec<Area> {
     unsafe extern "system" fn add(m: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) -> BOOL { unsafe {
@@ -101,10 +104,10 @@ impl Tray {
     pub fn new(hwnd: HWND) -> Tray { Tray { hwnd, icon: Default::default() } }
     fn data(&self) -> NOTIFYICONDATAW { NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: self.hwnd, uID: 1, ..Default::default() } }
     pub fn icon(&self) -> HICON { self.icon.get() }
-    /// Adds the icon, or updates it.
-    pub fn show(&self, canvas: &Canvas, fonts: &Fonts, today: Date) -> Result<()> { unsafe {
+    /// Adds the icon, or updates it. `dated` = with the number of the day.
+    pub fn show(&self, canvas: &Canvas, fonts: &Fonts, today: Date, dated: bool) -> Result<()> { unsafe {
         let px = GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()).max(16) as u32;
-        let color = bitmap(&canvas.day_icon(px, Some(today.day()), fonts)?)?;
+        let color = bitmap(&canvas.day_icon(px, dated.then_some(today.day()), fonts)?)?;
         let mask = CreateBitmap(px as i32, px as i32, 1, 1, Some(vec![0u8; (px.div_ceil(16) * 2 * px) as usize].as_ptr().cast()));
         let icon = CreateIconIndirect(&ICONINFO { fIcon: true.into(), hbmColor: color, hbmMask: mask, ..Default::default() });
         let _ = DeleteObject(color.into());
@@ -120,6 +123,11 @@ impl Tray {
         let old = self.icon.replace(icon);
         if !old.is_invalid() { let _ = DestroyIcon(old); }
         Ok(())
+    } }
+    /// Where the icon is on the screen.
+    pub fn place(&self) -> Option<Area> { unsafe {
+        let id = NOTIFYICONIDENTIFIER { cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32, hWnd: self.hwnd, uID: 1, ..Default::default() };
+        Shell_NotifyIconGetRect(&id).ok().map(|r| area(&r)).filter(|a| a.w > 0)
     } }
     /// Short message next to the notification area.
     pub fn notify(&self, title: &str, text: &str, warning: bool) { unsafe {

@@ -27,6 +27,7 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
     let mut tints: Vec<(Rect, Tone)> = Vec::new();
     let mut words: Vec<Word> = Vec::new();
     let mut marks: Vec<Rect> = Vec::new();
+    let mut veils: Vec<Rect> = Vec::new();
     let mut duties: Vec<(Rect, u8)> = Vec::new();
     let mut today: Vec<(Rect, Ink)> = Vec::new();
     let mut boxes: Vec<Rect> = Vec::new(); // check boxes on bars
@@ -39,6 +40,7 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
             Shape::Bar { rect, .. } => { bars.push(*rect); rect }
             Shape::Band { rect, .. } => { bands.push(*rect); marks.push(*rect); rect }
             Shape::Picture { rect, .. } => rect,
+            Shape::Veil { rect, .. } => { if !o.veil { bad.push("hidden title that nobody asked for".into()) } solid.push((*rect, "hidden title")); veils.push(*rect); rect }
             Shape::Fill { rect, ink, .. } => {
                 if matches!(ink, Ink::Mark(_)) { solid.push((*rect, "mark")); marks.push(*rect) }
                 if let Ink::Duty(k) = ink { duties.push((*rect, *k)) }
@@ -83,7 +85,7 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
     for (i, a) in bars.iter().enumerate() {
         for b in &bars[i + 1..] { if overlap(a, b) { bad.push("bars overlap".into()) } }
         for (r, t) in &solid { if overlap(a, r) && !inside(r, a) { bad.push(format!("bar overlaps {t}")) } }
-        if a.w > a.h * 3.0 && !words.iter().any(|w| w.ink == Ink::White && inside(&w.rect, a) && c.spans.iter().any(|p| shortened(w.text, &p.title))) { bad.push("bar without title".into()) }
+        if a.w > a.h * 3.0 && !o.veil && !words.iter().any(|w| w.ink == Ink::White && inside(&w.rect, a) && c.spans.iter().any(|p| shortened(w.text, &p.title))) { bad.push("bar without title".into()) }
     }
 
     // Marks of duties hold their own name and touch nothing else
@@ -100,6 +102,13 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
         for w in words.iter().filter(todo) { if !boxes.iter().any(|b| b.y >= w.rect.y - 1.0 && b.bottom() <= w.rect.bottom() + 1.0 && b.right() <= w.rect.x) { bad.push(format!("check box missing on a bar {}", w.text)) } }
     }
 
+    // Nothing that was written by the user can be read
+    if o.veil {
+        let known = |t: &str| t.is_empty() || c.info.values().any(|i| [&i.holiday, &i.term].into_iter().flatten().any(|n| shortened(t, n)) || i.duty.as_ref().is_some_and(|d| d.name == t || d.short == t));
+        let titles: Vec<&str> = c.items.values().flatten().map(|e| &*e.title).chain(c.spans.iter().map(|p| &*p.title)).chain(c.ddays.iter().map(|d| &*d.0)).collect();
+        for w in words.iter().filter(|w| w.text.chars().count() > 1 && !known(w.text)) { if titles.iter().any(|t| shortened(w.text, t)) { bad.push(format!("title that should be hidden: {}", w.text)) } }
+    }
+
     // Header and weekdays
     let month = format!("{}월", c.month);
     if !words.iter().any(|w| w.text == month && w.rect.y == 0.0) { bad.push("month missing".into()) }
@@ -109,7 +118,7 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
     if l.days.first().is_some_and(|p| p.date.weekday() != o.week_start) { bad.push("wrong first weekday".into()) }
     if today.len() != l.days.iter().filter(|d| d.date == c.today).count() { bad.push(format!("today marked {} times", today.len())) }
     let this_month = c.today.month() == c.month && c.today.ymd().0 == c.year;
-    if this_month && o.skip.is_none() && !l.days.iter().any(|p| p.date == c.today) { bad.push("today not visible".into()) }
+    if this_month && o.skip.is_none() && o.start.is_none() && !l.days.iter().any(|p| p.date == c.today) { bad.push("today not visible".into()) }
     for p in l.days.iter().take(7) {
         let name = WEEKDAYS[p.date.weekday() as usize];
         let found = words.iter().find(|w| w.text == name && w.rect.y > 0.0 && w.rect.bottom() <= p.rect.y && w.rect.x >= p.rect.x - 0.6 && w.rect.right() <= p.rect.right() + 0.6);
@@ -184,7 +193,8 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
         titles.sort_by_key(|t| done(t.1));
         for (sign, (title, _)) in signs.iter().zip(&titles) {
             let y = sign.y + sign.h / 2.0;
-            if !here.iter().any(|w| w.rect.x > sign.x && w.rect.y <= y && w.rect.bottom() >= y && shortened(w.text, title)) { bad.push(format!("title missing {at:?} {title:?}")) }
+            if o.veil { if !veils.iter().any(|v| v.x >= sign.x && v.y <= y && v.bottom() >= y && inside(v, &d.rect)) { bad.push(format!("hidden title missing {at:?}")) } }
+            else if !here.iter().any(|w| w.rect.x > sign.x && w.rect.y <= y && w.rect.bottom() >= y && shortened(w.text, title)) { bad.push(format!("title missing {at:?} {title:?}")) }
         }
         if agenda && (d.date.month() != c.month) {
             let month = format!("{}월", d.date.month());

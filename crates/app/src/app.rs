@@ -2,8 +2,8 @@
 //!
 //! Two windows: `hub` is never shown and owns the notification area icon and the clock,
 //! `calendar` is the visible one. Nothing runs between events, and no picture is kept after it was handed to Windows.
-use crate::{editor, search, settings, system::*, toast::*};
-use playvas_calendar_core::{date::Date, duty::Duties, holiday, layout::*, lunar, note, place::{self, Area, Edge, Preset}, panel::{self, Shade}, remind, settings::{self as shown, AGAIN, Act, SIZE_NAMES, State, WEEKS}, theme::{THEMES, Theme}, tone::{self, Choice, Seen}};
+use crate::{corner, editor, months, peek, quick, search, settings, system::*, toast::*};
+use playvas_calendar_core::{date::Date, duty::Duties, holiday, hotkey::{self, HOTKEYS}, layout::*, lunar, note::{self, Line, Near}, place::{self, Area, Edge, Preset}, panel::{self, Shade}, remind, settings::{self as shown, AGAIN, Act, SIZE_NAMES, State, WEEKS}, theme::{THEMES, Theme}, tone::{self, Choice, Seen}};
 use playvas_calendar_render::*;
 use playvas_calendar_store::{Due, Entry, Key, Scope, Store};
 use std::cell::{Cell, RefCell};
@@ -13,7 +13,7 @@ use std::rc::Rc;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::{LibraryLoader::GetModuleHandleW, Shutdown::*, SystemInformation::GetTickCount64, Threading::*};
-use windows::Win32::UI::{Accessibility::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
+use windows::Win32::UI::{Accessibility::*, Controls::WM_MOUSELEAVE, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
 use windows::core::*;
 
 const CLASS: PCWSTR = w!("PlayvasCalendar");
@@ -30,6 +30,10 @@ const REMIND: usize = 5;
 const MARK: usize = 6;
 /// The desktop may have another picture.
 const BEHIND: usize = 7;
+/// The mouse rests on a day.
+const PEEK: usize = 8;
+/// Milliseconds until such a day is shown as a whole.
+const RESTS: u32 = 400;
 /// Reminders this many minutes late were missed, for example while the computer was off.
 const LATE: i64 = 5;
 /// Missed reminders older than this many days are left out.
@@ -47,6 +51,8 @@ struct View {
     year: i32,
     month: u32,
     skip: Option<u32>,
+    /// First visible day and number of weeks, after turning by weeks.
+    start: Option<(Date, u32)>,
     today: Date,
     theme: usize,
     /// Text size in percent
@@ -71,6 +77,17 @@ struct View {
     remind: bool,
     /// Minutes until a reminder comes again
     again: u32,
+    /// The wheel turns by weeks, and by months with Ctrl. Otherwise the other way round.
+    by_weeks: bool,
+    one_click: bool,
+    peek: bool,
+    tray_date: bool,
+    /// A click on the notification area icon opens the small calendar.
+    tray_opens: bool,
+    /// Titles are hidden.
+    veil: bool,
+    /// Pictures of the screen show nothing of the calendar.
+    shield: bool,
     /// A day that was looked for
     marked: Option<Date>,
 }
@@ -99,6 +116,31 @@ impl Grab {
         (days != same && days.1.days_since(days.0) < note::LONGEST).then_some(days)
     }
 }
+/// What is known about the visible days of a month.
+pub struct Loaded {
+    pub content: Content,
+    /// Entries of one day, those over several days, and those that days are counted to, in the order of `content`
+    pub entries: HashMap<Date, Vec<Entry>>, pub spans: Vec<Entry>, pub ddays: Vec<Entry>,
+}
+impl Loaded {
+    fn empty(year: i32, month: u32, today: Date) -> Loaded { Loaded { content: Content { year, month, today, info: HashMap::new(), items: HashMap::new(), spans: Vec::new(), ddays: Vec::new() }, entries: HashMap::new(), spans: Vec::new(), ddays: Vec::new() } }
+    /// The entry at a place, and the day it was pointed at.
+    pub fn entry(&self, h: Hit) -> Option<(Entry, Date)> {
+        match h {
+            Hit::Item(d, n) | Hit::Check(d, n) => Some((self.entries.get(&d)?.get(n)?.clone(), d)),
+            Hit::Span(d, n) | Hit::SpanCheck(d, n) => Some((self.spans.get(n)?.clone(), d)),
+            Hit::End(n, last) => { let e = self.spans.get(n)?.clone(); let d = if last { e.last() } else { e.date }; Some((e, d)) }
+            Hit::Dday(n) => { let e = self.ddays.get(n)?.clone(); let d = e.date; Some((e, d)) }
+            _ => None,
+        }
+    }
+}
+/// An entry in one of the small lists, on the day `d`.
+pub fn listed(e: &Entry, d: Date, theme: &Theme) -> panel::Entry {
+    let time = e.line.time.filter(|_| e.date == d).map(|(h, m)| format!("{h:02}:{m:02}"));
+    panel::Entry { when: until(e.last(), d).or(time).unwrap_or_default(), title: e.line.title.clone(), color: theme.mark(e.color), done: e.line.done, note: String::new() }
+}
+
 /// What the small calendars of the settings depend on.
 pub type Dress = (Option<Seen>, Option<Theme>, bool, Option<usize>, bool, (u32, bool, u32), f32);
 fn short(d: Date) -> String { let (_, m, k) = d.ymd(); format!("{m}/{k}") }
@@ -120,13 +162,9 @@ pub struct App {
     dragging: Cell<bool>,
     /// The program is placing the window and has chosen its size.
     placing: Cell<bool>,
-    content: RefCell<Content>,
-    /// How often `content` was replaced.
+    data: RefCell<Loaded>,
+    /// How often `data` was replaced.
     loaded: Cell<u32>,
-    /// Entries of one day, and those over several days, in the order of `content`
-    entries: RefCell<HashMap<Date, Vec<Entry>>>,
-    spans: RefCell<Vec<Entry>>,
-    ddays: RefCell<Vec<Entry>>,
     duties: RefCell<Duties>,
     layout: RefCell<Option<Layout>>,
     drawn: Cell<(i32, i32)>,
@@ -146,8 +184,29 @@ pub struct App {
     /// When the entry window last changed something, in milliseconds since Windows started.
     pub edited: Cell<u64>,
     wheel: Cell<i32>,
-    /// Above the desktop while Windows shows the desktop (Win+D).
+    /// Not at the bottom: above the desktop while Windows shows it (Win+D), or in front.
     raised: Cell<bool>,
+    /// The window that was used before the calendar was brought in front of it.
+    front: Cell<Option<HWND>>,
+    /// It was hidden before that.
+    hidden: Cell<bool>,
+    /// The window of another program that was used last.
+    used: Cell<HWND>,
+    /// When that was, in milliseconds since Windows started.
+    brought: Cell<u64>,
+    /// The mouse is in the window, and on this day.
+    near: Cell<bool>,
+    over: Cell<Option<Date>>,
+    /// Something else was done since it came there, so that it has to rest again.
+    interrupted: Cell<bool>,
+    /// The choice of a month was open when a button was pressed.
+    chose: Cell<bool>,
+    /// Where it was last, `None` over the header or an edge.
+    mouse: Cell<Option<(i32, i32)>>,
+    /// Driven by a test with messages only, so the real mouse says nothing about the calendar.
+    tested: bool,
+    /// The keys that work in every program, and whether another one has them.
+    keys: Cell<[(Option<hotkey::Key>, bool); 4]>,
     looks: Cell<u32>,
     taskbar: u32,
 }
@@ -183,9 +242,10 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> { unsafe {
     let setting = |key: &str| store.setting(key).ok().flatten();
     let number = |key: &str| setting(key).and_then(|v| v.parse::<u32>().ok());
     let (year, month, _) = today.ymd();
-    let view = View { year, month, skip: None, today, theme: number("theme").map(|n| n as usize).filter(|n| *n < THEMES.len()).unwrap_or(0), text: number("text").unwrap_or(100).clamp(80, 160), locked: number("locked") == Some(1), lunar: moon(number("lunar").unwrap_or(1)), dim_past: number("dim_past") != Some(0), week_numbers: number("week_numbers") == Some(1), follow: number("follow") != Some(0), accent: number("accent").and_then(|n| (n as usize).checked_sub(1)).filter(|n| *n < tone::ACCENTS.len()), terms: number("terms") != Some(0),
+    let view = View { year, month, skip: None, start: None, today, by_weeks: number("by_weeks") != Some(0), one_click: number("one_click") == Some(1), peek: number("peek") != Some(0), tray_date: number("tray_date") != Some(0), tray_opens: number("tray_opens") != Some(0), veil: number("veil") == Some(1), shield: number("shield") == Some(1), theme: number("theme").map(|n| n as usize).filter(|n| *n < THEMES.len()).unwrap_or(0), text: number("text").unwrap_or(100).clamp(80, 160), locked: number("locked") == Some(1), lunar: moon(number("lunar").unwrap_or(1)), dim_past: number("dim_past") != Some(0), week_numbers: number("week_numbers") == Some(1), follow: number("follow") != Some(0), accent: number("accent").and_then(|n| (n as usize).checked_sub(1)).filter(|n| *n < tone::ACCENTS.len()), terms: number("terms") != Some(0),
         ddays: number("ddays") != Some(0), duties: number("duties") != Some(0), saturday_blue: number("saturday_blue") == Some(1), week_start: number("week_start").unwrap_or(0).min(1), weeks: number("weeks").filter(|n| WEEKS.contains(n)).unwrap_or(0),
         opacity: number("opacity").filter(|n| (30..=100).contains(n)).unwrap_or(0), remind: number("remind") != Some(0), again: number("again").filter(|n| AGAIN.contains(n)).unwrap_or(10), marked: None };
+    let keys = HOTKEYS.map(|(_, name, usual)| (setting(name).and_then(|k| hotkey::Key::read(&k)).unwrap_or(Some(usual)), false));
     let duties = duties(&store);
     let color = number("color").filter(|c| *c < 7);
     let saved: Option<Vec<i32>> = setting("place").and_then(|v| v.split(',').map(|n| n.parse().ok()).collect());
@@ -197,14 +257,15 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> { unsafe {
     editor::register(instance);
     search::register(instance);
     settings::register(instance);
+    for register in [corner::register, months::register, peek::register, quick::register] { register(instance) }
     let hub = CreateWindowExW(WS_EX_TOOLWINDOW, HUB, &title, WS_POPUP, 0, 0, 0, 0, None, None, Some(instance), None)?;
     let reminded = setting("reminded").and_then(|v| v.parse().ok()).unwrap_or(minute().0);
     if let Some(c) = color { store.color = c as u8 }
     let app = Rc::new(App {
-        toasts: Toasts::new(hub, if other { "Playvas.Calendar.Other" } else { "Playvas.Calendar" }, folder.join("icon.png")), reminded: Cell::new(reminded), spans: Default::default(), ddays: Default::default(), duties: RefCell::new(duties),
+        toasts: Toasts::new(hub, if other { "Playvas.Calendar.Other" } else { "Playvas.Calendar" }, folder.join("icon.png")), reminded: Cell::new(reminded), front: Default::default(), hidden: Default::default(), used: Cell::new(GetForegroundWindow()), brought: Default::default(), near: Default::default(), over: Default::default(), interrupted: Default::default(), chose: Default::default(), mouse: Default::default(), tested: other, keys: Cell::new(keys), duties: RefCell::new(duties),
         hub, calendar: Default::default(), store: RefCell::new(store), fonts: Fonts::new()?, canvas: Canvas::new()?, tray: Tray::new(hub), view: Cell::new(view),
-        wanted: Cell::new((Area { x: 0, y: 0, w: 0, h: 0 }, 96)), dragging: Default::default(), placing: Default::default(), edited: Default::default(), content: RefCell::new(Content { year, month, today, info: HashMap::new(), items: HashMap::new(), spans: Vec::new(), ddays: Vec::new() }),
-        entries: Default::default(), loaded: Default::default(), layout: Default::default(), drawn: Default::default(), behind: Default::default(), seen: Default::default(), plain: Default::default(), pressed: Default::default(), pressed_at: Default::default(), carry: Default::default(), turning: Default::default(), turns: Default::default(), quiet: Default::default(), wheel: Default::default(), raised: Default::default(), looks: Default::default(),
+        wanted: Cell::new((Area { x: 0, y: 0, w: 0, h: 0 }, 96)), dragging: Default::default(), placing: Default::default(), edited: Default::default(), data: RefCell::new(Loaded::empty(year, month, today)),
+        loaded: Default::default(), layout: Default::default(), drawn: Default::default(), behind: Default::default(), seen: Default::default(), plain: Default::default(), pressed: Default::default(), pressed_at: Default::default(), carry: Default::default(), turning: Default::default(), turns: Default::default(), quiet: Default::default(), wheel: Default::default(), raised: Default::default(), looks: Default::default(),
         taskbar: RegisterWindowMessageW(w!("TaskbarCreated")),
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
@@ -216,13 +277,15 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> { unsafe {
     let shown = place::reachable(place, &work, 1.0);
     let calendar = CreateWindowExW(style, CLASS, w!("Playvas Calendar"), WS_POPUP, shown.x, shown.y, shown.w, shown.h, None, None, Some(instance), None)?;
     app.calendar.set(calendar);
+    app.guard(calendar);
     let dpi = saved.as_deref().and_then(|s| s.get(4).copied()).filter(|d| *d > 0).unwrap_or(GetDpiForSystem() as i32);
     app.wanted.set((place, dpi));
     app.put_back();
     app.look_behind();
     app.reload();
     let _ = ShowWindow(calendar, SW_SHOWNOACTIVATE);
-    let _ = app.tray.show(&app.canvas, &app.fonts, today);
+    app.show_tray();
+    app.take_keys();
     if backup.is_err() { app.tray.notify("Playvas Calendar", "백업 실패", true) }
     app.wait_for_tomorrow();
     app.remind();
@@ -244,8 +307,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> { unsafe {
     Ok(())
 } }
 
-unsafe extern "system" fn windows_changed(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+unsafe extern "system" fn windows_changed(_: HWINEVENTHOOK, event: u32, hwnd: HWND, _: i32, _: i32, _: u32, _: u32) {
     let Some(app) = app() else { return };
+    if event == EVENT_SYSTEM_FOREGROUND && !is_own(hwnd) && !is_taskbar(hwnd) { app.used.set(hwnd) }
     app.follow_desktop();
     // The message comes before the desktop is in front, so it is looked at again for a moment
     if is_desktop(unsafe { GetForegroundWindow() }) {
@@ -263,11 +327,11 @@ fn duties(store: &Store) -> Duties {
 }
 
 /// The desktop itself: icons and wallpaper.
-fn is_desktop(hwnd: HWND) -> bool { unsafe {
-    let mut name = [0u16; 32];
-    let n = GetClassNameW(hwnd, &mut name) as usize;
-    matches!(String::from_utf16_lossy(&name[..n]).as_str(), "Progman" | "WorkerW")
-} }
+fn class_of(hwnd: HWND) -> String { let mut name = [0u16; 64]; let n = unsafe { GetClassNameW(hwnd, &mut name) } as usize; String::from_utf16_lossy(&name[..n]) }
+fn is_desktop(hwnd: HWND) -> bool { matches!(class_of(hwnd).as_str(), "Progman" | "WorkerW") }
+/// The taskbar and the windows with more of its icons.
+fn is_taskbar(hwnd: HWND) -> bool { matches!(class_of(hwnd).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "NotifyIconOverflowWindow" | "TopLevelWindowForOverflowXamlIsland") }
+fn is_own(hwnd: HWND) -> bool { let mut process = 0; unsafe { GetWindowThreadProcessId(hwnd, Some(&mut process)); process == GetCurrentProcessId() } }
 
 impl App {
     fn scale(&self) -> f32 { unsafe { GetDpiForWindow(self.calendar.get()).max(96) as f32 / 96.0 } }
@@ -308,6 +372,8 @@ impl App {
         before != (self.seen.get(), self.plain.get())
     }
     fn follow_behind(&self) { if self.look_behind() { self.redraw(None); settings::refresh(self) } }
+    /// The chosen theme without anything shining through.
+    pub fn solid(&self) -> Theme { let t = self.dressed(self.view.get().theme, 100); Theme { sheet: (t.sheet.0, 1.0), ..t } }
     fn dressed(&self, theme: usize, opacity: u32) -> Theme {
         let v = self.view.get();
         self.plain.get().unwrap_or_else(|| tone::dress(Choice { theme, follow: v.follow, accent: v.accent, opacity }, self.seen.get().as_ref()))
@@ -318,12 +384,12 @@ impl App {
     pub fn dress(&self, scale: f32) -> Dress { let v = self.view.get(); (self.seen.get(), self.plain.get(), v.follow, v.accent, v.dim_past, (v.week_start, v.saturday_blue, self.loaded.get()), scale) }
     /// The calendar in every theme, for the settings.
     pub fn pictures(&self, scale: f32) -> Vec<Picture> {
-        self.canvas.small_calendars(&self.fonts, &self.content.borrow(), scale, |n| { let t = self.dressed(n, 0); (t, self.options(&t)) })
+        self.canvas.small_calendars(&self.fonts, &self.data.borrow().content, scale, |n| { let t = self.dressed(n, 0); (t, self.options(&t)) })
     }
-    fn options(&self, theme: &Theme) -> Options {
+    pub fn options(&self, theme: &Theme) -> Options {
         let v = self.view.get();
         Options {
-            lunar: v.lunar, dim_past: v.dim_past, week_numbers: v.week_numbers, look: theme.look, skip: v.skip, week_start: v.week_start, weeks: Some(v.weeks).filter(|n| *n > 0), saturday_blue: v.saturday_blue,
+            lunar: v.lunar, dim_past: v.dim_past, week_numbers: v.week_numbers, look: theme.look, skip: v.skip, start: v.start, list_from: None, veil: v.veil, week_start: v.week_start, weeks: Some(v.weeks).filter(|n| *n > 0), saturday_blue: v.saturday_blue,
             icons: if v.locked { &[Icon::Search, Icon::Lock, Icon::Settings, Icon::More] } else { &[Icon::Search, Icon::Unlock, Icon::Settings, Icon::More] },
         }
     }
@@ -337,9 +403,9 @@ impl App {
         let me = self.calendar.get();
         let front = GetForegroundWindow();
         // Own windows, menus and messages change nothing
-        let mut process = 0;
-        GetWindowThreadProcessId(front, Some(&mut process));
-        if process == GetCurrentProcessId() { return }
+        if is_own(front) { return }
+        // News from before it was brought to the front
+        if self.front.get().is_some() && GetTickCount64().saturating_sub(self.brought.get()) < 300 { return }
         let mut next = GetWindow(me, GW_HWNDPREV);
         let mut covered = false;
         while let Ok(w) = next {
@@ -351,12 +417,59 @@ impl App {
             self.raised.set(true);
             let _ = SetWindowPos(me, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
             let _ = SetWindowPos(me, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags);
-        } else if !self.raised.get() || !is_desktop(front) {
+        } else if !self.raised.get() || self.front.get().is_some() || !is_desktop(front) {
             // Also when it was not raised: a window that was minimized went below the calendar and may be back
             self.raised.set(false);
+            self.front.set(None);
             let _ = SetWindowPos(me, Some(HWND_BOTTOM), 0, 0, 0, 0, flags);
+            if self.hidden.get() { self.set_visible(false) }
         }
     } }
+
+    /// In front of all windows until another one is used, or back.
+    fn bring(&self) { unsafe {
+        let me = self.calendar.get();
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        if let Some(before) = self.front.take() {
+            self.raised.set(false);
+            let _ = SetWindowPos(me, Some(HWND_BOTTOM), 0, 0, 0, 0, flags);
+            if IsWindow(Some(before)).as_bool() { let _ = SetForegroundWindow(before); }
+            if self.hidden.get() { self.set_visible(false) }
+            return;
+        }
+        let hidden = !self.visible();
+        self.set_visible(true);
+        self.hidden.set(hidden);
+        self.front.set(Some(self.before()));
+        self.brought.set(GetTickCount64());
+        self.raised.set(true);
+        let _ = SetWindowPos(me, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+        let _ = SetWindowPos(me, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags);
+        let _ = SetForegroundWindow(me);
+    } }
+    /// The window to go back to. A menu of the calendar and the taskbar are only in front in between.
+    pub fn before(&self) -> HWND { let front = unsafe { GetForegroundWindow() }; if front == self.hub || is_taskbar(front) { self.used.get() } else { front } }
+    pub fn leave_keys(&self) { for i in 0..HOTKEYS.len() { unsafe { let _ = UnregisterHotKey(Some(self.hub), i as i32 + 1); } } }
+    /// Asks Windows for the keys that work in every program.
+    pub fn take_keys(&self) {
+        self.leave_keys();
+        let mut keys = self.keys.get();
+        for (i, (key, taken)) in keys.iter_mut().enumerate() {
+            let held = |k: &hotkey::Key| [(k.control, MOD_CONTROL), (k.alt, MOD_ALT), (k.shift, MOD_SHIFT)].iter().filter(|h| h.0).fold(MOD_NOREPEAT, |all, h| all | h.1);
+            *taken = key.is_some_and(|k| unsafe { RegisterHotKey(Some(self.hub), i as i32 + 1, held(&k), k.code as u32).is_err() });
+        }
+        self.keys.set(keys);
+    }
+    fn hotkey(&self, n: usize) {
+        match n {
+            hotkey::QUICK => self.quick(),
+            hotkey::SHOW => self.set_visible(!self.visible()),
+            hotkey::FRONT => self.bring(),
+            hotkey::VEIL => self.set_veil(!self.view.get().veil),
+            _ => {}
+        }
+    }
+    fn show_tray(&self) { let v = self.view.get(); let _ = self.tray.show(&self.canvas, &self.fonts, v.today, v.tray_date); }
 
     fn wait_for_tomorrow(&self) { unsafe { SetTimer(Some(self.hub), MIDNIGHT, now().1 + 500, None); } }
     fn check_day(&self) {
@@ -364,12 +477,12 @@ impl App {
         let mut v = self.view.get();
         if today != v.today {
             // Someone looking at the current month goes on looking at it
-            if (v.year, v.month) == (v.today.ymd().0, v.today.month()) { (v.year, v.month, _) = today.ymd(); v.skip = None }
+            if (v.year, v.month) == (v.today.ymd().0, v.today.month()) { (v.year, v.month, _) = today.ymd(); (v.skip, v.start) = (None, None) }
             v.today = today;
             self.view.set(v);
             let backup = self.store.borrow().backup(today, false).is_err();
             self.reload();
-            let _ = self.tray.show(&self.canvas, &self.fonts, today);
+            self.show_tray();
             settings::refresh(self);
             if backup { self.tray.notify("Playvas Calendar", "백업 실패", true) }
         }
@@ -394,18 +507,20 @@ impl App {
             let (late, mut fresh): (Vec<Due>, Vec<Due>) = due.iter().enumerate().filter(|(i, d)| last_of(*i, d)).map(|(_, d)| d.clone()).partition(|d| d.at + LATE <= now);
             let when = |d: &Due| remind::when(&d.entry.line, d.entry.date, now);
             if late.len() > 1 {
-                let mut lines: Vec<String> = late.iter().rev().take(if late.len() > 4 { 3 } else { 4 }).map(|d| format!("{} · {}", d.entry.line.title, when(d))).collect();
+                let mut lines: Vec<String> = late.iter().rev().take(if late.len() > 4 { 3 } else { 4 }).map(|d| format!("{} · {}", self.spoken(&d.entry), when(d))).collect();
                 if late.len() > 4 { lines.push(format!("외 {}개", late.len() - 3)) }
-                self.tell(&format!("놓친 알림 {}개", late.len()), &lines.join("\n"), None, false);
+                self.tell(&format!("놓친 알림 {}개", late.len()), &lines.join("\n"), None, false, false);
             } else { fresh.splice(0..0, late); }
-            for d in fresh { self.tell(&d.entry.line.title, &when(&d), Some(d.entry.key()), d.entry.line.done.is_some()) }
+            for d in fresh { self.tell(&self.spoken(&d.entry), &when(&d), Some(d.entry.key()), d.entry.line.done.is_some(), false) }
         }
         self.wait_for_reminder();
     }
-    fn tell(&self, title: &str, text: &str, about: Option<Key>, todo: bool) {
+    /// The title for a notification, which others may see as well.
+    fn spoken(&self, e: &Entry) -> String { if !self.view.get().veil { e.line.title.clone() } else if e.line.done.is_some() { "할 일".into() } else { "일정".into() } }
+    fn tell(&self, title: &str, text: &str, about: Option<Key>, todo: bool, quiet: bool) {
         let draw = |to: &std::path::Path| self.canvas.save(&self.canvas.day_icon(128, None, &self.fonts)?, to);
         // Notifications of programs can be switched off in Windows
-        if self.toasts.show(title, text, about, todo, draw).is_err() { self.tray.notify(title, text, false) }
+        if self.toasts.show(title, text, about, todo, quiet, draw).is_err() { self.tray.notify(title, text, false) }
     }
     /// Looks up the next reminder of today. Those of tomorrow are looked up at midnight.
     fn wait_for_reminder(&self) {
@@ -446,17 +561,25 @@ impl App {
     /// Reads the entries of the visible days and draws them.
     pub fn reload(&self) {
         let v = self.view.get();
-        let Some(first) = Date::new(v.year, v.month, 1) else { return };
-        // The grid starts up to six days earlier, the list below it reaches two months ahead
-        let (from, to) = (first.add(-7), first.add(100));
         // Not inside the match: the store must be free while the message is open
-        let found = self.store.borrow().range(from, to);
-        let found = match found { Ok(f) => f, Err(e) => { self.cancel(); message(None, &format!("일정을 읽을 수 없음\n{e}")); return } };
+        let read = self.read(v.year, v.month, v.start.map(|s| s.0));
+        match read { Ok(d) => { self.data.replace(d); } Err(e) => { self.cancel(); message(None, &format!("일정을 읽을 수 없음\n{e}")); return } }
+        self.loaded.set(self.loaded.get().wrapping_add(1));
+        peek::hide();
+        self.redraw(None);
+        corner::refresh(self);
+    }
+    /// Reads a month. `first` = the first visible day, when it is not in the week of the 1st.
+    pub fn read(&self, year: i32, month: u32, first: Option<Date>) -> playvas_calendar_store::Result<Loaded> {
+        let v = self.view.get();
+        let Some(begin) = Date::new(year, month, 1) else { return Ok(Loaded::empty(year, month, v.today)) };
+        // The grid starts up to six days earlier, the list below it reaches two months ahead
+        let (from, to) = (begin.add(-7).min(first.unwrap_or(begin)), begin.add(100));
+        let store = self.store.borrow();
         let mut entries: HashMap<Date, Vec<Entry>> = HashMap::new();
-        let (several, single): (Vec<Entry>, Vec<Entry>) = found.into_iter().partition(|e| e.line.span.is_some());
+        let (several, single): (Vec<Entry>, Vec<Entry>) = store.range(from, to)?.into_iter().partition(|e| e.line.span.is_some());
         for e in single { entries.entry(e.date).or_default().push(e) }
-        let ddays = if v.ddays { self.store.borrow().ddays(v.today) } else { Ok(Vec::new()) };
-        let ddays = match ddays { Ok(d) => d, Err(e) => { eprintln!("days left: {e}"); Vec::new() } };
+        let ddays = if v.ddays { store.ddays(v.today).unwrap_or_else(|e| { eprintln!("days left: {e}"); Vec::new() }) } else { Vec::new() };
         let duties = self.duties.borrow();
         let kind = |e: &Entry| e.line.done.map_or(Kind::Event, |done| Kind::Todo { done });
         let spans = several.iter().map(|e| { let mut s = Span::new(&e.line.title, e.date, e.last(), e.color); (s.time, s.kind) = (e.line.time, kind(e)); s }).collect();
@@ -467,13 +590,8 @@ impl App {
             lunar: lunar::of(d).map(|l| l.to_string()),
             duty: duties.shown(d).filter(|_| v.duties),
         })).collect();
-        drop(duties);
-        *self.content.borrow_mut() = Content { year: v.year, month: v.month, today: v.today, info, items, spans, ddays: ddays.iter().map(|(e, n)| (e.line.title.clone(), *n)).collect() };
-        self.loaded.set(self.loaded.get().wrapping_add(1));
-        *self.ddays.borrow_mut() = ddays.into_iter().map(|d| d.0).collect();
-        *self.entries.borrow_mut() = entries;
-        *self.spans.borrow_mut() = several;
-        self.redraw(None);
+        let content = Content { year, month, today: v.today, info, items, spans, ddays: ddays.iter().map(|(e, n)| (e.line.title.clone(), *n)).collect() };
+        Ok(Loaded { content, entries, spans: several, ddays: ddays.into_iter().map(|d| d.0).collect() })
     }
 
     /// Draws the window, at a new place if one is given. Place and picture change in one step.
@@ -484,14 +602,20 @@ impl App {
         let frame = Frame { w: a.w, h: a.h, scale: self.scale(), text: v.text as f32 / 100.0 };
         let theme = self.theme();
         let fonts = self.fonts.of(&theme);
-        let mut l = compose(frame, &self.content.borrow(), &self.options(&theme), &fonts);
+        let mut l = compose(frame, &self.data.borrow().content, &self.options(&theme), &fonts);
+        if !self.near.get() { l.rest() } else if self.carry.borrow().is_none() {
+            // Another day may have come under the mouse
+            let day = self.mouse.get().and_then(|(x, y)| Some(l.day_at(x as f32 + 0.5, y as f32 + 0.5)?.date));
+            if self.over.replace(day) != day { peek::hide(); self.wait_to_show() }
+            if let Some(d) = self.over.get() { l.point_at(d, frame.scale) }
+        }
         if let Some(d) = v.marked { l.mark(d, frame.scale) }
         if let Some(c) = &*self.carry.borrow() {
             let to = self.goal(&l, c);
             let days = to.map(|(a, b)| format!("{}~{}", short(a), short(b)));
             let label = match &c.grab {
-                Grab::Move(e, _) => Some((e.line.title.clone(), e.color)),
-                Grab::End(e, _) => Some((days.unwrap_or(e.line.title.clone()), e.color)),
+                Grab::Move(e, _) => Some((self.spoken(e), e.color)),
+                Grab::End(e, _) => Some((days.unwrap_or(self.spoken(e)), e.color)),
                 Grab::New(_) => days.map(|d| (d, self.store.borrow().color)),
             };
             if let Some((text, color)) = label { l.carry(frame, &fonts, &text, color, (c.at.0 as f32, c.at.1 as f32), to) }
@@ -513,15 +637,18 @@ impl App {
         r
     } }
 
-    fn show_month(&self, year: i32, month: u32, skip: Option<u32>) {
+    pub fn show_month(&self, year: i32, month: u32, skip: Option<u32>) {
         if !(1900..=2100).contains(&year) { return }
-        self.view.set(View { year, month, skip, marked: None, ..self.view.get() });
+        self.view.set(View { year, month, skip, start: None, marked: None, ..self.view.get() });
         self.reload();
     }
     /// Shows a day and frames it for a moment.
     pub fn go(&self, d: Date) {
         self.set_visible(true);
         self.show_day(d);
+        self.frame(d);
+    }
+    fn frame(&self, d: Date) {
         self.view.set(View { marked: Some(d), ..self.view.get() });
         self.redraw(None);
         unsafe { SetTimer(Some(self.hub), MARK, 2500, None); }
@@ -537,17 +664,14 @@ impl App {
         let week = Date::new(y, m, 1).map(|first| (d.days_since(first.week_start(self.view.get().week_start)) / 7) as u32);
         self.show_month(y, m, week.filter(|_| d != self.view.get().today));
     }
-    /// One step of the wheel: a week when not all weeks fit, otherwise a month.
-    fn scroll(&self, step: i32) {
-        let Some((skip, last)) = self.layout.borrow().as_ref().map(|l| (l.skip as i32, l.last_skip as i32)) else { return };
-        let next = skip + step;
-        if last == 0 { self.turn(step, None) }
-        else if (0..=last).contains(&next) { self.view.set(View { skip: Some(next as u32), ..self.view.get() }); self.redraw(None) }
-        else { self.turn(step, Some(if step > 0 { 0 } else { 99 })) }
-    }
-    fn set_text(&self, percent: u32) {
-        let text = percent.clamp(80, 160);
-        if text != self.view.get().text { self.set("text", text, |v| v.text = text) }
+    /// Moves the visible weeks. Their number stays, and the month is the one in their middle.
+    fn turn_weeks(&self, weeks: i32) {
+        let Some((first, rows, want)) = self.layout.borrow().as_ref().and_then(|l| Some((l.days.first()?.date, l.weeks as i32, l.want))) else { return };
+        let first = first.add(weeks * 7);
+        let (year, month, _) = first.add(rows * 7 / 2).ymd();
+        if !(1900..=2100).contains(&year) { return }
+        self.view.set(View { year, month, skip: None, start: Some((first, want)), marked: None, ..self.view.get() });
+        self.reload();
     }
     /// Changes one of the settings, stores it and shows it.
     fn set(&self, key: &str, value: u32, f: impl FnOnce(&mut View)) {
@@ -557,6 +681,23 @@ impl App {
         self.reload();
         self.save(key, &value.to_string());
         settings::refresh(self);
+    }
+    /// Keeps a window out of pictures of the screen, if that was chosen.
+    pub fn guard(&self, hwnd: HWND) { if self.view.get().shield && let Err(e) = shield(hwnd, true) { eprintln!("window not kept out of pictures: {e}") } }
+    fn set_veil(&self, on: bool) {
+        // What is being written is stored
+        if on { editor::close(); }
+        self.set("veil", on as u32, |v| v.veil = on);
+        quick::refresh(self);
+        search::refresh(self);
+        if !on { return }
+        // Notifications wait for an answer with the title on them
+        let now = minute().0;
+        for (about, title) in self.toasts.take() {
+            let Some(key) = about else { self.tell(&title, "", None, false, true); continue };
+            let entry = self.store.borrow().find(&key).ok().flatten();
+            if let Some(e) = entry { self.tell(&self.spoken(&e), &remind::when(&e.line, e.date, now), Some(key), e.line.done.is_some(), true) }
+        }
     }
 
     pub fn tray_icon(&self) -> HICON { self.tray.icon() }
@@ -574,7 +715,7 @@ impl App {
         let usable = (new || (duties.rotas.len() > 1 && !order.is_empty()), new && now.is_some());
         State {
             today: v.today, start: starts_with_windows(), visible: self.visible(), locked: v.locked, week_start: v.week_start, text: v.text, weeks: v.weeks, dim_past: v.dim_past, lunar: v.lunar as u32, terms: v.terms, week_numbers: v.week_numbers, ddays: v.ddays, saturday_blue: v.saturday_blue,
-            theme: v.theme, follow: v.follow, accent: v.accent, opacity: v.opacity, dense: (theme.sheet.1 * 100.0).round() as u32, least: THEMES[v.theme].least_opacity(), dark: theme.dark(), desktop: self.seen.get().map_or(0x5b6b7c, |s| tone::oklch(s.light, s.chroma, s.hue)), color: store.color, duties, duties_on: v.duties, usable, remind: v.remind, again: v.again, several, backups: store.backups().into_iter().map(|c| shown::Backup { day: c.day, before: c.before, file: c.file.to_string_lossy().into() }).collect(), ask, version: env!("CARGO_PKG_VERSION").into(),
+            theme: v.theme, follow: v.follow, accent: v.accent, opacity: v.opacity, dense: (theme.sheet.1 * 100.0).round() as u32, least: THEMES[v.theme].least_opacity(), dark: theme.dark(), desktop: self.seen.get().map_or(0x5b6b7c, |s| tone::oklch(s.light, s.chroma, s.hue)), color: store.color, duties, duties_on: v.duties, usable, remind: v.remind, again: v.again, by_weeks: v.by_weeks, one_click: v.one_click, peek: v.peek, tray_date: v.tray_date, tray_opens: v.tray_opens, keys: self.keys.get(), listens: None, shield: v.shield, several, backups: store.backups().into_iter().map(|c| shown::Backup { day: c.day, before: c.before, file: c.file.to_string_lossy().into() }).collect(), ask, version: env!("CARGO_PKG_VERSION").into(),
         }
     }
     /// A click in the settings.
@@ -583,10 +724,10 @@ impl App {
             Act::Start(on) => if let Err(e) = start_with_windows(on) { message(None, &format!("시작 프로그램 변경 실패\n{e}")) },
             Act::Visible(on) => self.set_visible(on),
             Act::Locked(on) => self.set_locked(on),
-            Act::WeekStart(n) => self.set("week_start", n, |v| (v.week_start, v.skip) = (n, None)),
+            Act::WeekStart(n) => self.set("week_start", n, |v| (v.week_start, v.skip, v.start) = (n, None, None)),
             Act::Size(n) => self.resize(n),
             Act::Text(n) => self.set("text", n, |v| v.text = n),
-            Act::Weeks(n) => self.set("weeks", n, |v| (v.weeks, v.skip) = (n, None)),
+            Act::Weeks(n) => self.set("weeks", n, |v| (v.weeks, v.skip, v.start) = (n, None, None)),
             Act::DimPast(on) => self.set("dim_past", on as u32, |v| v.dim_past = on),
             Act::Lunar(n) => self.set("lunar", n, |v| v.lunar = moon(n)),
             Act::WeekNumbers(on) => self.set("week_numbers", on as u32, |v| v.week_numbers = on),
@@ -604,6 +745,20 @@ impl App {
             Act::DutyColor(name, c) => self.set_duties(|d, _| d.paint(&name, c)),
             Act::Remind(on) => self.set("remind", on as u32, |v| v.remind = on),
             Act::Again(n) => self.set("again", n, |v| v.again = n),
+            // Other windows are closed while the settings are used, and follow when they open
+            Act::Shield(on) => match shield(self.calendar.get(), on) { Ok(_) => { settings::guard(on); self.set("shield", on as u32, |v| v.shield = on) } Err(_) => message(None, "이 Windows에서 지원하지 않음") },
+            Act::ByWeeks(on) => self.set("by_weeks", on as u32, |v| v.by_weeks = on),
+            Act::OneClick(on) => self.set("one_click", on as u32, |v| v.one_click = on),
+            Act::Peek(on) => self.set("peek", on as u32, |v| v.peek = on),
+            Act::TrayDate(on) => { self.set("tray_date", on as u32, |v| v.tray_date = on); self.show_tray() }
+            Act::TrayOpens(on) => self.set("tray_opens", on as u32, |v| v.tray_opens = on),
+            Act::Key(n, key) => {
+                let mut keys = self.keys.get();
+                keys[n].0 = key;
+                self.keys.set(keys);
+                self.save(HOTKEYS[n].1, &hotkey::Key::stored(key));
+                self.take_keys();
+            }
             Act::BackUp => {
                 let r = self.store.borrow().backup(self.view.get().today, true).map_err(|e| e.to_string());
                 match r { Ok(true) => {} Ok(false) => message(None, "일정 없음"), Err(e) => message(None, &format!("백업 실패\n{e}")) }
@@ -614,7 +769,7 @@ impl App {
                 if !show(&folder.to_string_lossy()) { message(None, "폴더를 열 수 없음") }
             }
             Act::Source => { show(env!("CARGO_PKG_REPOSITORY")); }
-            Act::Page(_) | Act::Close | Act::Order { .. } | Act::Ask(_) | Act::Restore(_) => {}
+            Act::Page(_) | Act::Close | Act::Order { .. } | Act::Ask(_) | Act::Restore(_) | Act::Listen(_) => {}
         }
     }
     /// Shows a value of a slider without storing it. Returns whether it is another one.
@@ -660,14 +815,87 @@ impl App {
     }
     fn search(&self) {
         let a = self.place();
-        let icon = self.layout.borrow().as_ref().and_then(|l| l.shapes.iter().find_map(|s| match s { Shape::Icon { rect, icon: Icon::Search, .. } => Some(*rect), _ => None }));
-        let below = match icon.filter(|_| self.visible()) { Some(r) => Area { x: a.x + r.x as i32, y: a.y + r.y as i32, w: r.w as i32, h: r.h as i32 }, None => Area { x: a.right() - 40, y: a.y, w: 34, h: 34 } };
+        let below = match self.button(Hit::Icon(Icon::Search)).filter(|_| self.visible()) { Some(b) => b, None => Area { x: a.right() - 40, y: a.y, w: 34, h: 34 } };
         if let Err(e) = search::open(self, below, self.scale(), self.view.get().today) { message(None, &format!("검색을 열 수 없음\n{e}")) }
+    }
+    /// Where a button of the calendar is on the screen.
+    fn button(&self, h: Hit) -> Option<Area> { let r = self.layout.borrow().as_ref()?.button(h)?; Some(self.on_screen(r)) }
+    fn on_screen(&self, r: Rect) -> Area { let a = self.place(); Area { x: a.x + r.x as i32, y: a.y + r.y as i32, w: r.w as i32, h: r.h as i32 } }
+    fn quick(&self) { if let Err(e) = quick::open(self) { message(None, &format!("입력 창을 열 수 없음\n{e}")) } }
+    /// What words for days count from.
+    pub fn count(&self) -> Near { let v = self.view.get(); Near { today: v.today } }
+    pub fn veiled(&self) -> bool { self.view.get().veil }
+    /// Adds an entry that was written next to the calendar, and frames its day if it is visible. Returns whether it was stored.
+    pub fn add(&self, d: Date, line: Line, color: Option<u8>) -> bool {
+        // A rule begins on the first day it gives
+        let day = line.repeat.as_ref().and_then(|r| r.first(d)).unwrap_or(d);
+        let stored = self.change(|s| s.add(d, line, color)).is_some();
+        if stored && self.layout.borrow().as_ref().is_some_and(|l| l.days.iter().any(|p| p.date == day)) { self.frame(day) }
+        stored
+    }
+    /// A click on the icon in the notification area.
+    fn tray_click(&self) {
+        if !self.view.get().tray_opens { return self.set_visible(!self.visible()) }
+        // The click that closed it does not open it again
+        if corner::just_closed() { return }
+        let at = self.tray.place().unwrap_or_else(|| { let mut p = POINT::default(); unsafe { let _ = GetCursorPos(&mut p); } Area { x: p.x, y: p.y, w: 1, h: 1 } });
+        if let Err(e) = corner::open(self, at) { message(None, &format!("달력을 열 수 없음\n{e}")) }
+    }
+
+    /// The mouse moved without a button. `None` = over the header or an edge.
+    fn hover(&self, at: Option<(i32, i32)>) {
+        if !self.tested { unsafe { let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: if at.is_some() { TME_LEAVE } else { TME_LEAVE | TME_NONCLIENT }, hwndTrack: self.calendar.get(), dwHoverTime: 0 }); } }
+        self.mouse.set(at);
+        let day = at.and_then(|(x, y)| Some(self.layout.borrow().as_ref()?.day_at(x as f32 + 0.5, y as f32 + 0.5)?.date));
+        if self.near.replace(true) && self.over.get() == day { if self.interrupted.take() { self.wait_to_show() } return }
+        self.point_at(day);
+    }
+    fn point_at(&self, day: Option<Date>) {
+        self.over.set(day);
+        peek::hide();
+        self.wait_to_show();
+        self.redraw(None);
+    }
+    /// The whole day is shown when the mouse has rested on it.
+    fn wait_to_show(&self) {
+        self.interrupted.set(false);
+        unsafe { if self.over.get().is_some() && self.view.get().peek { SetTimer(Some(self.calendar.get()), PEEK, RESTS, None); } else { let _ = KillTimer(Some(self.calendar.get()), PEEK); } }
+    }
+    /// The mouse may have left the window. It also leaves the days for the header.
+    fn check_mouse(&self) {
+        if !self.near.get() { return }
+        let mut p = POINT::default();
+        let inside = !self.tested && unsafe { let _ = GetCursorPos(&mut p); WindowFromPoint(p) == self.calendar.get() };
+        if !inside { self.near.set(false); self.mouse.set(None); self.point_at(None) }
+    }
+    /// Shows the day under the mouse as a whole, if some of it cannot be read.
+    fn show_whole(&self) {
+        unsafe { let _ = KillTimer(Some(self.calendar.get()), PEEK); }
+        let Some(d) = self.over.get().filter(|_| self.carry.borrow().is_none() && !editor::is_open() && !months::is_open()) else { return };
+        let data = self.data.borrow();
+        let Some((cell, dots)) = self.layout.borrow().as_ref().filter(|l| l.hides(d, &data.content)).and_then(|l| Some((l.days.iter().find(|p| p.date == d)?.rect, l.detail == Detail::Dots))) else { return };
+        let theme = self.solid();
+        let mut entries: Vec<&Entry> = data.spans.iter().filter(|e| e.date <= d && d <= e.last()).chain(data.entries.get(&d).into_iter().flatten()).collect();
+        entries.sort_by_key(|e| e.line.done == Some(true));
+        let info = data.content.info.get(&d);
+        let holiday = info.and_then(|i| i.holiday.clone()).unwrap_or_default();
+        let v = self.view.get();
+        let red = !holiday.is_empty() || d.weekday() == 0 || (d.weekday() == 6 && !v.saturday_blue);
+        let words = info.map_or(String::new(), |i| [i.term.clone(), i.duty.as_ref().map(|d| d.name.clone())].into_iter().flatten().collect::<Vec<_>>().join(" "));
+        let day = panel::Day {
+            number: d.day().to_string(), weekday: if d == v.today { "오늘" } else { WEEKDAYS[d.weekday() as usize] }.into(), red, holiday, words,
+            lunar: info.and_then(|i| i.lunar.clone()).filter(|_| v.lunar != Moon::Off).map_or(String::new(), |l| if l.starts_with('음') { l } else { format!("음 {l}") }),
+            entries: entries.into_iter().map(|e| listed(e, d, &theme)).collect(),
+        };
+        let cell = self.on_screen(cell);
+        if let Err(e) = peek::show(self, day, cell, dots, self.scale()) { eprintln!("day not shown: {e}") }
     }
     fn settings(&self) { if let Err(e) = settings::open(self, self.place(), self.scale()) { message(None, &format!("설정을 열 수 없음\n{e}")) } }
     /// Clicks pass through a locked calendar. It is unlocked from the notification area.
     fn set_locked(&self, locked: bool) { unsafe {
         self.view.set(View { locked, ..self.view.get() });
+        // Nothing is heard of the mouse any more
+        if locked { self.near.set(false); self.mouse.set(None); self.point_at(None) }
         self.save("locked", if locked { "1" } else { "0" });
         let h = self.calendar.get();
         let style = GetWindowLongPtrW(h, GWL_EXSTYLE);
@@ -677,7 +905,8 @@ impl App {
         settings::refresh(self);
     } }
     fn set_visible(&self, on: bool) { unsafe {
-        if !on { self.cancel() }
+        self.hidden.set(false);
+        if !on { self.cancel(); self.front.set(None); self.near.set(false); self.mouse.set(None); self.point_at(None) }
         let _ = ShowWindow(self.calendar.get(), if on { SW_SHOWNOACTIVATE } else { SW_HIDE });
         if on { self.follow_desktop() }
         settings::refresh(self);
@@ -699,16 +928,7 @@ impl App {
         if let Some(d) = day && !self.layout.borrow().as_ref().is_some_and(|l| l.days.iter().any(|p| p.date == d)) { self.show_day(d) }
     }
     pub fn symbols(&self) -> String { self.fonts.symbols() }
-    /// The entry at a place, and the day it was pointed at.
-    fn entry(&self, h: Hit) -> Option<(Entry, Date)> {
-        match h {
-            Hit::Item(d, n) | Hit::Check(d, n) => Some((self.entries.borrow().get(&d)?.get(n)?.clone(), d)),
-            Hit::Span(d, n) | Hit::SpanCheck(d, n) => Some((self.spans.borrow().get(n)?.clone(), d)),
-            Hit::End(n, last) => { let e = self.spans.borrow().get(n)?.clone(); let d = if last { e.last() } else { e.date }; Some((e, d)) }
-            Hit::Dday(n) => { let e = self.ddays.borrow().get(n)?.clone(); let d = e.date; Some((e, d)) }
-            _ => None,
-        }
-    }
+    fn entry(&self, h: Hit) -> Option<(Entry, Date)> { self.data.borrow().entry(h) }
 
     fn hit(&self, x: i32, y: i32) -> Option<Hit> { self.layout.borrow().as_ref()?.hit(x as f32 + 0.5, y as f32 + 0.5) }
     /// What is under the mouse, together with the entry it belongs to.
@@ -717,13 +937,16 @@ impl App {
         Some((h, self.entry(h).map(|e| e.0.key())))
     }
     fn press(&self, x: i32, y: i32) {
+        self.hide_whole();
+        self.chose.set(months::just_open());
         // The click that closed the entry window may have moved the entries under the mouse
         let moved = unsafe { GetTickCount64() }.saturating_sub(self.edited.get()) < 400;
         *self.pressed.borrow_mut() = self.target(x, y).filter(|t| !(moved && matches!(t.0, Hit::Check(..) | Hit::SpanCheck(..))));
         self.pressed_at.set((x, y));
         // Entries and days can be dragged, also with the mouse outside the window
-        if self.pressed.borrow().as_ref().is_some_and(|p| p.1.is_some() || matches!(p.0, Hit::Day(_))) { unsafe { SetCapture(self.calendar.get()); } }
+        if self.pressed.borrow().as_ref().is_some_and(|p| p.1.is_some() || matches!(p.0, Hit::Day(_) | Hit::Month)) { unsafe { SetCapture(self.calendar.get()); } }
     }
+    fn hide_whole(&self) { self.interrupted.set(true); peek::hide(); unsafe { let _ = KillTimer(Some(self.calendar.get()), PEEK); } }
     /// The days a dragged entry would go to.
     fn goal(&self, l: &Layout, c: &Carry) -> Option<(Date, Date)> {
         c.grab.days(l.day_at(c.at.0 as f32 + 0.5, c.at.1 as f32 + 0.5)?.date)
@@ -742,6 +965,8 @@ impl App {
             if near(from.0, x, SM_CXDRAG) && near(from.1, y, SM_CYDRAG) { return }
             let grab = match (hit, self.entry(hit).filter(|e| Some(e.0.key()) == key)) {
                 (Hit::Dday(_), _) => return,
+                // The window can be moved by the name of the month as by the rest of the header
+                (Hit::Month, _) => { drop(carry); return self.move_window() }
                 (Hit::Day(d), _) => Grab::New(d),
                 (Hit::End(_, last), Some((e, _))) => Grab::End(e, last),
                 (_, Some((e, d))) => Grab::Move(e, d),
@@ -763,6 +988,13 @@ impl App {
         unsafe { SetCursor(LoadCursorW(None, if !day && button.is_none() { IDC_NO } else if end { IDC_SIZEWE } else { IDC_ARROW }).ok()); }
         self.redraw(None);
     }
+    fn move_window(&self) { unsafe {
+        self.pressed.take();
+        let _ = ReleaseCapture();
+        let mut p = POINT::default();
+        let _ = GetCursorPos(&mut p);
+        SendMessageW(self.calendar.get(), WM_NCLBUTTONDOWN, Some(WPARAM(HTCAPTION as usize)), Some(LPARAM(((p.y as u16 as isize) << 16) | p.x as u16 as isize)));
+    } }
     /// Ends dragging and returns the entry with the days it was dropped on.
     fn drop_carry(&self) -> Option<(Grab, Option<(Date, Date)>)> {
         let c = self.carry.take()?;
@@ -792,6 +1024,7 @@ impl App {
             None => {}
         }
         if let Some(p) = pressed && self.target(x, y).as_ref() == Some(&p) { self.click(p.0) }
+        self.check_mouse();
     }
     fn click(&self, h: Hit) {
         match h {
@@ -801,6 +1034,14 @@ impl App {
             Hit::Icon(Icon::Search) => self.search(),
             Hit::Icon(Icon::Settings) => self.settings(),
             Hit::Icon(_) => self.menu(None),
+            Hit::Add(d) => self.edit(d, None, None),
+            // The click that closed it does not open it again
+            Hit::Month if self.chose.get() => months::close(),
+            Hit::Month => if let Some(b) = self.button(h) {
+                let v = self.view.get();
+                if let Err(e) = months::open(self, b, self.scale(), (v.year, v.month), v.today) { eprintln!("months not shown: {e}") }
+            },
+            Hit::Day(d) if self.view.get().one_click => self.edit(d, None, None),
             Hit::Dday(_) => if let Some((_, d)) = self.entry(h) { self.go(d) },
             Hit::Today => self.show_day(self.view.get().today),
             Hit::Check(..) | Hit::SpanCheck(..) => if let Some((e, _)) = self.entry(h) { self.change(|s| s.set_done(&e, e.line.done != Some(true))); },
@@ -809,16 +1050,19 @@ impl App {
     }
     /// Opens the entry window of a day, at an entry or at a new line that begins with `draft`.
     fn edit(&self, d: Date, at: Option<&Key>, draft: Option<String>) {
+        self.hide_whole();
         let a = self.place();
         let cell = self.layout.borrow().as_ref().and_then(|l| l.days.iter().find(|p| p.date == d).or(l.agenda.iter().find(|p| p.date == d)).map(|p| p.rect));
         // Next to the calendar when the day is not visible
-        let cell = cell.map_or(a, |r| Area { x: a.x + r.x as i32, y: a.y + r.y as i32, w: r.w as i32, h: r.h as i32 });
+        let cell = cell.map_or(a, |r| self.on_screen(r));
         if let Err(e) = editor::open(self, d, at, draft, cell, self.scale()) { message(None, &format!("입력 창을 열 수 없음\n{e}")) }
     }
 
     /// Menu at the mouse. `at` = the day or entry that was clicked.
     fn menu(&self, at: Option<Hit>) {
+        self.hide_whole();
         let v = self.view.get();
+        let keys = self.keys.get().map(|k| k.0.filter(|_| !k.1).map_or(String::new(), |k| format!("\t{}", k.name().replace(" + ", "+"))));
         let (undo, redo) = { let s = self.store.borrow(); (s.can_undo(), s.can_redo()) };
         let Ok(m) = Menu::new() else { return };
         let strings = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -834,11 +1078,14 @@ impl App {
         m.add(3, "실행 취소\tCtrl+Z", undo, false);
         m.add(4, "다시 실행\tCtrl+Y", redo, false);
         m.line();
-        m.add(7, "검색", true, false);
+        m.add(9, &format!("빠른 입력{}", keys[hotkey::QUICK]), true, false);
+        m.add(7, "검색\tCtrl+F", true, false);
         m.list("크기", 10, &strings(&SIZE_NAMES), None);
         m.add(8, "설정", true, false);
         m.line();
-        m.add(1, if self.visible() { "달력 숨기기" } else { "달력 표시" }, true, false);
+        m.add(1, &format!("{}{}", if self.visible() { "달력 숨기기" } else { "달력 표시" }, keys[hotkey::SHOW]), true, false);
+        m.add(5, &format!("앞으로 가져오기{}", keys[hotkey::FRONT]), true, self.front.get().is_some());
+        m.add(14, &format!("가리기{}", keys[hotkey::VEIL]), true, v.veil);
         m.add(2, "잠금", true, v.locked);
         m.line();
         m.add(6, "종료", true, false);
@@ -858,9 +1105,12 @@ impl App {
             1 => self.set_visible(!self.visible()),
             2 => self.set_locked(!self.view.get().locked),
             3 | 4 => self.undo(id == 4),
-            6 => if editor::close() { search::close(); settings::close(); unsafe { let _ = DestroyWindow(self.calendar.get()); let _ = DestroyWindow(self.hub); } },
+            5 => self.bring(),
+            6 => if editor::close() { search::close(); settings::close(); quick::close(false); corner::close(); months::close(); peek::hide(); unsafe { let _ = DestroyWindow(self.calendar.get()); let _ = DestroyWindow(self.hub); } },
             7 => self.search(),
             8 => self.settings(),
+            9 => self.quick(),
+            14 => self.set_veil(!self.view.get().veil),
             10..=13 => self.resize(id - 10),
             40..=46 => if let Some(e) = entry { self.change(|s| s.set_color(&e, (id - 40) as u8)); },
             50 => if let Some(d) = day { self.edit(d, entry.map(|e| e.key()).as_ref(), None) },
@@ -878,7 +1128,8 @@ unsafe extern "system" fn hub_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
     let Some(app) = app() else { return DefWindowProcW(hwnd, msg, w, l) };
     match msg {
         TRAY => match l.0 as u32 {
-            WM_LBUTTONUP => app.set_visible(!app.visible()),
+            WM_LBUTTONDOWN => corner::pressed(),
+            WM_LBUTTONUP => app.tray_click(),
             WM_RBUTTONUP => app.menu(None),
             _ => {}
         },
@@ -886,6 +1137,7 @@ unsafe extern "system" fn hub_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         WM_TIMER if w.0 == MIDNIGHT => app.check_day(),
         WM_TIMER if w.0 == REMIND => app.remind(),
         ANSWER => app.answer(),
+        WM_HOTKEY => app.hotkey((w.0 as usize).wrapping_sub(1)),
         WM_TIMER if w.0 == DESKTOP => {
             app.follow_desktop();
             app.looks.set(app.looks.get().saturating_sub(1));
@@ -905,7 +1157,7 @@ unsafe extern "system" fn hub_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         // The process ends right after this
         WM_ENDSESSION if w.0 != 0 => app.toasts.clear(),
         WM_ENDSESSION => { let _ = ShutdownBlockReasonDestroy(app.calendar.get()); }
-        m if m == app.taskbar => { let _ = app.tray.show(&app.canvas, &app.fonts, app.view.get().today); }
+        m if m == app.taskbar => app.show_tray(),
         _ => return DefWindowProcW(hwnd, msg, w, l),
     }
     LRESULT(0)
@@ -936,7 +1188,7 @@ unsafe extern "system" fn calendar_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
             let _ = GetCursorPos(&mut p);
             let a = app.place();
             let hit = app.hit(p.x - a.x, p.y - a.y);
-            let button = matches!(hit, Some(Hit::Icon(_) | Hit::Today | Hit::Dday(_) | Hit::Check(..) | Hit::SpanCheck(..)));
+            let button = matches!(hit, Some(Hit::Icon(_) | Hit::Today | Hit::Month | Hit::Add(_) | Hit::Dday(_) | Hit::Check(..) | Hit::SpanCheck(..)));
             SetCursor(LoadCursorW(None, if button { IDC_HAND } else if let Some(Hit::End(..)) = hit { IDC_SIZEWE } else { IDC_ARROW }).ok());
             return LRESULT(1);
         }
@@ -961,7 +1213,10 @@ unsafe extern "system" fn calendar_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
         WM_DPICHANGED => { if !app.placing.get() { app.move_to(area(&*(l.0 as *const RECT))) } app.redraw(None) }
         WM_LBUTTONDOWN => { let (x, y) = point(l); app.press(x, y) }
         WM_LBUTTONUP => { let (x, y) = point(l); app.release(x, y) }
-        WM_MOUSEMOVE => if w.0 & LEFT_HELD != 0 { let (x, y) = point(l); app.drag(x, y) } else { app.cancel() },
+        WM_MOUSEMOVE => if w.0 & LEFT_HELD != 0 { let (x, y) = point(l); app.drag(x, y) } else { app.cancel(); app.hover(Some(point(l))) },
+        WM_NCMOUSEMOVE => { app.hover(None); return other() }
+        WM_MOUSELEAVE | WM_NCMOUSELEAVE => app.check_mouse(),
+        WM_TIMER if w.0 == PEEK => app.show_whole(),
         WM_CAPTURECHANGED => app.cancel(),
         WM_TIMER if w.0 == TURN => {
             // The button moves when the name of the month gets longer or shorter
@@ -990,11 +1245,13 @@ unsafe extern "system" fn calendar_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
             app.wheel.set(turned % 120);
             let steps = -(turned / 120);
             if steps != 0 {
-                if w.0 & 0x8 != 0 { app.set_text((app.view.get().text as i32 - steps * 5).max(0) as u32) } else { app.scroll(steps.signum()) }
+                app.hide_whole();
+                // With Ctrl the other way round
+                if app.view.get().by_weeks != (w.0 & 0x8 != 0) { app.turn_weeks(steps) } else { app.turn(steps, None) }
             }
         }
-        WM_KEYDOWN if w.0 == VK_ESCAPE.0 as usize => app.cancel(),
-        WM_KEYDOWN if GetKeyState(VK_CONTROL.0 as i32) < 0 => match VIRTUAL_KEY(w.0 as u16) { VK_Z => app.undo(false), VK_Y => app.undo(true), _ => {} },
+        WM_KEYDOWN if w.0 == VK_ESCAPE.0 as usize => if app.carry.borrow().is_none() && app.front.get().is_some() { app.bring() } else { app.cancel() },
+        WM_KEYDOWN if GetKeyState(VK_CONTROL.0 as i32) < 0 => match VIRTUAL_KEY(w.0 as u16) { VK_Z => app.undo(false), VK_Y => app.undo(true), VK_F => app.search(), _ => {} },
         // Alt+F4 hides the calendar, it is closed from the menu
         WM_CLOSE => app.set_visible(false),
         _ => return other(),

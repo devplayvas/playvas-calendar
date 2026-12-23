@@ -40,7 +40,7 @@ pub fn open(app: &App, below: Area, scale: f32, today: Date) -> Result<()> { uns
     let x = (below.right() - w).min(work.right() - w).max(work.x);
     let y = (below.bottom() + px(4.0)).min(work.bottom() - most).max(work.y);
     let hwnd = sheet::window(CLASS, w!("Playvas Calendar"), WS_EX_TOOLWINDOW | WS_EX_TOPMOST, x, y, w, px(82.0))?;
-    let field = Field::new(hwnd, "", scale, field_proc).inspect_err(|_| { let _ = DestroyWindow(hwnd); })?;
+    let field = Field::new(hwnd, "", 14.0, scale, field_proc).inspect_err(|_| { let _ = DestroyWindow(hwnd); })?;
     let s = Rc::new(Search { hwnd, field, scale, today, kind: Default::default(), found: Default::default(), first: Default::default(), chosen: Default::default(), wheel: Default::default(), panel: Default::default() });
     OPEN.with(|o| *o.borrow_mut() = Some(s.clone()));
     s.look(app);
@@ -53,6 +53,8 @@ pub fn close() {
     let s = OPEN.with(|o| o.borrow_mut().take());
     if let Some(s) = s { s.field.release(); unsafe { let _ = DestroyWindow(s.hwnd); } }
 }
+/// Titles were hidden or shown.
+pub fn refresh(app: &App) { if let Some(s) = current() { s.arrange(app) } }
 
 impl Search {
     /// Searches again for what stands in the control.
@@ -79,7 +81,7 @@ impl Search {
                 right: if self.kind.get() == Kind::Ddays { playvas_calendar_core::layout::days_left(if e.date <= self.today && self.today <= e.last() { 0 } else { left }) } else { e.line.time.map_or(String::new(), |(h, m)| format!("{h:02}:{m:02}")) },
             }
         }).collect();
-        let (p, h) = panel::search(self.scale, &app.fonts, app.shade(), &kinds, &lines, Act::Open, self.first.get(), self.chosen.get(), !self.field.text().trim().is_empty() || self.kind.get() != Kind::All);
+        let (p, h) = panel::search(self.scale, &app.fonts, app.shade(), &kinds, &lines, Act::Open, self.first.get(), self.chosen.get(), !self.field.text().trim().is_empty() || self.kind.get() != Kind::All, app.veiled());
         self.field.place(p.field);
         self.panel.replace(Some(p));
         unsafe {
@@ -118,7 +120,7 @@ unsafe extern "system" fn search_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
     let other = || DefWindowProcW(hwnd, msg, w, l);
     let (Some(s), Some(app)) = (current().filter(|s| s.hwnd == hwnd), app()) else { return other() };
     match msg {
-        WM_PAINT => { let p = s.panel.borrow(); if let Some(p) = &*p { sheet::paint(&app, hwnd, &p.shapes, &[], s.scale) } else { return other() } }
+        WM_PAINT => { let p = s.panel.borrow(); if let Some(p) = &*p { sheet::paint(&app, hwnd, &p.shapes, &[], &app.shade().theme(), s.scale) } else { return other() } }
         WM_ERASEBKGND => return LRESULT(1),
         WM_CTLCOLOREDIT => return sheet::field_colors(w, app.shade()),
         WM_COMMAND if (w.0 >> 16) as u32 == EN_CHANGE => s.look(&app),

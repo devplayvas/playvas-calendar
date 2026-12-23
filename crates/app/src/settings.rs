@@ -1,6 +1,6 @@
 //! The settings. Every change takes effect at once.
-use crate::{app::{App, Dress, app}, sheet::{self, Field}, system::work_areas};
-use playvas_calendar_core::{duty, panel::{Panel, SETTINGS, TOP}, place::{self, Area}, settings::{self, Act, DUTY}};
+use crate::{app::{App, Dress, app}, sheet::{self, Field}, system::{shield, work_areas}};
+use playvas_calendar_core::{duty, hotkey::Key, panel::{Panel, SETTINGS, TOP}, place::{self, Area}, settings::{self, Act, DUTY}};
 use playvas_calendar_render::Picture;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -21,6 +21,8 @@ struct Settings {
     pictures: RefCell<(Option<Dress>, Vec<Picture>)>,
     /// The slider that is being dragged.
     slide: Cell<Option<usize>>,
+    /// The next keys that are pressed are for this one of `HOTKEYS`.
+    listens: Cell<Option<usize>>,
 }
 thread_local! { static OPEN: RefCell<Option<Rc<Settings>>> = const { RefCell::new(None) }; }
 fn current() -> Option<Rc<Settings>> { OPEN.with(|o| o.borrow().clone()) }
@@ -33,8 +35,8 @@ pub fn open(app: &App, calendar: Area, scale: f32) -> Result<()> { unsafe {
     let work = place::home(calendar, &work_areas());
     let (w, h) = size(scale, work);
     let hwnd = sheet::window(CLASS, w!("Playvas Calendar"), WS_EX_APPWINDOW, (work.x + (work.w - w) / 2).max(work.x), (work.y + (work.h - h) / 2).max(work.y), w, h)?;
-    let field = Field::new(hwnd, &app.order(), scale, field_proc).inspect_err(|_| { let _ = DestroyWindow(hwnd); })?;
-    let s = Rc::new(Settings { hwnd, field, scale: Cell::new(scale), page: Default::default(), scrolled: Default::default(), ask: Default::default(), panel: Default::default(), pictures: Default::default(), slide: Default::default() });
+    let field = Field::new(hwnd, &app.order(), 14.0, scale, field_proc).inspect_err(|_| { let _ = DestroyWindow(hwnd); })?;
+    let s = Rc::new(Settings { hwnd, field, scale: Cell::new(scale), page: Default::default(), scrolled: Default::default(), ask: Default::default(), panel: Default::default(), pictures: Default::default(), slide: Default::default(), listens: Default::default() });
     OPEN.with(|o| *o.borrow_mut() = Some(s.clone()));
     s.arrange(app);
     let _ = ShowWindow(hwnd, SW_SHOW);
@@ -46,6 +48,7 @@ pub fn close() {
     if let Some(s) = s {
         // Closed while a slider is being dragged
         if s.slide.take().is_some() && let Some(app) = app() { app.keep() }
+        if s.listens.take().is_some() && let Some(app) = app() { app.take_keys() }
         s.field.release(); unsafe { let _ = DestroyWindow(s.hwnd); }
     }
 }
@@ -53,10 +56,13 @@ pub fn close() {
 fn size(scale: f32, work: Area) -> (i32, i32) { ((SETTINGS.0 * scale).round() as i32, ((SETTINGS.1 * scale).round() as i32).min(work.h)) }
 /// Shows what was changed elsewhere, for example in the menu.
 pub fn refresh(app: &App) { if let Some(s) = current() { s.arrange(app) } }
+/// Leaves this window out of pictures of the screen as well, or not.
+pub fn guard(on: bool) { if let Some(s) = current() && let Err(e) = shield(s.hwnd, on) { eprintln!("window not kept out of pictures: {e}") } }
 
 impl Settings {
     fn arrange(&self, app: &App) {
-        let state = app.state(&duty::read(&self.field.text()), self.ask.borrow().clone());
+        let mut state = app.state(&duty::read(&self.field.text()), self.ask.borrow().clone());
+        state.listens = self.listens.get();
         let mut r = RECT::default();
         let _ = unsafe { GetClientRect(self.hwnd, &mut r) };
         let p = settings::compose_in(r.bottom as f32, self.scale.get(), &app.fonts, &state, self.page.get(), self.scrolled.get());
@@ -72,9 +78,10 @@ impl Settings {
     }
     fn act(&self, app: &App, a: Act) {
         let asked = self.ask.take();
+        let listened = self.listens.take().is_some();
         self.field.finish_syllable();
         match a {
-            Act::Close => return close(),
+            Act::Close => { if listened { app.take_keys() } return close() }
             Act::Page(n) => {
                 self.page.set(n);
                 self.scrolled.set(0.0);
@@ -83,8 +90,12 @@ impl Settings {
             Act::Ask(what) => *self.ask.borrow_mut() = what.map(|a| *a),
             Act::Restore(file) => if asked == Some(Act::Restore(file.clone())) { app.restore(&file); self.field.set(&app.order()) },
             Act::Order { all } => { app.use_order(duty::read(&self.field.text()), all); self.field.set(&app.order()) }
+            // Keys that are in use already would not arrive here
+            Act::Listen(Some(n)) => { app.leave_keys(); self.listens.set(Some(n)); unsafe { let _ = SetFocus(Some(self.hwnd)); } }
+            Act::Listen(None) => {}
             a => app.act(a),
         }
+        if listened && self.listens.get().is_none() { app.take_keys() }
         // It may have been closed by a message in between
         if current().is_some() { self.arrange(app) }
     }
@@ -98,7 +109,7 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
     let other = || DefWindowProcW(hwnd, msg, w, l);
     let (Some(s), Some(app)) = (current().filter(|s| s.hwnd == hwnd), app()) else { return other() };
     match msg {
-        WM_PAINT => { let p = s.panel.borrow(); if let Some(p) = &*p { sheet::paint(&app, hwnd, &p.shapes, &s.pictures.borrow().1, s.scale.get()) } else { return other() } }
+        WM_PAINT => { let p = s.panel.borrow(); if let Some(p) = &*p { sheet::paint(&app, hwnd, &p.shapes, &s.pictures.borrow().1, &app.shade().theme(), s.scale.get()) } else { return other() } }
         WM_ERASEBKGND => return LRESULT(1),
         WM_CTLCOLOREDIT => return sheet::field_colors(w, app.shade()),
         WM_COMMAND if (w.0 >> 16) as u32 == EN_CHANGE => { s.ask.take(); s.arrange(&app) }
@@ -118,6 +129,14 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
             let on = s.hit(at).is_some() || s.panel.borrow().as_ref().is_some_and(|p| p.slide(at.0, at.1).is_some());
             SetCursor(LoadCursorW(None, if on { IDC_HAND } else { IDC_ARROW }).ok()); return LRESULT(1) }
         WM_MOUSEWHEEL => s.scroll(&app, -((w.0 >> 16) as i16 as f32) / 120.0 * 60.0),
+        WM_KEYDOWN | WM_SYSKEYDOWN if s.listens.get().is_some() => {
+            let held = |k: VIRTUAL_KEY| GetKeyState(k.0 as i32) < 0;
+            let key = Key { control: held(VK_CONTROL), alt: held(VK_MENU), shift: held(VK_SHIFT), code: w.0 as u16 };
+            if w.0 as u16 == VK_ESCAPE.0 { s.act(&app, Act::Listen(None)) } else if key.usable() && let Some(n) = s.listens.get() { s.act(&app, Act::Key(n, Some(key))) }
+        }
+        // Would only beep
+        WM_SYSCHAR => {}
+        WM_ACTIVATE if w.0 & 0xffff == 0 && s.listens.get().is_some() => s.act(&app, Act::Listen(None)),
         WM_KEYDOWN => match VIRTUAL_KEY(w.0 as u16) { VK_ESCAPE => close(), VK_NEXT => s.scroll(&app, 300.0), VK_PRIOR => s.scroll(&app, -300.0), _ => {} },
         WM_DPICHANGED => {
             let r = &*(l.0 as *const RECT);

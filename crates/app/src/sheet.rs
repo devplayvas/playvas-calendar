@@ -1,6 +1,6 @@
 //! What the search and the settings have in common: a drawn window with one text control.
 use crate::{app::App, system::*};
-use playvas_calendar_core::{layout::{Rect, Shape}, panel::Shade, theme::THEMES};
+use playvas_calendar_core::{layout::{Rect, Shape}, panel::Shade, theme::Theme};
 use playvas_calendar_render::{FONT_REGULAR, Picture};
 use std::cell::Cell;
 use windows::Win32::Foundation::*;
@@ -18,17 +18,19 @@ pub fn window(class: PCWSTR, title: PCWSTR, style: WINDOW_EX_STYLE, x: i32, y: i
     let hwnd = CreateWindowExW(style, class, title, WS_POPUP | WS_CLIPCHILDREN, x, y, w, h, None, None, Some(GetModuleHandleW(None)?.into()), None)?;
     let corner = DWMWCP_ROUND;
     let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as *const _, size_of_val(&corner) as u32);
+    if let Some(app) = crate::app::app() { app.guard(hwnd) }
     Ok(hwnd)
 } }
 
 /// A text control with one line.
 pub struct Field { pub hwnd: HWND, /// It handles its own messages here.
-    pub before: WNDPROC, font: Cell<HFONT>, loaded: HANDLE }
+    pub before: WNDPROC, /// Height of the letters at 100%.
+    px: f32, font: Cell<HFONT>, loaded: HANDLE }
 impl Field {
-    pub fn new(parent: HWND, text: &str, scale: f32, f: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT) -> Result<Field> { unsafe {
+    pub fn new(parent: HWND, text: &str, px: f32, scale: f32, f: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT) -> Result<Field> { unsafe {
         let hwnd = CreateWindowExW(Default::default(), w!("EDIT"), &HSTRING::from(text), WS_CHILD | WINDOW_STYLE(ES_AUTOHSCROLL as u32), 0, 0, 10, 10, Some(parent), None, Some(GetModuleHandleW(None)?.into()), None)?;
         SendMessageW(hwnd, EM_LIMITTEXT, Some(WPARAM(500)), None);
-        let mut field = Field { hwnd, before: None, font: Default::default(), loaded: load_font(FONT_REGULAR) };
+        let mut field = Field { hwnd, before: None, px, font: Default::default(), loaded: load_font(FONT_REGULAR) };
         field.scale(scale);
         // Last, because `f` knows nothing of the control before the window is ready
         field.before = std::mem::transmute::<isize, WNDPROC>(SetWindowLongPtrW(hwnd, GWLP_WNDPROC, f as *const () as isize));
@@ -37,7 +39,7 @@ impl Field {
     /// Gives the messages back to the control, so that it can clean up when it is destroyed.
     pub fn release(&self) { unsafe { SetWindowLongPtrW(self.hwnd, GWLP_WNDPROC, std::mem::transmute::<WNDPROC, isize>(self.before)); } }
     pub fn scale(&self, scale: f32) { unsafe {
-        let old = self.font.replace(font("Pretendard", (14.0 * scale).round() as i32, 400));
+        let old = self.font.replace(font("Pretendard", (self.px * scale).round() as i32, 400));
         SendMessageW(self.hwnd, WM_SETFONT, Some(WPARAM(self.font.get().0 as usize)), Some(LPARAM(1)));
         if !old.is_invalid() { let _ = DeleteObject(old.into()); }
     } }
@@ -65,12 +67,12 @@ pub fn finish_syllable(text: HWND) { unsafe {
 } }
 
 /// Answers `WM_PAINT`.
-pub fn paint(app: &App, hwnd: HWND, shapes: &[Shape], pictures: &[Picture], scale: f32) { unsafe {
+pub fn paint(app: &App, hwnd: HWND, shapes: &[Shape], pictures: &[Picture], theme: &Theme, scale: f32) { unsafe {
     let mut r = RECT::default();
     let _ = GetClientRect(hwnd, &mut r);
     let mut ps = PAINTSTRUCT::default();
     let screen = BeginPaint(hwnd, &mut ps);
-    let drawn = app.canvas.shapes(shapes, pictures, &app.fonts, &THEMES[0], r.right.max(1) as u32, r.bottom.max(1) as u32, scale).and_then(|p| bitmap(&p));
+    let drawn = app.canvas.shapes(shapes, pictures, &app.fonts, theme, r.right.max(1) as u32, r.bottom.max(1) as u32, scale).and_then(|p| bitmap(&p));
     match drawn {
         Ok(b) => {
             let dc = CreateCompatibleDC(Some(screen));

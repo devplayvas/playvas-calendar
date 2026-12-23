@@ -21,7 +21,7 @@ const KEPT: usize = 40;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Answer { Open, Later, Done }
 
-struct Shown { number: u32, about: Option<Key>, toast: ToastNotification }
+struct Shown { number: u32, about: Option<Key>, title: String, toast: ToastNotification }
 pub struct Toasts {
     hub: HWND,
     /// Name under which Windows knows the program
@@ -56,14 +56,15 @@ impl Toasts {
         Ok(n)
     }
 
-    /// `about` = the entry, which gets a button to be reminded again. `todo` adds one to check it off.
-    pub fn show(&self, title: &str, text: &str, about: Option<Key>, todo: bool, draw: impl FnOnce(&std::path::Path) -> Result<()>) -> Result<()> {
+    /// `about` = the entry, which gets a button to be reminded again. `todo` adds one to check it off. `quiet` = without a sound.
+    pub fn show(&self, title: &str, text: &str, about: Option<Key>, todo: bool, quiet: bool, draw: impl FnOnce(&std::path::Path) -> Result<()>) -> Result<()> {
         let notifier = self.notifier(draw)?;
         let later = if about.is_some() { "<action content=\"다시 알림\" arguments=\"later\"/>" } else { "" };
         let end = if todo { "<action content=\"완료\" arguments=\"done\"/>" } else { "<action content=\"확인\" arguments=\"dismiss\" activationType=\"system\"/>" };
+        let sound = if quiet { "<audio silent=\"true\"/>" } else { "" };
         // Reminders stay on the screen until they are answered
         let xml = XmlDocument::new()?;
-        xml.LoadXml(&HSTRING::from(format!("<toast launch=\"open\" scenario=\"reminder\"><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual><actions>{later}{end}</actions></toast>", escape(title), escape(text))))?;
+        xml.LoadXml(&HSTRING::from(format!("<toast launch=\"open\" scenario=\"reminder\"><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual><actions>{later}{end}</actions>{sound}</toast>", escape(title), escape(text))))?;
         let toast = ToastNotification::CreateToastNotification(&xml)?;
         let number = self.count.get() + 1;
         self.count.set(number);
@@ -78,7 +79,7 @@ impl Toasts {
         if let Some(k) = &about { self.withdraw(|s| s == k) }
         notifier.Show(&toast)?;
         let mut shown = self.shown.borrow_mut();
-        shown.push(Shown { number, about, toast });
+        shown.push(Shown { number, about, title: title.into(), toast });
         if shown.len() > KEPT { shown.remove(0); }
         Ok(())
     }
@@ -96,6 +97,12 @@ impl Toasts {
     pub fn withdraw(&self, which: impl Fn(&Key) -> bool) {
         let gone: Vec<Shown> = self.shown.borrow_mut().extract_if(.., |s| s.about.as_ref().is_some_and(&which)).collect();
         if let Some(n) = &*self.notifier.borrow() { for s in gone { let _ = n.Hide(&s.toast); } }
+    }
+    /// Takes back all that can still be answered, to show them in other words.
+    pub fn take(&self) -> Vec<(Option<Key>, String)> {
+        let all = self.shown.take();
+        if let Some(n) = &*self.notifier.borrow() { for s in &all { let _ = n.Hide(&s.toast); } }
+        all.into_iter().map(|s| (s.about, s.title)).collect()
     }
     /// Without the program nobody answers them.
     pub fn clear(&self) {

@@ -264,6 +264,7 @@ impl Canvas {
                     }
                     rt.DrawTextLayout(Vector2 { X: x, Y: y }, &t, paint(ink(*i), dim(*faded)), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
                 }
+                Shape::Veil { rect, faded } => { let (rgb, a) = theme.veil(); fill(rect, 2.0 * scale, paint(rgb, a * dim(*faded))) }
                 Shape::Check { rect, done, faded, on_bar } => {
                     let line = (1.3 * scale).max(1.0);
                     let r = Rect { x: rect.x + line / 2.0, y: rect.y + line / 2.0, w: rect.w - line, h: rect.h - line };
@@ -286,7 +287,7 @@ impl Canvas {
                 }
                 Shape::Icon { rect: r, icon, ink: i } => {
                     let glyph = match icon { Icon::Prev => 0xE76B, Icon::Next => 0xE76C, Icon::Search => 0xE721, Icon::Sync => 0xE753, Icon::Lock => 0xE72E, Icon::Unlock => 0xE785, Icon::Settings => 0xE713, Icon::More => 0xE712, Icon::Close => 0xE8BB,
-                        Icon::Screen => 0xE790, Icon::Date => 0xE787, Icon::Entries => 0xE73A, Icon::Duties => 0xE8AB, Icon::Data => 0xE8B7, Icon::About => 0xE946u16 };
+                        Icon::Screen => 0xE790, Icon::Date => 0xE787, Icon::Entries => 0xE73A, Icon::Duties => 0xE8AB, Icon::Data => 0xE8B7, Icon::About => 0xE946u16, Icon::Controls => 0xE765, Icon::Add => 0xE710, Icon::Clock => 0xE823, Icon::Bell => 0xEA8F, Icon::Repeat => 0xE8EE, Icon::Flag => 0xE7C1 };
                     let px = match icon { Icon::Prev | Icon::Next => r.h * 0.42, Icon::Close => r.h * 0.32, _ => r.h * 0.52 };
                     let t = fonts.dw.CreateTextFormat(&fonts.symbols, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px.round(), w!("ko-kr"))?;
                     t.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;

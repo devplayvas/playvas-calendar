@@ -290,6 +290,19 @@ impl Store {
     }
     pub fn remove(&mut self, e: &Entry, scope: Scope) -> Result<bool> { self.act((e.date, e.date), |w| w.remove(e, scope)) }
 
+    /// Adds one entry: with a time before the first later one, otherwise to the end.
+    pub fn add(&mut self, date: Date, line: Line, color: Option<u8>) -> Result<bool> {
+        let base = self.range(date, date)?;
+        let new = Entry { id: String::new(), origin: None, date, line: line.clone(), color: 0, sort: 0 };
+        // Entries over several days stand apart from the order of the day
+        let (places, own): (Vec<usize>, Vec<Entry>) = base.iter().enumerate().filter(|(_, e)| e.line.span.is_none()).map(|(n, e)| (n, e.clone())).unzip();
+        let at = places.get(place(&own, &new)).copied().unwrap_or(base.len());
+        let mut lines: Vec<Line> = base.iter().map(|e| e.line.clone()).collect();
+        let mut marks: Vec<Mark> = (0..base.len()).map(|n| Mark { color: None, was: Some(n) }).collect();
+        lines.insert(at, line);
+        marks.insert(at, Mark { color, was: None });
+        self.set_day(date, &base, &lines, &marks, Scope::This)
+    }
     /// Moves an entry by a number of days: with a time before the first later one, otherwise to the end.
     /// Of a repeating entry only the day in question is moved.
     pub fn move_by(&mut self, e: &Entry, days: i32) -> Result<bool> {

@@ -412,3 +412,73 @@ fn a_higher_window_keeps_every_day_as_it_was() {
     let lost = lost.into_inner().unwrap();
     assert!(lost.is_empty(), "{}\n{}", lost.len(), lost[..lost.len().min(40)].join("\n"));
 }
+
+#[test]
+fn hidden_titles_and_weeks_that_begin_anywhere_fit_as_well() {
+    let day = |y, m, k| Some((d(y, m, k), 5));
+    let mut busy = sample::on_duty(sample::crowded(2026, 5, d(2026, 5, 24)), "주간 주간 야간 야간 비번 휴무");
+    busy.month = 6;
+    let contents = [sample::december(), busy];
+    std::thread::scope(|s| for (c, start) in contents.iter().zip([day(2026, 12, 13), day(2026, 5, 17)]) { for o in looks() { for scale in [1.0, 1.5] { s.spawn(move || {
+        let o = Options { start, veil: true, list_from: start.map(|s| s.0.add(2)), ..o };
+        for w in (170..2000).step_by(41) { for h in (130..1300).step_by(47) {
+            let f = Frame { w: (w as f32 * scale) as i32, h: (h as f32 * scale) as i32, scale, text: 1.0 };
+            let l = compose(f, c, &o, &Rough);
+            let bad = audit(&l, f, c, &o, &Rough);
+            assert!(bad.is_empty(), "{f:?} {:?}\n{}", l.detail, bad[..bad.len().min(6)].join("\n"));
+            assert_eq!(l.days[0].date, start.unwrap().0.week_start(o.week_start));
+            assert!(l.agenda.first().is_none_or(|a| Some(a.date) == o.list_from));
+            // Everything else is where it is with titles
+            let open = compose(f, c, &Options { veil: false, ..o }, &Rough);
+            assert_eq!((l.detail, l.body_px, l.weeks, l.days.iter().map(|d| (d.shown, d.hidden)).collect::<Vec<_>>()), (open.detail, open.body_px, open.weeks, open.days.iter().map(|d| (d.shown, d.hidden)).collect::<Vec<_>>()));
+        } }
+    }); } } });
+}
+
+#[test]
+fn the_mouse_changes_nothing_but_the_day_it_is_on() {
+    let near = |a: &Rect, b: &Rect| a.right().min(b.right()) - a.x.max(b.x) > 0.6 && a.bottom().min(b.bottom()) - a.y.max(b.y) > 0.6;
+    let mut buttons = 0;
+    for c in [sample::december(), sample::on_duty(sample::crowded(2026, 5, d(2026, 5, 24)), "야간당직 주간 휴")] { for o in looks() { for scale in [1.0, 1.5] { for (w, h) in [(180, 150), (320, 300), (320, 640), (480, 420), (620, 500), (800, 600), (1040, 740), (1920, 1040)] {
+        let f = Frame { w: (w as f32 * scale) as i32, h: (h as f32 * scale) as i32, scale, text: 1.0 };
+        let plain = compose(f, &c, &o, &Rough);
+        for p in plain.days.iter().chain(&plain.agenda) {
+            let mut l = plain.clone();
+            l.point_at(p.date, scale);
+            let at = l.shapes.iter().find_map(|k| match k { Shape::Icon { rect, icon: Icon::Add, .. } => Some(*rect), _ => None });
+            let gone: Vec<_> = plain.shapes.iter().filter(|k| !l.shapes.contains(k)).collect();
+            assert!(gone.iter().all(|k| matches!(k, Shape::Text { rect, ink: Ink::Sub, .. } if near(rect, &p.rect))), "{gone:?}");
+            let Some(at) = at else { assert!(gone.is_empty()); continue };
+            buttons += 1;
+            assert!(l.detail != Detail::Dots && at.x >= p.rect.x && at.right() <= p.rect.right() && at.y >= p.rect.y && at.w >= 14.0 * scale, "{at:?} {:?}", p.rect);
+            assert_eq!(l.hit(at.x + at.w / 2.0, at.y + at.h / 2.0), Some(Hit::Add(p.date)));
+            for k in &l.shapes { if let Shape::Text { rect, text, .. } = k { assert!(!near(rect, &at), "{text} under the button of {:?} in {w}x{h}", p.date) } }
+        }
+    } } } }
+    assert!(buttons > 1000, "{buttons}");
+}
+
+#[test]
+fn buttons_leave_with_the_mouse() {
+    let icons = |l: &Layout| l.shapes.iter().filter_map(|k| match k { Shape::Icon { icon, .. } => Some(*icon), _ => None }).collect::<Vec<_>>();
+    let mut l = at(1040, 740);
+    assert_eq!(icons(&l).len(), 6);
+    l.rest();
+    assert_eq!(icons(&l), [Icon::Prev, Icon::Next, Icon::Lock]);
+    // The month can be clicked at every size
+    for (w, h) in [(180, 150), (320, 300), (1040, 740)] { let l = at(w, h); assert_eq!(l.hit(14.0, l.head / 2.0), Some(Hit::Month)) }
+}
+
+#[test]
+fn only_days_that_hide_something_are_shown_as_a_whole() {
+    let c = sample::december();
+    let hides = |w, h, k| at(w, h).hides(d(2026, 12, k), &c);
+    // Dots, the name of a holiday, an empty day
+    assert!(hides(320, 300, 18) && hides(320, 300, 25) && !hides(320, 300, 3));
+    // The list below shows what comes
+    assert!(!hides(340, 640, 24) && hides(340, 640, 18));
+    assert!(!hides(1040, 740, 22) && !hides(1040, 740, 25));
+    let l = at(620, 420);
+    let more = l.days.iter().find(|p| p.hidden > 0).expect("a day with more than fits");
+    assert!(l.hides(more.date, &c));
+}

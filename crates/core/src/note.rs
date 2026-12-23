@@ -34,7 +34,7 @@ pub const GUARD: char = '\u{2060}';
 /// `None` for a line without content. `day` = the day the line is written on.
 pub fn parse(line: &str, day: Date) -> Option<Line> {
     let clean = tidy(line);
-    let read = read(&clean, day);
+    let read = read(&clean, day, None).0;
     if !read.title.is_empty() { return Some(read) }
     if let Some((h, m)) = read.time && (read.dday || read.span.is_some() || read.repeat.is_some() || !read.remind.is_empty()) { return Some(Line { title: format!("{h:02}:{m:02}"), ..read }) }
     // A time without a title is a title
@@ -42,11 +42,22 @@ pub fn parse(line: &str, day: Date) -> Option<Line> {
     (!title.is_empty()).then_some(Line { done: read.done, title, ..Default::default() })
 }
 
+/// A line that is written without choosing a day first, and the day it says.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Quick { pub date: Option<Date>, /// The title is empty as long as only a day or a time is written.
+    pub line: Line }
+/// Reads such a line: `목요일 오후 5시 치과`. `day` = the day it is for when it says none.
+/// Days that can be read in more than one way stay in the title.
+pub fn quick(line: &str, day: Date, near: Near) -> Quick {
+    let (line, date) = read(&tidy(line), day, Some(near));
+    Quick { date: line.span.map(|s| s.0).or(date), line }
+}
+
 pub fn format(line: &Line, day: Date) -> String { write(line, day).0 }
 
 /// Changes what a line says besides its title, which may be missing. Returns the line and the position after the title.
 pub fn edit(line: &str, day: Date, change: impl FnOnce(&mut Line)) -> (String, usize) {
-    let mut l = read(&tidy(line), day);
+    let mut l = read(&tidy(line), day, None).0;
     change(&mut l);
     write(&l, day)
 }
@@ -113,7 +124,7 @@ fn write(l: &Line, day: Date) -> (String, usize) {
             out += &format!(" {} 알림", list.join(", "));
         }
         last = (out, end);
-        if read(&tidy(&last.0), day) == *l { break }
+        if read(&tidy(&last.0), day, None).0 == *l { break }
     }
     last
 }
@@ -122,8 +133,8 @@ fn tidy(line: &str) -> String {
     line.split(|c: char| c.is_control() || c.is_whitespace()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
-/// The title may be empty.
-fn read(clean: &str, day: Date) -> Line {
+/// The title may be empty. Days are only looked for with `near`.
+fn read(clean: &str, day: Date, near: Option<Near>) -> (Line, Option<Date>) {
     let (done, rest) = check_box(clean);
     let mut l = Line { done, ..Default::default() };
     let (head, title, tail) = match rest.split_once(GUARD) {
@@ -135,18 +146,32 @@ fn read(clean: &str, day: Date) -> Line {
     let mut s = if title.is_none() { cut } else { head };
     // Without its own day a rule follows the day of the entry
     let mut open = None;
+    let mut date = None;
+    // The day was written as an end, and the time is one after midnight
+    let (mut last, mut late) = (false, false);
     loop {
         s = s.trim_start();
+        let day = date.unwrap_or(day);
         if !l.dday && let Some(rest) = dday(s) { l.dday = true; s = rest; continue }
-        if l.span.is_none() && let Some((span, rest)) = range(s, day, l.repeat.is_none() && open.is_none()) { l.span = Some(span); s = rest; continue }
-        if l.repeat.is_none() && open.is_none() && let Some((rule, unit, rest)) = rule(s, day) { (l.repeat, open, s) = (rule, unit, rest); continue }
-        if l.time.is_none() && let Some((time, rest)) = clock(s) { l.time = Some(time); s = rest; continue }
+        // After a day only an end belongs to it: `내일 1/5~1/8 휴가 신청` is about other days
+        if l.span.is_none() && (date.is_none() || tilde(s).is_some()) && let Some((span, rest)) = range(s, day, l.repeat.is_none() && open.is_none(), near) { l.span = Some(span); s = rest; continue }
+        if l.repeat.is_none() && open.is_none() && let Some((rule, unit, rest)) = rule(s, day, near.is_some()) { (l.repeat, open, s) = (rule, unit, rest); continue }
+        if l.time.is_none() && let Some((time, rest)) = clock(s, near.is_some()) { late = near.is_some() && s.starts_with('밤') && time.0 < 6; l.time = Some(time); s = rest; continue }
+        if date.is_none() && l.span.is_none() && let Some((d, end, rest)) = near.and_then(|n| n.read(s))
+            // A rule that has its days already takes no other weekday
+            && (end || l.repeat.is_none() || weekday(s, false).is_none()) { (date, last) = (Some(d), end); s = rest; continue }
+        // Also after the day: `내일 [] 우유`
+        if near.is_some() && l.done.is_none() && let (Some(done), rest) = check_box(s) { l.done = Some(done); s = rest; continue }
         break;
     }
-    if let Some((unit, mut r)) = open { r.on = unit.on(l.span.map_or(day, |s| s.0)); l.repeat = Some(r) }
+    // `금요일까지 매일 운동` begins today
+    if last && l.span.is_none() && let Some(r) = l.repeat.as_mut().filter(|r| r.until.is_none()) && r.first(day).is_some_and(|f| Some(f) <= date) { r.until = date.take() }
+    if let Some((unit, mut r)) = open { r.on = unit.on(l.span.map_or(date.unwrap_or(day), |s| s.0)); l.repeat = Some(r) }
+    // The night goes on after midnight
+    if late && l.span.is_none() && l.repeat.is_none() { date = Some(date.unwrap_or(day).add(1)) }
     l.title = match title { None => s.into(), Some(t) => format!("{s}{t}{cut}") }.replace(GUARD, "");
     l.title = tidy(&l.title);
-    l
+    (l, date)
 }
 
 /// The text without its check box.
@@ -167,8 +192,9 @@ fn dday(s: &str) -> Option<&str> {
     let rest = s.strip_prefix("디데이").or_else(|| s.get(..5).filter(|w| w.eq_ignore_ascii_case("d-day")).map(|_| &s[5..]))?;
     after(rest)
 }
-/// Leading time and the text after it.
-fn clock(s: &str) -> Option<((u8, u8), &str)> {
+/// Leading time and the text after it. `spoken` = it can be followed by `에`.
+fn clock(s: &str, spoken: bool) -> Option<((u8, u8), &str)> {
+    let after = |s| if spoken { ended(s, &["에"]) } else { after(s) };
     let half = ["오전", "새벽", "아침", "오후", "저녁", "밤"].iter().find_map(|w| Some((*w, s.strip_prefix(w)?.trim_start())));
     let rest = half.map_or(s, |h| h.1);
     let (hour, rest) = number(rest)?;
@@ -270,7 +296,7 @@ fn month_day(s: &str) -> Option<(u32, u32, &str)> {
 fn tilde(s: &str) -> Option<&str> { s.trim_start().strip_prefix(['~', '～', '〜']).map(str::trim_start) }
 
 /// `12/28~12/31`, `28일~31일`; `~12/31` begins on `day` if `short` is allowed.
-fn range(s: &str, day: Date, short: bool) -> Option<((Date, Date), &str)> {
+fn range(s: &str, day: Date, short: bool, near: Option<Near>) -> Option<((Date, Date), &str)> {
     let (from, rest) = match tilde(s) {
         Some(rest) => (Written::Full(short.then_some(day)?), rest),
         None => { let (from, rest) = Written::read(s)?; (from, tilde(rest)?) }
@@ -279,9 +305,107 @@ fn range(s: &str, day: Date, short: bool) -> Option<((Date, Date), &str)> {
     // Without a year, days in the wrong order are no entry of almost a year
     let most = |a: Date, b: Date| if matches!(to, Written::Full(_)) || a.ymd().0 == b.ymd().0 { LONGEST - 1 } else { ACROSS };
     // The one it is written in, one that has just passed, or the next one
-    let span = from.around(day).into_iter().filter_map(|a| Some((a, to.next(a)?))).filter(|(a, b)| (1..=most(*a, *b)).contains(&b.days_since(*a)))
-        .find(|(_, b)| matches!(from, Written::Full(_) | Written::Day(_)) || b.days_since(day) >= -RECENT)?;
+    let begins = match (from, near) {
+        // One that is not over yet
+        (Written::Day(d), Some(n)) => (0..3).filter_map(|k| { let (y, m, _) = months(n.today, k)?.ymd(); Date::new(y, m, d) }).collect(),
+        _ => from.around(day),
+    };
+    let span = begins.into_iter().filter_map(|a| Some((a, to.next(a)?))).filter(|(a, b)| (1..=most(*a, *b)).contains(&b.days_since(*a)))
+        .find(|(_, b)| match (from, near) { (Written::Day(_), Some(n)) => *b >= n.today, (Written::Month(..), _) => b.days_since(day) >= -RECENT, _ => true })?;
     Some((span, after(rest)?))
+}
+
+/// What words for days count from.
+#[derive(Clone, Copy, Debug)]
+pub struct Near { pub today: Date }
+/// The rest after a word that may have one of these endings.
+fn ended<'a>(s: &'a str, endings: &[&str]) -> Option<&'a str> { after(s).or_else(|| endings.iter().find_map(|e| after(s.strip_prefix(e)?))) }
+/// The same day so many months later, or the last one of a shorter month.
+fn months(d: Date, n: i32) -> Option<Date> {
+    let (y, m, k) = d.ymd();
+    let n = y * 12 + m as i32 - 1 + n;
+    let (y, m) = (n.div_euclid(12), n.rem_euclid(12) as u32 + 1);
+    Date::new(y, m, k.min(crate::date::days_in_month(y, m)))
+}
+/// `목요일`, or `목` if `short`. A single `일` is an ordinary word as well.
+fn weekday(s: &str, short: bool) -> Option<(u32, &str)> {
+    crate::layout::WEEKDAYS.iter().enumerate().find_map(|(i, w)| {
+        let rest = s.strip_prefix(w)?;
+        match rest.strip_prefix("요일") { Some(rest) => Some((i as u32, rest)), None => (short && i > 0).then_some((i as u32, rest)) }
+    })
+}
+/// Whether the text after `3일` makes it a length of time: `3일 동안`, `5일 전까지`, `2일 이상`, `1일 3회`.
+fn lasts(s: &str) -> bool {
+    let word = s.split(' ').next().unwrap_or("");
+    let is = |w: &str| ["동안", "연속", "내내", "안", "이내", "전", "치", "이상", "이하", "미만", "초과", "정도", "만", "간격", "간", "차", "째", "쯤", "가량"].contains(&w);
+    let count = word.trim_start_matches(|c: char| c.is_ascii_digit());
+    is(word) || ["에", "까지", "으로", "의", "은", "이"].iter().any(|e| word.strip_suffix(e).is_some_and(is))
+        || ["남은", "남음", "남았", "남기", "넘게", "넘은", "넘음", "걸리", "걸려", "걸림"].iter().any(|w| word.starts_with(w))
+        || (count.len() < word.len() && ["회", "번", "잔", "알", "정", "개", "시간"].iter().any(|w| count.strip_prefix(w).is_some_and(|r| r.is_empty() || r == "씩")))
+}
+impl Near {
+    /// Leading day, whether it is written as an end, and the text after it.
+    fn read(self, s: &str) -> Option<(Date, bool, &str)> {
+        let (d, rest) = self.words(s).or_else(|| self.later(s)).or_else(|| self.week(s)).or_else(|| self.month(s)).or_else(|| self.written(s))?;
+        Some((d, rest.starts_with("까지"), ended(rest, &["에", "까지"])?)).filter(|d| (1900..=2100).contains(&d.0.ymd().0))
+    }
+    fn words(self, s: &str) -> Option<(Date, &str)> {
+        [("오늘", 0), ("내일모레", 2), ("내일 모레", 2), ("내일", 1), ("모레", 2), ("글피", 3)].iter().find_map(|(w, n)| Some((self.today.add(*n), s.strip_prefix(w)?)))
+    }
+    /// `3일 뒤`, `2주 후`, `한 달 뒤`
+    fn later(self, s: &str) -> Option<(Date, &str)> {
+        let word = [("하루", (1, 0)), ("이틀", (2, 0)), ("사흘", (3, 0)), ("나흘", (4, 0)), ("일주일", (7, 0)), ("한 달", (0, 1)), ("한달", (0, 1)), ("두 달", (0, 2))].iter().find_map(|(w, n)| Some((*n, s.strip_prefix(w)?)));
+        let ((days, more), rest) = word.or_else(|| {
+            let (n, _, rest) = digits(s)?;
+            let n = i32::try_from(n).ok().filter(|n| (1..=999).contains(n))?;
+            [("일", (n, 0)), ("주일", (n * 7, 0)), ("주", (n * 7, 0)), ("개월", (0, n)), ("달", (0, n))].iter().find_map(|(w, n)| Some((*n, rest.strip_prefix(w)?)))
+        })?;
+        let rest = rest.trim_start().strip_prefix(['뒤', '후'])?;
+        Some((months(self.today.add(days), more)?, rest))
+    }
+    /// `목요일`, `이번 주 금`, `다음 주 월요일`. Spoken weeks end with Sunday, whatever the calendar shows first.
+    fn week(self, s: &str) -> Option<(Date, &str)> {
+        let named = [("이번 주", 0), ("이번주", 0), ("다음 주", 1), ("다음주", 1), ("다다음 주", 2), ("다다음주", 2)].iter().find_map(|(w, n)| Some((*n, s.strip_prefix(w)?.strip_prefix(' ')?)));
+        match named {
+            Some((weeks, rest)) => {
+                let (w, rest) = weekday(rest, true)?;
+                Some((self.today.week_start(1).add(weeks * 7 + ((w + 6) % 7) as i32), rest))
+            }
+            // The day of today is the one in a week, as one would say today
+            None => { let (w, rest) = weekday(s, false)?; Some((self.today.add(((w + 6 - self.today.weekday()) % 7) as i32 + 1), rest)) }
+        }
+    }
+    /// `말일`, `다음 달 5일`, `내년 1월 5일`
+    fn month(self, s: &str) -> Option<(Date, &str)> {
+        let last = |y, m| Date::new(y, m, crate::date::days_in_month(y, m));
+        let (y, m, _) = self.today.ymd();
+        if let Some(rest) = s.strip_prefix("말일") { return Some((last(y, m)?, rest)) }
+        if let Some((n, rest)) = [("이번 달", 0), ("이번달", 0), ("다음 달", 1), ("다음달", 1)].iter().find_map(|(w, n)| Some((*n, s.strip_prefix(w)?.strip_prefix(' ')?))) {
+            let (y, m, _) = months(Date::new(y, m, 1)?, n)?.ymd();
+            if let Some(rest) = rest.strip_prefix("말일") { return Some((last(y, m)?, rest)) }
+            let (d, rest) = number(rest)?;
+            return Some((Date::new(y, m, d as u32)?, rest.strip_prefix('일')?));
+        }
+        let (n, rest) = [("올해", 0), ("내년", 1)].iter().find_map(|(w, n)| Some((*n, s.strip_prefix(w)?.strip_prefix(' ')?)))?;
+        let (m, d, rest) = month_day(rest)?;
+        Some((Date::new(y + n, m, d)?, rest))
+    }
+    /// `1/5`, `1월 5일 화요일`, `5일`
+    fn written(self, s: &str) -> Option<(Date, &str)> {
+        let (w, rest) = Written::read(s)?;
+        let d = match w {
+            Written::Day(_) => {
+                // How long something takes is no day
+                if lasts(rest.trim_start()) { return None }
+                w.next(self.today)?
+            }
+            _ => w.end(self.today)?,
+        };
+        // The weekday belongs to it only if it is the right one
+        let next = rest.trim_start();
+        let named = next.strip_prefix('(').and_then(|s| { let (w, s) = weekday(s, true).or_else(|| Some((0, s.strip_prefix('일')?)))?; Some((w, s.strip_prefix(')')?)) }).or_else(|| weekday(next, false));
+        Some((d, named.filter(|(w, _)| *w == d.weekday()).map_or(rest, |n| n.1)))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -302,13 +426,14 @@ impl Unit {
 
 type Rule<'a> = (Option<Repeat>, Option<(Unit, Repeat)>, &'a str);
 /// Leading rule. When it does not say on which day, the unit is returned for the day of the entry.
-fn rule(s: &str, day: Date) -> Option<Rule<'_>> {
+/// `spoken` = days and times can be followed by `에`.
+fn rule(s: &str, day: Date, spoken: bool) -> Option<Rule<'_>> {
     let mut r = Repeat::new(On::Day);
     let word = |words: &[&str]| words.iter().find_map(|w| s.strip_prefix(w));
     let mut open = None;
     let mut rest = if let Some(rest) = word(&["평일마다", "매 평일", "매주 평일"]) { r = Repeat::workdays(); after(rest)? }
     // Alone it is an ordinary word
-    else if let Some(rest) = word(&["평일"]) { r = Repeat::workdays(); after(rest).filter(|s| clock(s).is_some() || until(s, day).is_some())? }
+    else if let Some(rest) = word(&["평일"]) { r = Repeat::workdays(); after(rest).filter(|s| clock(s, spoken).is_some() || until(s, day).is_some())? }
     else if let Some(rest) = word(&["매일", "날마다"]) { after(rest)? }
     else if let Some(rest) = word(&["주말마다", "매주말"]) { r.on = On::Week(WEEKEND); after(rest)? }
     else {
@@ -325,17 +450,17 @@ fn rule(s: &str, day: Date) -> Option<Rule<'_>> {
         r.every = every;
         let next = rest.trim_start();
         // A range that follows says the day itself
-        let ranged = range(next, day, false).is_some();
+        let ranged = range(next, day, false, None).is_some();
         let on = match unit {
             _ if ranged => None,
-            Unit::Week => weekdays(next).map(|(d, rest)| (On::Week(d), rest)),
-            Unit::Month => month_rule(next),
+            Unit::Week => weekdays(next, spoken).map(|(d, rest)| (On::Week(d), rest)),
+            Unit::Month => month_rule(next, spoken),
             Unit::Year => match next.strip_prefix("음력").map(str::trim_start) {
                 Some(rest) => lunar_day(rest).map(|(m, d, rest)| (On::Lunar(m, d), rest)),
                 None => month_day(next).map(|(m, d, rest)| (On::Year(m, d), rest)),
             },
             _ => None,
-        }.and_then(|(on, rest)| Some((on, after(rest)?)));
+        }.and_then(|(on, rest)| Some((on, if spoken { ended(rest, &["에"])? } else { after(rest)? })));
         match on {
             // More days than one rule can have
             Some((on, rest)) => { if rest.starts_with(',') || (rest.starts_with('~') && until(rest, day).is_none()) || (unit == Unit::Month && names_day(unit, rest)) { return None } r.on = on; rest }
@@ -376,10 +501,11 @@ fn until(s: &str, day: Date) -> Option<(Date, &str)> {
     Some((d.end(day)?, after(rest)?))
 }
 /// `월수금`, `월·수·금`, `월, 수, 금`, `월 수 금`, `월요일 수요일`, `월~금`, `주말`
-fn weekdays(s: &str) -> Option<(u8, &str)> {
+fn weekdays(s: &str, spoken: bool) -> Option<(u8, &str)> {
     let (mut all, mut rest, mut more) = (0u8, s, true);
     loop {
-        let word = rest.split(' ').next().unwrap_or("");
+        let whole = rest.split(' ').next().unwrap_or("");
+        let word = if spoken { whole.strip_suffix('에').unwrap_or(whole) } else { whole };
         let one = |s: &str| { let s = s.strip_suffix("요일").unwrap_or(s); crate::layout::WEEKDAYS.iter().position(|k| *k == s) };
         let days = if word == "주말" { Some(WEEKEND) }
         else if let Some((a, b)) = word.trim_end_matches(',').split_once('~') { one(a).zip(one(b)).filter(|(a, b)| a != b).map(|(a, b)| (0..=(b + 7 - a) % 7).fold(0, |all, n| all | 1 << ((a + n) % 7))) }
@@ -394,18 +520,19 @@ fn weekdays(s: &str) -> Option<(u8, &str)> {
         };
         match days.filter(|d| (more || word.contains("요일") || one(word).is_some()) && all & d == 0) { Some(d) => all |= d, None => break }
         more = word.ends_with(',');
-        rest = rest[word.len()..].trim_start();
+        rest = rest[whole.len()..].trim_start();
+        if whole != word { break }
     }
     (all > 0).then(|| (all, if rest.is_empty() { "" } else { &s[s.len() - rest.len() - 1..] }))
 }
 /// `25일`, `말일`, `셋째 수`, `마지막 주 금요일`
-fn month_rule(s: &str) -> Option<(On, &str)> {
+fn month_rule(s: &str, spoken: bool) -> Option<(On, &str)> {
     if let Some(rest) = ["말일", "마지막 날", "말"].iter().find_map(|w| s.strip_prefix(w).filter(|r| after(r).is_some())) { return Some((On::Month(31), rest)) }
     if let Some((n, rest)) = number(s) { return (1..=31).contains(&n).then_some((On::Month(n as u32), rest.strip_prefix('일')?)) }
     let (n, rest) = ORDER.iter().enumerate().find_map(|(i, w)| Some((i as u32 + 1, s.strip_prefix(w)?.trim_start())))?;
     let rest = rest.strip_prefix("주 ").unwrap_or(rest);
     let word = rest.split(' ').next()?;
-    let (days, _) = weekdays(word)?;
+    let (days, _) = weekdays(word, spoken)?;
     (days.count_ones() == 1).then_some((On::Weekday(n, days.trailing_zeros()), &rest[word.len()..]))
 }
 /// `8/15`, `8.15`, `8월 15일`

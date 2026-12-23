@@ -1,6 +1,6 @@
 //! Windows besides the calendar, drawn with the same shapes: the search, the settings, the quick entry and small ones next to the calendar.
 //! `A` is what a click means.
-use crate::{find, layout::*, theme::{THEMES, Theme}};
+use crate::{find, layout::*, more::Sign, theme::{PALETTE, THEMES, Theme}};
 use std::ops::Range;
 
 /// Colours of these windows. They are light or dark like the calendar, but never transparent.
@@ -537,4 +537,158 @@ pub fn line(s: f32, m: &dyn Measure, c: &'static Shade, w: f32, y: f32, day: &st
     let from = (x + used + p.px(9.0)).round();
     let field = Rect { x: from, y: y + p.px(11.0), w: w - from - p.px(10.0), h: p.px(19.0) };
     (p.out, field)
+}
+
+pub const DETAIL: f32 = 330.0;
+/// The text controls of the details, by their position.
+pub const TITLE: usize = 0;
+pub const DAY: usize = 1;
+pub const FROM: usize = 2;
+pub const LAST: usize = 3;
+pub const UNTIL: usize = 4;
+pub const PLACE: usize = 5;
+pub const LINK: usize = 6;
+pub const MEMO: usize = 7;
+/// What the details show besides the text controls.
+#[derive(Clone, Debug, Default)]
+pub struct Details {
+    /// `Some` for a to-do.
+    pub done: Option<bool>,
+    /// It has a last day of its own.
+    pub several: bool,
+    pub remind: Vec<String>,
+    /// Empty when it does not repeat.
+    pub repeat: String,
+    /// The link leads to a web page.
+    pub opens: bool,
+    pub sign: Option<Sign>, pub color: usize,
+    /// Which days a change is for: name, whether it is chosen, whether it can be.
+    pub scopes: Vec<(String, bool, bool)>,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Part { Remove, Done, Remind, Repeat, Open, Sign(Sign), Color(u8), Scope(usize) }
+
+/// The details of an entry. Returns where the text controls go, and its height.
+pub fn detail(s: f32, m: &dyn Measure, c: &'static Shade, d: &Details) -> (Panel<Part>, [Option<Rect>; 8], f32) {
+    let mut p = Pen { m, s, c, out: Vec::new(), hits: Vec::new(), slides: Vec::new() };
+    let w = p.px(DETAIL);
+    let (head, line, memo, foot) = (p.px(42.0), p.px(30.0), p.px(100.0), p.px(38.0));
+    let (left, right) = (p.px(40.0), w - p.px(14.0));
+    let scopes = if d.scopes.is_empty() { 0.0 } else { p.px(32.0) };
+    let rows = 5.0 + if d.several { 1.0 } else { 0.0 };
+    let h = head + p.px(6.0) + line * rows + p.px(6.0) + p.px(10.0) + memo + p.px(10.0) + scopes + foot;
+    p.fill(Rect { x: 0.0, y: 0.0, w, h }, c.back, 0.0);
+    let mut fields = [None; 8];
+    let rule = |p: &mut Pen<Part>, y: f32| { let k = p.px(1.0).max(1.0); p.fill(Rect { x: 0.0, y, w, h: k }, c.line, 0.0) };
+
+    // The title
+    let mut x = p.px(14.0);
+    if let Some(done) = d.done {
+        let k = p.px(15.0);
+        let rect = Rect { x, y: ((head - k) / 2.0).round(), w: k, h: k };
+        p.out.push(Shape::Check { rect, done, faded: false, on_bar: false });
+        p.hits.push((Rect { x: 0.0, y: 0.0, w: x + k + p.px(4.0), h: head }, Part::Done));
+        x += k + p.px(9.0);
+    }
+    let bin = Rect { x: w - p.px(38.0), y: p.px(5.0), w: p.px(32.0), h: p.px(32.0) };
+    fields[TITLE] = Some(Rect { x, y: p.px(11.0), w: bin.x - p.px(4.0) - x, h: p.px(21.0) });
+    p.out.push(Shape::Icon { rect: bin, icon: Icon::Trash, ink: Ink::Rgb(c.sub) });
+    p.hits.push((bin, Part::Remove));
+    rule(&mut p, head);
+
+    let mut y = head + p.px(6.0);
+    let (tall, inset) = (p.px(24.0), p.px(7.0));
+    let icon = |p: &mut Pen<Part>, y: f32, icon| p.out.push(Shape::Icon { rect: Rect { x: p.px(8.0), y, w: p.px(28.0), h: line }, icon, ink: Ink::Rgb(c.sub) });
+    // A box with a text control in it. Returns where it ends.
+    let mut box_ = |p: &mut Pen<Part>, n: usize, x: f32, y: f32, w: f32, h: f32| {
+        p.fill(Rect { x, y, w, h }, c.chip, 4.0);
+        let up = p.px(if n == MEMO { 6.0 } else { 3.0 });
+        fields[n] = Some(Rect { x: x + inset, y: y + up, w: w - inset * if n == MEMO { 1.4 } else { 2.0 }, h: h - up * if n == MEMO { 2.0 } else { 1.0 } - if n == MEMO { 0.0 } else { p.px(2.0) } });
+        x + w
+    };
+    // As wide as the longest day, so that nothing moves
+    let (day, time) = ((p.wide("2028년 12월 30일 토", BODY, Weight::Regular) + inset * 2.0 + p.px(6.0)).ceil(), (p.wide("00:00", BODY, Weight::Regular) + inset * 2.0 + p.px(6.0)).ceil());
+    icon(&mut p, y, Icon::Clock);
+    let down = ((line - tall) / 2.0).round();
+    let mut x = box_(&mut p, DAY, left, y + down, day, tall) + p.px(6.0);
+    x = box_(&mut p, FROM, x, y + down, time, tall) + p.px(5.0);
+    if d.several { y += line; x = box_(&mut p, LAST, left, y + down, day, tall) + p.px(6.0) } else {
+        let k = p.px(8.0);
+        p.fill(Rect { x, y: y + (line / 2.0).round(), w: k, h: p.px(1.0).max(1.0) }, c.sub, 0.0);
+        x += k + p.px(5.0);
+    }
+    box_(&mut p, UNTIL, x, y + down, time, tall);
+    y += line;
+
+    icon(&mut p, y, Icon::Bell);
+    let mut x = left;
+    for name in &d.remind {
+        let wide = (p.wide(name, SMALL, Weight::Regular) + inset * 2.0).ceil();
+        if x + wide > right - p.px(26.0) { break }
+        p.chip(Rect { x, y: y + down, w: wide, h: tall }, name, Look::Other, Some(Part::Remind));
+        x += wide + p.px(5.0);
+    }
+    let add = Rect { x, y: y + down, w: p.px(24.0), h: tall };
+    p.out.push(Shape::Icon { rect: add, icon: Icon::Add, ink: Ink::Rgb(c.sub) });
+    p.hits.push((add, Part::Remind));
+    y += line;
+
+    icon(&mut p, y, Icon::Repeat);
+    let (name, ink) = if d.repeat.is_empty() { ("반복 없음", c.sub) } else { (&*d.repeat, c.ink) };
+    let wide = p.text(left, y, line, name, BODY, Weight::Regular, ink, right - left);
+    p.hits.push((Rect { x: left, y, w: wide + p.px(6.0), h: line }, Part::Repeat));
+    y += line;
+
+    let k = p.px(16.0);
+    p.out.push(Shape::Sign { rect: Rect { x: p.px(14.0), y: y + ((line - k) / 2.0).round(), w: k, h: k }, sign: Sign::Place, ink: Ink::Rgb(c.sub), faded: false });
+    box_(&mut p, PLACE, left, y + down, right - left, tall);
+    y += line;
+    icon(&mut p, y, Icon::Link);
+    let mut end = right;
+    if d.opens {
+        let wide = (p.wide("열기", SMALL, Weight::SemiBold) + p.px(9.0) * 2.0).ceil();
+        p.chip(Rect { x: right - wide, y: y + down, w: wide, h: tall }, "열기", Look::Chosen, Some(Part::Open));
+        end -= wide + p.px(6.0);
+    }
+    box_(&mut p, LINK, left, y + down, end - left, tall);
+    y += line + p.px(6.0);
+
+    rule(&mut p, y);
+    y += p.px(10.0);
+    let up = y - p.px(2.0);
+    icon(&mut p, up, Icon::Memo);
+    box_(&mut p, MEMO, left, y, right - left, memo);
+    y += memo + p.px(10.0);
+
+    if !d.scopes.is_empty() {
+        rule(&mut p, y);
+        let mut x = p.px(14.0);
+        for (i, (name, on, usable)) in d.scopes.iter().enumerate() {
+            let wide = (p.wide(name, SMALL, Weight::SemiBold) + p.px(9.0) * 2.0).ceil();
+            p.chip(Rect { x, y: y + p.px(5.0), w: wide, h: p.px(23.0) }, name, if *on { Look::Chosen } else { Look::Other }, usable.then_some(Part::Scope(i)));
+            x += wide + p.px(6.0);
+        }
+        y += scopes;
+    }
+    rule(&mut p, y);
+    let k = p.px(26.0);
+    for (i, sign) in Sign::ALL.into_iter().enumerate() {
+        let rect = Rect { x: p.px(12.0) + (k + p.px(2.0)) * i as f32, y: y + ((foot - k) / 2.0).round(), w: k, h: k };
+        let on = d.sign == Some(sign);
+        if on { p.fill(rect, c.tint, 4.0); p.frame(rect, c.accent, 1.0) }
+        let (g, inner) = (p.px(15.0), ((k - p.px(15.0)) / 2.0).round());
+        p.out.push(Shape::Sign { rect: Rect { x: rect.x + inner, y: rect.y + inner, w: g, h: g }, sign, ink: Ink::Rgb(if on { c.accent } else { c.sub }), faded: false });
+        p.hits.push((rect, Part::Sign(sign)));
+    }
+    let (dot, step) = (p.px(15.0), p.px(20.0));
+    for (i, color) in PALETTE.iter().enumerate() {
+        let cell = Rect { x: right + p.px(3.0) - step * (PALETTE.len() - i) as f32, y, w: step, h: foot };
+        let at = Rect { x: cell.x + ((step - dot) / 2.0).round(), y: y + ((foot - dot) / 2.0).round(), w: dot, h: dot };
+        let around = p.px(2.0);
+        if i == d.color { p.frame(Rect { x: at.x - around, y: at.y - around, w: dot + around * 2.0, h: dot + around * 2.0 }, c.ink, 1.3) }
+        p.fill(at, *color, 3.0);
+        p.hits.push((cell, Part::Color(i as u8)));
+    }
+    p.frame(Rect { x: 0.0, y: 0.0, w, h }, c.edge, 1.0);
+    (Panel { shapes: p.out, hits: p.hits, slides: p.slides, field: None, most: 0.0 }, fields, h)
 }

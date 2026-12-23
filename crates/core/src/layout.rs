@@ -3,10 +3,10 @@
 //! Principles
 //! - Text is never stretched. Every window size gets a fresh layout with real font sizes.
 //! - The days lie on one sheet and are separated by thin lines, not by boxes.
-//! - When space runs out the least important detail goes first: number of the week, lunar date, solar term, time, title (colour dots).
+//! - When space runs out the least important detail goes first: place or memo, number of the week, lunar date, solar term, time, title (colour dots).
 //! - Red dates (Saturdays, Sundays, holidays) stay at the smallest size.
 //! - Text is measured and only placed where it fits. No line is cut in half.
-use crate::{date::{Date, weeks_in_month}, duty::Duty};
+use crate::{date::{Date, weeks_in_month}, aside::{self, Side, Spot}, duty::Duty, more::Sign};
 use std::collections::{HashMap, HashSet};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -45,7 +45,8 @@ pub enum Tone { Outside, Today, Holiday }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Icon { Prev, Next, Search, Sync, Lock, Unlock, Settings, More, Close, /// Pages of the settings.
     Screen, Date, Entries, Duties, Controls, Data, About, /// What was read in a line.
-    Add, Clock, Bell, Repeat, Flag }
+    Add, Clock, Bell, Repeat, Flag, /// The details of an entry, and the trash.
+    Link, Memo, Trash, Restore }
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Shape {
@@ -66,6 +67,8 @@ pub enum Shape {
     Check { rect: Rect, done: bool, faded: bool, on_bar: bool },
     /// Stands for a title that is hidden.
     Veil { rect: Rect, faded: bool },
+    /// The picture of an entry in front of its title.
+    Sign { rect: Rect, sign: Sign, ink: Ink, faded: bool },
     Icon { rect: Rect, icon: Icon, ink: Ink },
     Outline { rect: Rect, ink: Ink, line: f32, radius: f32 },
     /// A picture that was drawn before, by its position.
@@ -94,17 +97,23 @@ pub enum Moon { Off, /// The first and the fifteenth of a lunar month, and today
 
 #[derive(Clone, Debug, Default)]
 pub struct DayInfo { pub holiday: Option<String>, pub term: Option<String>, pub lunar: Option<String>, pub duty: Option<Duty> }
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { Event, Todo { done: bool } }
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Kind { #[default] Event, Todo { done: bool } }
+#[derive(Clone, Debug, Default)]
 pub struct Item { pub title: String, /// (hour, minute)
-    pub time: Option<(u8, u8)>, pub kind: Kind, pub color: u8 }
+    pub time: Option<(u8, u8)>, pub kind: Kind, pub color: u8, pub sign: Option<Sign>,
+    /// Place or memo, written below the title where a line is left.
+    pub note: String }
+impl Item {
+    /// What is done needs no line for its place.
+    fn notes(&self) -> bool { !self.note.is_empty() && self.kind != Kind::Todo { done: true } }
+}
 /// An entry that covers several days.
 #[derive(Clone, Debug)]
-pub struct Span { pub title: String, pub(crate) from: Date, pub(crate) to: Date, pub time: Option<(u8, u8)>, pub kind: Kind, pub color: u8 }
+pub struct Span { pub title: String, pub(crate) from: Date, pub(crate) to: Date, pub time: Option<(u8, u8)>, pub kind: Kind, pub color: u8, pub sign: Option<Sign> }
 impl Span {
     /// Start and end may be given in either order.
-    pub fn new(title: &str, a: Date, b: Date, color: u8) -> Span { Span { title: title.into(), from: a.min(b), to: a.max(b), time: None, kind: Kind::Event, color } }
+    pub fn new(title: &str, a: Date, b: Date, color: u8) -> Span { Span { title: title.into(), from: a.min(b), to: a.max(b), time: None, kind: Kind::Event, color, sign: None } }
     pub fn covers(&self, d: Date) -> bool { self.from <= d && d <= self.to }
 }
 
@@ -118,6 +127,8 @@ pub struct Content {
     pub spans: Vec<Span>,
     /// Names and days left, in the order they are shown.
     pub ddays: Vec<(String, i32)>,
+    /// What the column to the right shows, when it is there.
+    pub side: Option<Side>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -187,9 +198,12 @@ pub enum Hit {
     SpanCheck(Date, usize),
     /// First (`false`) or last (`true`) end of such an entry.
     End(usize, bool),
+    /// The column to the right.
+    Side(Spot),
 }
 #[derive(Clone, Debug)]
-pub struct Placed { pub date: Date, pub rect: Rect, pub shown: usize, pub hidden: usize }
+pub struct Placed { pub date: Date, pub rect: Rect, pub shown: usize, pub hidden: usize, /// Places and memos below titles.
+    pub notes: usize }
 #[derive(Clone, Debug)]
 pub struct Layout { pub shapes: Vec<Shape>, pub detail: Detail, pub weeks: u32, /// Weeks that were asked for. Fewer are shown when they do not fit.
     pub want: u32, pub list: bool, pub days: Vec<Placed>, /// Days placed in the list below the grid.
@@ -200,6 +214,8 @@ pub struct Layout { pub shapes: Vec<Shape>, pub detail: Detail, pub weeks: u32, 
     pub lunar: bool,
     /// Height of the header.
     pub head: f32,
+    /// The column to the right, and the largest number of rows that can be above it.
+    pub side: Option<(Rect, usize)>,
     hits: Vec<(Rect, Hit)> }
 impl Layout {
     pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
@@ -294,16 +310,16 @@ pub(crate) fn fit(m: &dyn Measure, text: &str, px: f32, weight: Weight, max: f32
     (lo > 0).then(|| { let t = cut(lo); let w = m.width(&t, px, weight); (t, w) })
 }
 
-struct Pen<'a> { m: &'a dyn Measure, veil: bool, out: Vec<Shape>, hits: Vec<(Rect, Hit)> }
+pub(crate) struct Pen<'a> { pub m: &'a dyn Measure, pub veil: bool, pub out: Vec<Shape>, pub hits: Vec<(Rect, Hit)> }
 impl Pen<'_> {
     #[allow(clippy::too_many_arguments)]
-    fn text(&mut self, x: f32, y: f32, h: f32, text: &str, px: f32, weight: Weight, ink: Ink, faded: bool) -> f32 {
+    pub fn text(&mut self, x: f32, y: f32, h: f32, text: &str, px: f32, weight: Weight, ink: Ink, faded: bool) -> f32 {
         let w = self.m.width(text, px, weight);
         self.out.push(Shape::Text { rect: Rect { x, y, w, h }, text: text.into(), px, weight, ink, faded, strike: false });
         w
     }
     /// Stands for a title of this width.
-    fn hide(&mut self, x: f32, y: f32, h: f32, w: f32, px: f32, faded: bool) {
+    pub fn hide(&mut self, x: f32, y: f32, h: f32, w: f32, px: f32, faded: bool) {
         let tall = (px * 0.62).round();
         self.out.push(Shape::Veil { rect: Rect { x: x.round(), y: y + ((h - tall) / 2.0).round(), w: w.floor().max(1.0), h: tall }, faded });
     }
@@ -343,6 +359,8 @@ pub(crate) fn in_order(items: &[Item]) -> Vec<(usize, &Item)> {
 }
 pub const WEEKDAYS: [&str; 7] = ["일", "월", "화", "수", "목", "금", "토"];
 
+/// Width of a day from which on pictures stand before titles. Below it the title needs the room.
+const SIGNED: f32 = 88.0;
 /// Room around the name of a duty.
 const EDGE: f32 = 4.0;
 fn chip(m: &dyn Measure, name: &str, z: &Size) -> f32 { m.width(name, z.small, Weight::SemiBold) + EDGE * 2.0 * z.s }
@@ -403,7 +421,11 @@ fn grid(base: f32, t: f32, s: f32, w: f32, h: f32, want: u32, large: bool) -> Gr
 
 pub fn compose(f: Frame, c: &Content, o: &Options, m: &dyn Measure) -> Layout {
     let s = f.scale;
-    let (w, h) = ((f.w as f32).max(MIN_WIDTH * s).round(), (f.h as f32).max(MIN_HEIGHT * s).round());
+    let (whole, h) = ((f.w as f32).max(MIN_WIDTH * s).round(), (f.h as f32).max(MIN_HEIGHT * s).round());
+    // The column is left out before the days are
+    let column = (aside::WIDTH * s).round();
+    let side = c.side.as_ref().filter(|_| whole - column >= (MIN_WIDTH * s).round());
+    let w = if side.is_some() { whole - column } else { whole };
     let month_weeks = weeks_in_month(c.year, c.month, o.week_start);
     let want = o.start.map(|s| s.1).or(o.weeks).unwrap_or(month_weeks).clamp(1, 8);
 
@@ -451,8 +473,10 @@ pub fn compose(f: Frame, c: &Content, o: &Options, m: &dyn Measure) -> Layout {
     const LINES: usize = 4;
     let crossed = |d: Date| c.spans.iter().any(|p| p.covers(d));
     let total = |d: Date| c.items.get(&d).map_or(0, Vec::len) + c.spans.iter().filter(|p| p.covers(d)).count();
+    // With the lines for places and memos
+    let full_lines = |d: Date| total(d) + if detail == Detail::Full { c.items.get(&d).map_or(0, |l| l.iter().filter(|e| e.notes()).count()) } else { 0 };
     // Only such a day can have more than its lines hold
-    let busy = |d: Date, i: &DayInfo| crossed(d) || total(d) + i.holiday.is_some() as usize > LINES;
+    let busy = |d: Date, i: &DayInfo| crossed(d) || full_lines(d) + i.holiday.is_some() as usize > LINES;
     let named = |g: &Grid| c.info.iter().filter(|(d, _)| d.month() == c.month).all(|(d, i)| {
         let moon = moon(*d, i, c.today, o).filter(|_| lunar);
         fn bold(t: Option<&str>) -> Option<(&str, Weight)> { t.map(|t| (t, Weight::SemiBold)) }
@@ -472,7 +496,7 @@ pub fn compose(f: Frame, c: &Content, o: &Options, m: &dyn Measure) -> Layout {
     // Where the name of a holiday has a line of its own, the entries of that day need one more. A bar moves with it, on all of its days.
     let extra = |g: &Grid| c.info.iter().filter(|(d, i)| d.month() == c.month && i.holiday.is_some()).any(|(d, i)| {
         let week = d.week_start(o.week_start);
-        let full = if crossed(*d) { (0..7).any(|k| total(week.add(k)) >= LINES) } else { total(*d) >= LINES };
+        let full = if crossed(*d) { (0..7).any(|k| full_lines(week.add(k)) >= LINES) } else { full_lines(*d) >= LINES };
         let moon = moon(*d, i, c.today, o).filter(|_| lunar);
         let words = |l: &[Option<(&str, Weight)>]| beside(g, *d, &l.iter().flatten().copied().collect::<Vec<_>>());
         let name = i.holiday.as_deref().map(|n| (n, Weight::SemiBold));
@@ -498,7 +522,7 @@ pub fn compose(f: Frame, c: &Content, o: &Options, m: &dyn Measure) -> Layout {
     let Grid { mut z, head, wd_h, grid_y, avail, min_cell, rows, mut cell, .. } = g;
     if detail == Detail::Dots { z.num = z.num.min(z.list_num) }
     let body = z.body;
-    let mut pen = Pen { m, veil: o.veil, out: vec![Shape::Sheet { rect: Rect { x: 0.0, y: 0.0, w, h } }], hits: Vec::new() };
+    let mut pen = Pen { m, veil: o.veil, out: vec![Shape::Sheet { rect: Rect { x: 0.0, y: 0.0, w: whole, h } }], hits: Vec::new() };
     header(&mut pen, c, o, w, head, &z);
 
     // Spare height becomes a list of entries below the grid. The days keep four lines and the name of a holiday.
@@ -544,7 +568,8 @@ pub fn compose(f: Frame, c: &Content, o: &Options, m: &dyn Measure) -> Layout {
         let y = row(rows);
         agenda(&mut pen, c, o, Rect { x: 0.0, y, w, h: h - y }, &z)
     } else { Vec::new() };
-    Layout { shapes: pen.out, detail, weeks: rows, want, list, days, agenda: below, body_px: body, skip, last_skip, lunar, head, hits: pen.hits }
+    let side = side.map(|k| { let area = Rect { x: w, y: 0.0, w: column, h }; (area, aside::place(&mut pen, k, area, head, s, f.text)) });
+    Layout { side, shapes: pen.out, detail, weeks: rows, want, list, days, agenda: below, body_px: body, skip, last_skip, lunar, head, hits: pen.hits }
 }
 
 /// How duties are shown in this window.
@@ -666,7 +691,7 @@ fn week(pen: &mut Pen, c: &Content, o: &Options, start: Date, cells: &[Rect], ca
                 pen.out.push(Shape::Fill { rect: Rect { x, y: ny + nh + 1.0 * s, w: dot, h: dot }, ink: Ink::Mark(*k), radius: dot / 2.0, faded: faded(d) });
                 x += step;
             }
-            days.push(Placed { date: d, rect: *r, shown, hidden: colors.len() - shown });
+            days.push(Placed { date: d, rect: *r, shown, hidden: colors.len() - shown, notes: 0 });
         }
         return;
     }
@@ -733,6 +758,7 @@ fn week(pen: &mut Pen, c: &Content, o: &Options, start: Date, cells: &[Rect], ca
         if let (Some((hour, minute)), true) = (p.time, detail == Detail::Full) {
             at += pen.text(at, rect.y, rect.h, &format!("{hour:02}:{minute:02}"), z.small, Weight::Regular, Ink::White, false) + 5.0 * s;
         }
+        at += sign(pen, p.sign, at, &rect, cells[a].w, z.small, Ink::White, false, z);
         if !pen.veil && let Some((text, w)) = fit(pen.m, &p.title, z.small, Weight::SemiBold, rect.right() - inset - at) {
             pen.out.push(Shape::Text { rect: Rect { x: at, y: rect.y, w, h: rect.h }, text, px: z.small, weight: Weight::SemiBold, ink: Ink::White, faded: false, strike: done });
         }
@@ -740,14 +766,29 @@ fn week(pen: &mut Pen, c: &Content, o: &Options, start: Date, cells: &[Rect], ca
     for i in 0..7 {
         let d = start.add(i as i32);
         let r = cells[i];
-        let mut lane = 0;
-        for (n, e) in in_order(c.items.get(&d).map_or(&[], Vec::as_slice)) {
-            while used[i].get(lane).copied().unwrap_or(false) { lane += 1 }
-            if lane >= cap { hidden[i] += 1; continue }
+        let free: Vec<usize> = (0..cap).filter(|l| !used[i].get(*l).copied().unwrap_or(false)).collect();
+        let list = in_order(c.items.get(&d).map_or(&[], Vec::as_slice));
+        // Every title comes first. What is left goes to places and memos, from the first entry on.
+        let mut spare = if detail == Detail::Full && hidden[i] == 0 { free.len().saturating_sub(list.len()) } else { 0 };
+        let mut lanes = free.iter().copied().peekable();
+        let mut notes = 0;
+        for (n, e) in list {
+            let Some(lane) = lanes.next() else { hidden[i] += 1; continue };
             let row = Rect { x: r.x + z.pad, y: r.y + top + lane as f32 * z.line, w: r.w - z.pad * 2.0, h: z.line };
-            item(pen, e, (Hit::Item(d, n), Hit::Check(d, n)), row, When::Day { time: detail == Detail::Full }, faded(d), z);
+            item(pen, e, (Hit::Item(d, n), Hit::Check(d, n)), row, When::Day { time: detail == Detail::Full, w: r.w }, faded(d), z);
             shown[i] += 1;
-            lane += 1;
+            if e.notes() && spare > 0 && lanes.peek() == Some(&(lane + 1)) {
+                lanes.next();
+                spare -= 1;
+                let row = Rect { y: row.y + z.line, ..row };
+                pen.hits.push((row, Hit::Item(d, n)));
+                // Below the title, behind the mark of the entry
+                let x = row.x + (3.0 * s).round() + (5.0 * s).round();
+                if !pen.veil && let Some((text, w)) = fit(pen.m, &e.note, z.small, Weight::Regular, row.right() - x) {
+                    pen.out.push(Shape::Text { rect: Rect { x, w, h: row.h - (3.0 * s).round(), ..row }, text, px: z.small, weight: Weight::Regular, ink: Ink::Sub, faded: faded(d), strike: false });
+                    notes += 1;
+                }
+            }
         }
         // Date line, in order of priority: date, duty, holiday name, +n, solar term, lunar date, number of the week.
         let label = d.day().to_string();
@@ -804,7 +845,7 @@ fn week(pen: &mut Pen, c: &Content, o: &Options, start: Date, cells: &[Rect], ca
             let w = pen.m.width(&number, z.small, Weight::Regular);
             if w <= left { pen.text(right - w, r.y, top, &number, z.small, Weight::Regular, Ink::Sub, faded(d)); }
         }
-        days.push(Placed { date: d, rect: r, shown: shown[i], hidden: hidden[i] });
+        days.push(Placed { date: d, rect: r, shown: shown[i], hidden: hidden[i], notes });
     }
 }
 
@@ -817,7 +858,8 @@ fn stripe(pen: &mut Pen, r: &Rect, h: f32, color: u8, faded: bool, look: &Look, 
 
 /// What stands before a title.
 enum When { /// In a day. An entry without a time lies on its colour.
-    Day { time: bool }, /// In the list, with the last day of an entry that goes on.
+    Day { time: bool, /// Width of the day.
+        w: f32 }, /// In the list, with the last day of an entry that goes on.
     List { time: bool, until: Option<String> } }
 
 /// One entry.
@@ -848,15 +890,34 @@ fn item(pen: &mut Pen, e: &Item, (whole, check): (Hit, Hit), row: Rect, when: Wh
             strike = done;
         }
     }
-    let (time, until) = match when { When::Day { time } => (time, None), When::List { time, until } => (time, until) };
+    let listed = matches!(when, When::List { .. });
+    let (time, until, wide) = match when { When::Day { time, w } => (time, None, w), When::List { time, until } => (time, until, row.w) };
     let before = e.time.map(|(h, m)| format!("{h:02}:{m:02}")).or(until).filter(|_| time);
     if let Some(t) = before { x += pen.text(x, row.y, row.h, &t, z.small, Weight::Regular, Ink::Sub, faded) + 5.0 * s }
+    let ink = if strike { Ink::Sub } else { Ink::Normal };
+    x += sign(pen, e.sign, x, &row, wide, z.body, ink, faded, z);
     // Within the colour behind it
     let inset = if weight == Weight::SemiBold { s.round() } else { 0.0 };
     if let Some((text, w)) = fit(pen.m, &e.title, z.body, weight, row.right() - x) {
         if pen.veil { pen.hide(x + 1.0, row.y, row.h, w - 2.0, z.body, faded); return }
-        pen.out.push(Shape::Text { rect: Rect { x, y: row.y + inset, w, h: row.h - inset * 2.0 }, text, px: z.body, weight, ink: if strike { Ink::Sub } else { Ink::Normal }, faded, strike });
+        pen.out.push(Shape::Text { rect: Rect { x, y: row.y + inset, w, h: row.h - inset * 2.0 }, text, px: z.body, weight, ink, faded, strike });
+        // In the list there is room behind the title
+        let x = x + w + 8.0 * s;
+        if listed && e.notes() && row.right() - x >= z.small * 4.0 && let Some((text, w)) = fit(pen.m, &e.note, z.small, Weight::Regular, row.right() - x) {
+            pen.out.push(Shape::Text { rect: Rect { x, w, ..row }, text, px: z.small, weight: Weight::Regular, ink: Ink::Sub, faded, strike: false });
+        }
     }
+}
+
+/// The picture of an entry, where a day is wide enough for it. Returns the width it takes.
+#[allow(clippy::too_many_arguments)]
+fn sign(pen: &mut Pen, sign: Option<Sign>, x: f32, row: &Rect, wide: f32, px: f32, ink: Ink, faded: bool, z: &Size) -> f32 {
+    // Like a title it is what somebody wrote
+    let Some(sign) = sign.filter(|_| !pen.veil && wide >= SIGNED * z.s * (z.small / (11.0 * z.s)).max(1.0)) else { return 0.0 };
+    let k = (px * 1.15).round();
+    let x = x.round();
+    pen.out.push(Shape::Sign { rect: Rect { x, y: row.y + ((row.h - k) / 2.0).round(), w: k, h: k }, sign, ink, faded });
+    k + (4.0 * z.s).round()
 }
 
 /// List of entries from today on. Only days with an entry or a holiday are listed.
@@ -886,7 +947,7 @@ fn agenda(pen: &mut Pen, c: &Content, o: &Options, area: Rect, z: &Size) -> Vec<
         type Line = (Item, Option<String>, (Hit, Hit));
         let mut lines: Vec<Line> = c.spans.iter().enumerate().filter(|(_, p)| p.covers(d)).map(|(n, p)| {
             let until = until(p.to, d);
-            (Item { title: p.title.clone(), time: p.time.filter(|_| p.from == d), kind: p.kind, color: p.color }, until, (Hit::Span(d, n), Hit::SpanCheck(d, n)))
+            (Item { title: p.title.clone(), time: p.time.filter(|_| p.from == d), kind: p.kind, color: p.color, sign: p.sign, note: String::new() }, until, (Hit::Span(d, n), Hit::SpanCheck(d, n)))
         }).collect();
         lines.extend(c.items.get(&d).into_iter().flatten().cloned().enumerate().map(|(n, e)| (e, None, (Hit::Item(d, n), Hit::Check(d, n)))));
         lines.sort_by_key(|l| l.0.kind == Kind::Todo { done: true });
@@ -938,7 +999,7 @@ fn agenda(pen: &mut Pen, c: &Content, o: &Options, area: Rect, z: &Size) -> Vec<
         if hidden > 0 {
             pen.text(area.right() - pad - more_w + 6.0 * s, y + used - z.line, z.line, &more, z.small, Weight::SemiBold, Ink::Note, false);
         }
-        days.push(Placed { date: d, rect: Rect { x: area.x, y, w: area.w, h: used }, shown, hidden });
+        days.push(Placed { date: d, rect: Rect { x: area.x, y, w: area.w, h: used }, shown, hidden, notes: 0 });
         y += used + (6.0 * s).round();
     }
     days

@@ -1,6 +1,6 @@
 //! Draws a layout with Direct2D on the CPU. No graphics device is created, which keeps memory use low.
 #![cfg(windows)]
-use playvas_calendar_core::{layout::*, panel::PICTURE, theme::{FADED, Face, Family, PALETTE, SHADOW, SHOWN, THEMES, Theme}};
+use playvas_calendar_core::{layout::*, more::Sign, panel::PICTURE, theme::{FADED, Face, Family, PALETTE, SHADOW, SHOWN, THEMES, Theme}};
 use std::{cell::RefCell, collections::HashMap, path::Path};
 use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
 use windows::Win32::Graphics::{Direct2D::{Common::*, *}, DirectWrite::*, Dxgi::Common::*, Imaging::*};
@@ -218,6 +218,13 @@ impl Canvas {
         let fill = |r: &Rect, radius: f32, b: &ID2D1SolidColorBrush| {
             if radius > 0.0 { rt.FillRoundedRectangle(&round(r, radius), b) } else { rt.FillRectangle(&rect(r), b) }
         };
+        let symbol = |glyph: u16, r: &Rect, px: f32, b: &ID2D1SolidColorBrush| -> Result<()> {
+            let t = fonts.dw.CreateTextFormat(&fonts.symbols, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px.round(), w!("ko-kr"))?;
+            t.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            t.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            rt.DrawText(&[glyph], &t, &rect(r), b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            Ok(())
+        };
         let mut sheet: Option<Rect> = None;
         rt.BeginDraw();
         rt.Clear(Some(&color(0, 0.0)));
@@ -231,7 +238,9 @@ impl Canvas {
                     let low = sheet.is_some_and(|s| rect.bottom() > s.bottom() - 0.5);
                     let corner = |on: bool| if on && low { r } else { 0.0 };
                     let sides = (rect.x < 0.5, sheet.is_some_and(|s| rect.right() > s.right() - 0.5));
-                    self.corners(&rt, rect, [0.0, 0.0, corner(sides.1), corner(sides.0)], paint(rgb, a))?;
+                    // The column to the right goes up to the upper corner
+                    let up = if sides.1 && rect.y < 0.5 { r } else { 0.0 };
+                    self.corners(&rt, rect, [0.0, up, corner(sides.1), corner(sides.0)], paint(rgb, a))?;
                 }
                 Shape::Rule { rect } => fill(rect, 0.0, paint(theme.line.0, theme.line.1)),
                 Shape::Today { rect, ink: i } => self.today(&rt, theme, rect, paint(ink(*i), 1.0), scale)?,
@@ -287,12 +296,14 @@ impl Canvas {
                 }
                 Shape::Icon { rect: r, icon, ink: i } => {
                     let glyph = match icon { Icon::Prev => 0xE76B, Icon::Next => 0xE76C, Icon::Search => 0xE721, Icon::Sync => 0xE753, Icon::Lock => 0xE72E, Icon::Unlock => 0xE785, Icon::Settings => 0xE713, Icon::More => 0xE712, Icon::Close => 0xE8BB,
-                        Icon::Screen => 0xE790, Icon::Date => 0xE787, Icon::Entries => 0xE73A, Icon::Duties => 0xE8AB, Icon::Data => 0xE8B7, Icon::About => 0xE946u16, Icon::Controls => 0xE765, Icon::Add => 0xE710, Icon::Clock => 0xE823, Icon::Bell => 0xEA8F, Icon::Repeat => 0xE8EE, Icon::Flag => 0xE7C1 };
+                        Icon::Screen => 0xE790, Icon::Date => 0xE787, Icon::Entries => 0xE73A, Icon::Duties => 0xE8AB, Icon::Data => 0xE8B7, Icon::About => 0xE946u16, Icon::Controls => 0xE765, Icon::Add => 0xE710, Icon::Clock => 0xE823, Icon::Bell => 0xEA8F, Icon::Repeat => 0xE8EE, Icon::Flag => 0xE7C1,
+                        Icon::Link => 0xE71B, Icon::Memo => 0xE8E4, Icon::Trash => 0xE74D, Icon::Restore => 0xE7A7 };
                     let px = match icon { Icon::Prev | Icon::Next => r.h * 0.42, Icon::Close => r.h * 0.32, _ => r.h * 0.52 };
-                    let t = fonts.dw.CreateTextFormat(&fonts.symbols, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px.round(), w!("ko-kr"))?;
-                    t.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-                    t.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-                    rt.DrawText(&[glyph], &t, &rect(r), paint(ink(*i), 0.88), D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                    symbol(glyph, r, px, paint(ink(*i), 0.88))?;
+                }
+                Shape::Sign { rect: r, sign, ink: i, faded } => {
+                    if theme.shadow && !matches!(i, Ink::White | Ink::Rgb(_)) { self.sign(&rt, *sign, r, paint(0, SHADOW * dim(*faded)), 3.0 * scale.round().max(1.0))? }
+                    self.sign(&rt, *sign, r, paint(ink(*i), dim(*faded)), 0.0)?;
                 }
             }
         }
@@ -304,6 +315,35 @@ impl Canvas {
         }
         rt.EndDraw(None, None)?;
         Ok(Picture { w, h, bitmap })
+    } }
+    /// Draws the picture of an entry with lines, `more` pixels thicker than usual.
+    fn sign(&self, rt: &ID2D1RenderTarget, sign: Sign, r: &Rect, brush: &ID2D1SolidColorBrush, more: f32) -> Result<()> { unsafe {
+        // On a square of 16: M = move, L = line, C = curve, Z = back to the beginning
+        let lines = match sign {
+            Sign::Gift => "M 2.5 6 L 13.5 6 L 13.5 13.5 L 2.5 13.5 Z M 8 6 L 8 13.5 M 2.5 9 L 13.5 9 M 8 6 C 8 6 4.5 6 4.5 4 C 4.5 2 7.5 3 8 6 C 8.5 3 11.5 2 11.5 4 C 11.5 6 8 6 8 6",
+            Sign::Plane => "M 8 2 C 9 2 9.3 3 9.3 4 L 9.3 6.3 L 13.5 9 L 13.5 10.3 L 9.3 9 L 9.3 11.7 L 10.8 13 L 10.8 14 L 8 13.3 L 5.2 14 L 5.2 13 L 6.7 11.7 L 6.7 9 L 2.5 10.3 L 2.5 9 L 6.7 6.3 L 6.7 4 C 6.7 3 7 2 8 2 Z",
+            Sign::Heart => "M 8 13.5 C 8 13.5 2.5 10 2.5 6.3 C 2.5 3 6.6 2.4 8 5.3 C 9.4 2.4 13.5 3 13.5 6.3 C 13.5 10 8 13.5 8 13.5 Z",
+            Sign::Place => "M 8 14 C 8 14 12.5 9.7 12.5 6.6 C 12.5 4.1 10.5 2.1 8 2.1 C 5.5 2.1 3.5 4.1 3.5 6.6 C 3.5 9.7 8 14 8 14 Z M 9.5 6.6 C 9.5 7.43 8.83 8.1 8 8.1 C 7.17 8.1 6.5 7.43 6.5 6.6 C 6.5 5.77 7.17 5.1 8 5.1 C 8.83 5.1 9.5 5.77 9.5 6.6 Z",
+            Sign::Flag => "M 4 14 L 4 2.5 L 11.5 2.5 L 10 5.5 L 11.5 8.5 L 4 8.5",
+        };
+        let k = r.h / 16.0;
+        let path = self.d2d.CreatePathGeometry()?;
+        let sink = path.Open()?;
+        let mut words = lines.split(' ');
+        let mut open = false;
+        while let Some(w) = words.next() {
+            let mut at = || { let mut n = || words.next().and_then(|n| n.parse::<f32>().ok()).unwrap_or(0.0) * k; let (x, y) = (n(), n()); Vector2 { X: r.x + x, Y: r.y + y } };
+            match w {
+                "M" => { if open { sink.EndFigure(D2D1_FIGURE_END_OPEN) } sink.BeginFigure(at(), D2D1_FIGURE_BEGIN_HOLLOW); open = true }
+                "L" => sink.AddLine(at()),
+                "C" => sink.AddBezier(&D2D1_BEZIER_SEGMENT { point1: at(), point2: at(), point3: at() }),
+                _ => { sink.EndFigure(D2D1_FIGURE_END_CLOSED); open = false }
+            }
+        }
+        if open { sink.EndFigure(D2D1_FIGURE_END_OPEN) }
+        sink.Close()?;
+        rt.DrawGeometry(&path, brush, (1.3 * k).max(1.0) + more, None);
+        Ok(())
     } }
     /// Fills a rectangle with its own radius at every corner, from the upper left one clockwise.
     fn corners(&self, rt: &ID2D1RenderTarget, r: &Rect, k: [f32; 4], brush: &ID2D1SolidColorBrush) -> Result<()> { unsafe {

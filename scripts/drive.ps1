@@ -55,8 +55,8 @@ foreach ($s in $Steps -split ';') {
   switch ($a[0]) {
     'shot' { [D]::Shot($cal, "$Folder\$($a[1]).png") }
     'eshot' { $e = win 'PlayvasCalendarEditor'; if ($e -ne [IntPtr]::Zero) { [D]::Shot($e, "$Folder\$($a[1]).png") } else { 'no editor' } }
-    'on' { # on <s search, g settings, q quick entry, t small calendar of the taskbar, m months, d day> shot <name> | click <x> <y> | text <text> | key <code> | wheel <by> | slide <x> <y> <to x> | pull <x> <y> <to x>
-      $h = win ('PlayvasCalendar' + @{ s = 'Search'; g = 'Settings'; q = 'Quick'; t = 'Corner'; m = 'Months'; d = 'Day' }[$a[1]]); $b = $s.Trim() -split ' ', 5
+    'on' { # on <s search, g settings, q quick entry, t small calendar of the taskbar, m months, d day, e details> shot <name> | click <x> <y> | text <text> | key <code> | wheel <by> | slide <x> <y> <to x> | pull <x> <y> <to x>, and for windows with several fields: fill <field> <text> | press <field> <key> | reads
+      $h = win ('PlayvasCalendar' + @{ s = 'Search'; g = 'Settings'; q = 'Quick'; t = 'Corner'; m = 'Months'; d = 'Day'; e = 'Detail' }[$a[1]]); $b = $s.Trim() -split ' ', 5
       if ($h -eq [IntPtr]::Zero) { "no window $($a[1])"; break }
       $f = [D]::FindWindowExW($h, [IntPtr]::Zero, 'EDIT', [NullString]::Value)
       switch ($b[2]) {
@@ -64,6 +64,11 @@ foreach ($s in $Steps -split ';') {
         'click' { [void][D]::PostMessageW($h, 0x201, [IntPtr]1, (xy ([int]$b[3]) ([int]$b[4]))) }
         'text' { [void][D]::SendMessageW($f, 0xB1, [IntPtr]0, [IntPtr](-1)); [void][D]::SendText($f, 0xC2, [IntPtr]1, (($s.Trim() -split ' ', 4)[3])) }
         'read' { $t = New-Object Text.StringBuilder 600; [void][D]::GetText($f, 0xD, [IntPtr]600, $t); "field: $t" }
+        { $_ -in 'fill','press','reads' } {
+          $all = @(); $c = [IntPtr]::Zero; while (($c = [D]::FindWindowExW($h, $c, 'EDIT', [NullString]::Value)) -ne [IntPtr]::Zero) { $all += $c }
+          if ($_ -eq 'reads') { $n = 0; foreach ($c in $all) { $t = New-Object Text.StringBuilder 3000; [void][D]::GetText($c, 0xD, [IntPtr]3000, $t); "  $n$(if ([D]::IsWindowVisible($c)) { '' } else { ' hidden' }): $($t.ToString() -replace "`r`n", ' / ')"; $n++ } }
+          else { $c = $all[[int]$b[3]]; [void][D]::SendMessageW($c, 0x201, [IntPtr]1, [IntPtr]0); [void][D]::SendMessageW($c, 0x202, [IntPtr]0, [IntPtr]0) # the click also gives it the focus
+            if ($_ -eq 'fill') { [void][D]::SendMessageW($c, 0xB1, [IntPtr]0, [IntPtr](-1)); [void][D]::SendText($c, 0xC2, [IntPtr]1, ($b[4] -replace '\\n', "`r`n")) } else { [void][D]::PostMessageW($c, 0x100, [IntPtr]([int]$b[4]), [IntPtr]1) } } }
         'own' { [void][D]::PostMessageW($h, 0x100, [IntPtr]([int]$b[3]), [IntPtr]1) } # a key for the window itself
         'chord' { $k = [int[]]($b[4] -split ' '); [D]::Chord($h, [int]$b[3], $k) } # chord <key> <held keys>
         'key' { [void][D]::PostMessageW($f, 0x100, [IntPtr]([int]$b[3]), [IntPtr]1) }
@@ -97,8 +102,8 @@ foreach ($s in $Steps -split ';') {
     'type' { $e = edit; foreach ($c in $s.Trim().Substring(5).ToCharArray()) { [void][D]::SendMessageW($e, 0x102, [IntPtr][int]$c, [IntPtr]1) } }
     'read' { $e = edit; if ($e -ne [IntPtr]::Zero) { $b = New-Object Text.StringBuilder 4000; [void][D]::GetText($e, 0xD, [IntPtr]4000, $b); "text: $($b.ToString() -replace "`r`n", ' / ')" } else { 'no editor' } }
     'eclick' { $e = win 'PlayvasCalendarEditor'; [void][D]::PostMessageW($e, 0x201, [IntPtr]1, (xy ([int]$a[1]) ([int]$a[2]))) }
-    'pick' { # chooses from the open menu with keys sent to it: pick <e or hub> <name>[/<name of the submenu>], without a name it only lists
-      $o = if ($a[1] -eq 'e') { win 'PlayvasCalendarEditor' } else { win 'PlayvasCalendarHub' }; $m = [D]::SendMessageW((win '#32768'), 0x1E1, [IntPtr]0, [IntPtr]0)
+    'pick' { # chooses from the open menu with keys sent to it: pick <e, f for the details, or hub> <name>[/<name of the submenu>], without a name it only lists
+      $o = if ($a[1] -eq 'e') { win 'PlayvasCalendarEditor' } elseif ($a[1] -eq 'f') { win 'PlayvasCalendarDetail' } else { win 'PlayvasCalendarHub' }; $m = [D]::SendMessageW((win '#32768'), 0x1E1, [IntPtr]0, [IntPtr]0)
       function key($k) { [void][D]::PostMessageW($o, 0x100, [IntPtr]$k, [IntPtr]1); Start-Sleep -Milliseconds 30 }
       $names = [D]::Items($m); "menu: $($names -join ' | ')"
       if ($a.Count -lt 3) { key 0x1B; break }

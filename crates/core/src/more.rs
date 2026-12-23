@@ -1,5 +1,5 @@
 //! What an entry can say besides its line.
-use crate::note;
+use crate::{date::Date, layout::WEEKDAYS, note::{self, Near}};
 
 /// Letters that can be written in a memo.
 pub const MEMO: usize = 2000;
@@ -69,8 +69,40 @@ pub fn clock(text: &str) -> Option<Option<Clock>> {
         let (h, m) = if t.len() <= 2 { (n, 0) } else { (n / 100, n % 100) };
         return (h < 24 && m < 60).then_some(Some((h as u8, m as u8)));
     }
-    if let Some(h) = t.strip_suffix('시').and_then(|h| h.trim().parse::<u8>().ok()) { return (h < 24).then_some(Some((h, 0))) }
-    note::time(t).map(Some)
+    if let Some(t) = note::time(t) { return Some(Some(t)) }
+    // Nothing else can stand here, so the hour needs no `오전` before it
+    let (h, rest) = t.split_once('시')?;
+    let m = match rest.trim() { "" => 0, "반" => 30, m => m.strip_suffix('분')?.trim().parse().ok()? };
+    let h: u8 = h.trim().parse().ok()?;
+    (h < 24 && m < 60).then_some(Some((h, m)))
+}
+
+/// A day as it stands in a field, with the year only when it is another one than that of `today`.
+pub fn named(d: Date, today: Date) -> String {
+    let (y, m, k) = d.ymd();
+    format!("{}{m}월 {k}일 {}", if y == today.ymd().0 { String::new() } else { format!("{y}년 ") }, WEEKDAYS[d.weekday() as usize])
+}
+/// A day in a field of its own. Without a year it is the one closest to `from`, a number alone is a day of its month.
+/// Words such as `내일` count from `today`.
+pub fn day(text: &str, from: Date, today: Date) -> Option<Date> {
+    let mut t = text.trim();
+    // The name of the weekday follows from the day
+    let bare = |t: &str| t.trim_end_matches(')').trim_end_matches("요일").to_string();
+    let last = bare(t.rsplit([' ', '(']).next()?);
+    if t.starts_with(|c: char| c.is_ascii_digit()) && WEEKDAYS.contains(&last.as_str()) { t = t[..t.rfind([' ', '('])?].trim_end() }
+    let digits = t.chars().all(|c| c.is_ascii_digit() || c.is_whitespace() || "년월일./-".contains(c));
+    let n: Vec<i32> = t.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).map(|p| p.parse().ok()).collect::<Option<_>>()?;
+    if digits {
+        let (y, m, _) = from.ymd();
+        return match n[..] {
+            [k] if !t.contains(['년', '월']) => Date::new(y, m, k as u32),
+            [m, k] if !t.contains('년') => (y - 1..=y + 1).filter_map(|y| Date::new(y, m as u32, k as u32)).min_by_key(|d| d.days_since(from).abs()),
+            [y, m, k] => Date::new(if y < 100 { y + 2000 } else { y }, m as u32, k as u32),
+            _ => None,
+        }.filter(|d| (1900..=2100).contains(&d.ymd().0));
+    }
+    let q = note::quick(&format!("{t} ."), today, Near { today });
+    q.date.filter(|_| q.line == note::Line { title: ".".into(), ..Default::default() })
 }
 
 #[cfg(test)]
@@ -98,9 +130,20 @@ mod tests {
     }
     #[test]
     fn times_are_read_from_a_field() {
-        for (t, to) in [("", Some(None)), ("9", Some(Some((9, 0)))), ("930", Some(Some((9, 30)))), ("1730", Some(Some((17, 30)))), ("17:30", Some(Some((17, 30)))), ("오후 5시 반", Some(Some((17, 30)))), ("7시", Some(Some((7, 0)))), ("24", None), ("1260", None), ("25:00", None), ("곧", None), ("17:00 회의", None)] {
+        for (t, to) in [("9시 반", Some(Some((9, 30)))), ("9시 5분", Some(Some((9, 5)))), ("9시 70분", None), ("시", None), ("9시 회의", None), ("내일 9시", None), ("매일 9시", None), ("", Some(None)), ("9", Some(Some((9, 0)))), ("930", Some(Some((9, 30)))), ("1730", Some(Some((17, 30)))), ("17:30", Some(Some((17, 30)))), ("오후 5시 반", Some(Some((17, 30)))), ("7시", Some(Some((7, 0)))), ("24", None), ("1260", None), ("25:00", None), ("곧", None), ("17:00 회의", None)] {
             assert_eq!(clock(t), to, "{t}");
         }
+    }
+    #[test]
+    fn days_are_read_from_a_field() {
+        let d = |y, m, k| Date::new(y, m, k).unwrap();
+        let (from, today) = (d(2026, 12, 3), d(2026, 12, 23));
+        for (t, to) in [("12월 24일 목", Some(d(2026, 12, 24))), ("12월 1일 화", Some(d(2026, 12, 1))), ("1월 5일", Some(d(2027, 1, 5))), ("8/1", Some(d(2026, 8, 1))), ("9", Some(d(2026, 12, 9))), ("9일", Some(d(2026, 12, 9))), ("2025년 1월 3일 금", Some(d(2025, 1, 3))),
+            ("2027-02-03", Some(d(2027, 2, 3))), ("27.2.3", Some(d(2027, 2, 3))), ("12/24(목)", Some(d(2026, 12, 24))), ("12월 24일 목요일", Some(d(2026, 12, 24))), ("내일", Some(d(2026, 12, 24))), ("", None), ("13/1", None), ("2/30", None), ("99999999999", None), ("모레 점심", None), ("12월", None), ("가", None)] {
+            assert_eq!(day(t, from, today), to, "{t}");
+        }
+        // What is shown is read as the same day
+        for n in 0..400 { let k = today.add(n - 200); assert_eq!(day(&named(k, today), k, today), Some(k)) }
     }
     #[test]
     fn the_place_comes_before_the_memo() {

@@ -217,3 +217,25 @@ fn the_quick_entry_shows_what_it_read() {
         assert!(field.w > 120.0 * scale && field.right() <= 340.0 * scale && shapes.iter().all(|s| !matches!(s, Shape::Text { rect, .. } if rect.right() > field.x)));
     } }
 }
+
+#[test]
+fn the_details_of_an_entry_fit() {
+    use playvas_calendar_core::more::Sign;
+    let scopes = |usable: bool| ["이 일정", "이후 모두", "전체"].iter().enumerate().map(|(i, n)| (n.to_string(), i == 1, usable || i > 0)).collect::<Vec<_>>();
+    let few = Details { color: 6, ..Default::default() };
+    let much = Details { done: Some(true), several: true, remind: ["정각", "5분 전", "10분 전", "1시간 30분 전", "7일 전"].map(Into::into).into(), repeat: "매월 셋째 수 공휴일 다음 평일 ~ 2027/12/31 그리고 더".into(), opens: true, sign: Some(Sign::Flag), color: 0, scopes: scopes(false) };
+    for scale in SCALES { for (d, buttons) in [(&few, 15), (&much, 23), (&Details { scopes: scopes(true), ..few.clone() }, 18)] {
+        let (p, fields, h) = detail(scale, &Rough, panel::shade(true), d);
+        let w = (DETAIL * scale).round();
+        check(&p, w, h, 0.0, &format!("details at {scale}"));
+        assert_eq!(fields[LAST].is_some(), d.several);
+        let fields: Vec<Rect> = fields.into_iter().flatten().collect();
+        assert_eq!(fields.len(), 7 + usize::from(d.several));
+        for (i, f) in fields.iter().enumerate() {
+            assert!(f.w >= 30.0 * scale && f.h >= 17.0 * scale && f.x > 0.0 && f.right() < w && f.bottom() < h, "{i} {f:?}");
+            assert!(!fields[i + 1..].iter().any(|g| overlap(f, g)) && !p.hits().iter().any(|(r, _)| overlap(r, f)), "{i}");
+            assert!(!p.shapes.iter().any(|s| matches!(s, Shape::Text { rect, .. } | Shape::Icon { rect, .. } if overlap(rect, f))), "{i}");
+        }
+        assert!(p.hits().len() >= buttons, "{} buttons", p.hits().len());
+    } }
+}

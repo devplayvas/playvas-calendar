@@ -1,6 +1,6 @@
 //! Checks a layout and describes every problem found.
 //! Besides overlaps and cut text, it compares the layout with the data: every date, name and title that should be there has to be there.
-use crate::layout::*;
+use crate::{aside::WIDTH, layout::*, more::Sign};
 
 fn off_grid(r: &Rect) -> bool { [r.x, r.y, r.w, r.h].iter().any(|v| v.fract() != 0.0) }
 fn overlap(a: &Rect, b: &Rect) -> bool {
@@ -30,6 +30,7 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
     let mut veils: Vec<Rect> = Vec::new();
     let mut duties: Vec<(Rect, u8)> = Vec::new();
     let mut today: Vec<(Rect, Ink)> = Vec::new();
+    let mut signs_at: Vec<(Rect, Sign)> = Vec::new();
     let mut boxes: Vec<Rect> = Vec::new(); // check boxes on bars
     if !matches!(l.shapes.first(), Some(Shape::Sheet { rect }) if *rect == whole) || l.shapes.iter().filter(|s| matches!(s, Shape::Sheet { .. })).count() != 1 { bad.push("not one sheet over the whole window".into()) }
     for shape in &l.shapes {
@@ -57,23 +58,37 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
             }
             Shape::Check { rect, on_bar, .. } => { solid.push((*rect, "check box")); if *on_bar { boxes.push(*rect) } else { marks.push(*rect) } rect }
             Shape::Icon { rect, .. } => { solid.push((*rect, "icon")); rect }
+            Shape::Sign { rect, sign, .. } => { if o.veil { bad.push("picture of a hidden title".into()) } solid.push((*rect, "picture")); signs_at.push((*rect, *sign)); rect }
             Shape::Outline { rect, .. } => rect,
         };
         if rect.w <= 0.0 || rect.h <= 0.0 { bad.push(format!("empty shape {shape:?}")) }
         if !inside(rect, &whole) { bad.push(format!("outside the window {shape:?}")) }
     }
     // Every text belongs to one day, to a bar, to the header or to the line of a month in the list
+    // The column to the right
+    let side = c.side.as_ref().filter(|_| whole.w - (WIDTH * s).round() >= (MIN_WIDTH * s).round());
+    if side.is_some() != l.side.is_some() { bad.push("column missing".into()) }
+    if let (Some(k), Some((r, last))) = (side, l.side) {
+        if r.right() != whole.w || r.h != whole.h || l.days.iter().any(|d| d.rect.right() > r.x) { bad.push("column over the days".into()) }
+        for a in &solid { if a.0.x < r.x && a.0.right() > r.x + 0.6 { bad.push(format!("into the column: {}", a.1)) } }
+        let here: Vec<_> = words.iter().filter(|w| inside(&w.rect, &r)).collect();
+        let count = |t: &str| if o.veil { 1 } else { here.iter().filter(|w| shortened(w.text, t)).count() };
+        // All of it when it fits
+        if last == 0 && (k.tasks.iter().any(|t| count(&t.title) == 0) || k.late.iter().any(|t| count(&t.1) == 0)) { bad.push("to-do missing in the column".into()) }
+        if last > 0 && k.skip == 0 && here.iter().all(|w| w.rect.bottom() < r.bottom() - 60.0 * s * f.text.max(1.0)) { bad.push("room left in the column".into()) }
+        if !here.iter().any(|w| w.text == "할 일") { bad.push("heading of the column missing".into()) }
+    }
     let grid = l.days.first().map_or(whole.h, |d| d.rect.y);
     let below = l.days.last().map_or(whole.h, |d| d.rect.bottom());
     for w in &words {
-        let alone = w.rect.bottom() <= grid + 0.6 || (l.list && w.rect.y >= below);
+        let alone = l.side.is_some_and(|k| inside(&w.rect, &k.0)) || w.rect.bottom() <= grid + 0.6 || (l.list && w.rect.y >= below);
         if !alone && !l.days.iter().map(|d| &d.rect).chain(&bars).any(|p| inside(&w.rect, p)) { bad.push(format!("text outside its day: {}", w.text)) }
     }
     for b in &bands {
         if !l.days.iter().any(|d| inside(b, &d.rect)) { bad.push("band outside its day".into()) }
         for (r, t) in &solid { if overlap(b, r) && !inside(r, b) { bad.push(format!("band overlaps {t}")) } }
         if bars.iter().any(|a| overlap(a, b)) { bad.push("band overlaps a bar".into()) }
-        if solid.iter().filter(|r| inside(&r.0, b)).count() != 1 { bad.push("band without its title".into()) }
+        if solid.iter().filter(|r| r.1 != "picture" && inside(&r.0, b)).count() != 1 { bad.push("band without its title".into()) }
     }
     solid.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
     for (i, a) in solid.iter().enumerate() {
@@ -105,7 +120,7 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
     // Nothing that was written by the user can be read
     if o.veil {
         let known = |t: &str| t.is_empty() || c.info.values().any(|i| [&i.holiday, &i.term].into_iter().flatten().any(|n| shortened(t, n)) || i.duty.as_ref().is_some_and(|d| d.name == t || d.short == t));
-        let titles: Vec<&str> = c.items.values().flatten().map(|e| &*e.title).chain(c.spans.iter().map(|p| &*p.title)).chain(c.ddays.iter().map(|d| &*d.0)).collect();
+        let titles: Vec<&str> = c.items.values().flatten().map(|e| &*e.title).chain(c.items.values().flatten().map(|e| &*e.note)).filter(|t| !t.is_empty()).chain(c.spans.iter().map(|p| &*p.title)).chain(c.ddays.iter().map(|d| &*d.0)).chain(c.side.iter().flat_map(|k| k.tasks.iter().map(|t| &*t.title).chain(k.late.iter().map(|t| &*t.1)).chain(k.memo.lines().filter(|l| !l.trim().is_empty())))).collect();
         for w in words.iter().filter(|w| w.text.chars().count() > 1 && !known(w.text)) { if titles.iter().any(|t| shortened(w.text, t)) { bad.push(format!("title that should be hidden: {}", w.text)) } }
     }
 
@@ -189,12 +204,23 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
         if signs.len() + drawn_bars != d.shown { bad.push(format!("entries drawn {at:?} {}+{drawn_bars} / {}", signs.len(), d.shown)) }
         // What is done stands last
         let done = |k: Kind| k == Kind::Todo { done: true };
-        let mut titles: Vec<(&str, Kind)> = if agenda { spans.iter().map(|p| (&*p.title, p.kind)).chain(items.iter().map(|e| (&*e.title, e.kind))).collect() } else { items.iter().map(|e| (&*e.title, e.kind)).collect() };
+        let mut titles: Vec<(&str, Kind, Option<Sign>)> = if agenda { spans.iter().map(|p| (&*p.title, p.kind, p.sign)).collect() } else { Vec::new() };
+        titles.extend(items.iter().map(|e| (&*e.title, e.kind, e.sign)));
         titles.sort_by_key(|t| done(t.1));
-        for (sign, (title, _)) in signs.iter().zip(&titles) {
+        for (sign, (title, _, picture)) in signs.iter().zip(&titles) {
             let y = sign.y + sign.h / 2.0;
+            // Its picture, where the day is wide enough
+            let found = signs_at.iter().find(|(r, _)| inside(r, &d.rect) && r.y <= y && r.bottom() >= y && !bars.iter().any(|b| inside(r, b))).map(|r| r.1);
+            if found != *picture && !(found.is_none() && (o.veil || d.rect.w < if agenda { 280.0 } else { 100.0 } * s * f.text.max(1.0))) { bad.push(format!("wrong picture {at:?} {title:?}")) }
             if o.veil { if !veils.iter().any(|v| v.x >= sign.x && v.y <= y && v.bottom() >= y && inside(v, &d.rect)) { bad.push(format!("hidden title missing {at:?}")) } }
             else if !here.iter().any(|w| w.rect.x > sign.x && w.rect.y <= y && w.rect.bottom() >= y && shortened(w.text, title)) { bad.push(format!("title missing {at:?} {title:?}")) }
+        }
+        // Places and memos: only next to titles that are all there, each in a line of its own
+        if !agenda {
+            let top = number.map_or(d.rect.y, |w| w.rect.bottom());
+            let notes: Vec<_> = here.iter().filter(|w| w.ink == Ink::Sub && w.weight == Weight::Regular && w.rect.y + 0.6 >= top && !signs.iter().any(|k| k.y + k.h / 2.0 > w.rect.y && k.y + k.h / 2.0 < w.rect.bottom())).collect();
+            if notes.len() != d.notes || (d.notes > 0 && (d.hidden > 0 || l.detail != Detail::Full || o.veil)) { bad.push(format!("wrong number of notes {at:?} {} / {}", notes.len(), d.notes)) }
+            for w in notes { if !items.iter().any(|e| !done(e.kind) && shortened(w.text, &e.note)) { bad.push(format!("note of no entry {at:?} {}", w.text)) } }
         }
         if agenda && (d.date.month() != c.month) {
             let month = format!("{}월", d.date.month());

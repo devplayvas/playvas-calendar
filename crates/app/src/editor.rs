@@ -1,6 +1,6 @@
 //! Entry window of one day: one line per entry, saved when it closes.
-use crate::{app::{App, SCOPE_NAMES, SCOPES, app}, sheet::{field_colors, finish_syllable}, system::{Menu, load_font}};
-use playvas_calendar_core::{date::{Date, days_in_month}, note::{self, Line}, panel::Shade, place::{self, Area}, repeat::{Holidays, On, Repeat, WORKDAYS}, theme::PALETTE};
+use crate::{app::{App, SCOPE_NAMES, SCOPES, app}, detail, pick::{self, Pick}, sheet::{field_colors, finish_syllable}, system::load_font};
+use playvas_calendar_core::{date::Date, note::{self, Line}, panel::Shade, place::{self, Area}, repeat::{Holidays, On, Repeat, WORKDAYS}, theme::PALETTE};
 use playvas_calendar_render::{FONT_BOLD, FONT_REGULAR};
 use playvas_calendar_store::{COLOR, Entry, Key, Mark, Scope, match_lines};
 use std::cell::{Cell, RefCell};
@@ -13,11 +13,14 @@ use windows::core::*;
 
 const CLASS: PCWSTR = w!("PlayvasCalendarEditor");
 const DONE: u32 = WM_APP + 3;
-const SIZE: (f32, f32) = (420.0, 232.0);
+const DETAILS: u32 = WM_APP + 4;
+const SIZE: (f32, f32) = (436.0, 232.0);
 const HEAD: f32 = 30.0;
 const FOOT: f32 = 34.0;
 /// Column with what was recognised in each line.
-const SIDE: f32 = 116.0;
+const SIDE: f32 = 132.0;
+/// At its right end, the button for the details of the line with the cursor.
+const GO: f32 = 22.0;
 /// Row that asks which days of a repeating entry a change is for.
 const BAR: f32 = 32.0;
 const WEEKDAYS: [&str; 7] = ["일", "월", "화", "수", "목", "금", "토"];
@@ -26,6 +29,8 @@ struct Editor {
     hwnd: HWND,
     text: HWND,
     date: Date,
+    /// The day in the calendar it stands next to
+    cell: Area,
     scale: f32,
     shade: &'static Shade,
     /// Entries as they were when the window opened
@@ -35,10 +40,14 @@ struct Editor {
     /// Lines without a title that were written by the program. They are not saved.
     drafts: RefCell<Vec<String>>,
     chosen: Cell<Option<Scope>>,
+    /// The entry it was opened at
+    at: RefCell<Option<Key>>,
     /// Whether the row for the scope is shown
     asks: Cell<bool>,
     /// Where the recognised parts were drawn, with the number of their line
     chips: RefCell<Vec<(usize, RECT)>>,
+    /// Where the button for the details is
+    go: Cell<Option<RECT>>,
     closing: Cell<bool>,
     /// The text control handles its own messages here
     before: WNDPROC,
@@ -49,7 +58,7 @@ thread_local! { static OPEN: RefCell<Option<Rc<Editor>>> = const { RefCell::new(
 fn current() -> Option<Rc<Editor>> { OPEN.with(|o| o.borrow().clone()) }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Part { Close, Todo, Dday, Span, Repeat, Remind, Remove, Color(u8), Chip(usize), Scope(usize) }
+enum Part { Close, Todo, Dday, Span, Repeat, Remind, Remove, Color(u8), Chip(usize), Scope(usize), Detail }
 
 pub fn register(instance: HINSTANCE) { unsafe {
     RegisterClassExW(&WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(editor_proc), hInstance: instance, hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), lpszClassName: CLASS, ..Default::default() });
@@ -86,7 +95,7 @@ pub fn open(app: &App, date: Date, at: Option<&Key>, draft: Option<String>, cell
     let marks = (0..lines.len()).map(|n| Mark { color: None, was: Some(n).filter(|n| *n < saved.len()) }).collect();
     let e = Rc::new(Editor {
         lines: RefCell::new((lines.clone(), marks)),
-        hwnd, text, date, scale, shade: app.shade(), saved, drafts: RefCell::new(draft.iter().map(|d| d.trim().to_string()).collect()), chosen: Cell::new(None), asks: Cell::new(false), chips: Default::default(), closing: Cell::new(false), before, loaded,
+        hwnd, text, date, cell, scale, shade: app.shade(), saved, drafts: RefCell::new(draft.iter().map(|d| d.trim().to_string()).collect()), chosen: Cell::new(None), at: RefCell::new(at.cloned()), asks: Cell::new(false), chips: Default::default(), go: Default::default(), closing: Cell::new(false), before, loaded,
         font: font("Pretendard", 14.0, 400), bold: font("Pretendard", 12.0, 700), small: font("Pretendard", 11.0, 400), symbols: font(&app.symbols(), 14.0, 400), cross: font(&app.symbols(), 10.0, 400),
     });
     OPEN.with(|o| *o.borrow_mut() = Some(e.clone()));
@@ -106,6 +115,7 @@ pub fn open(app: &App, date: Date, at: Option<&Key>, draft: Option<String>, cell
 pub fn is_open() -> bool { current().is_some() }
 /// Saves and closes. `false` when saving failed; the window then stays open with its text.
 pub fn close() -> bool {
+    if !detail::close() { return false }
     let Some(e) = current() else { return true };
     if e.closing.replace(true) { return false }
     if !e.save() { e.closing.set(false); return false }
@@ -117,6 +127,42 @@ pub fn close() -> bool {
         for f in e.loaded { let _ = RemoveFontMemResourceEx(f); }
     }
     true
+}
+
+/// The details of an entry were closed. The window reads its day again, as they may have changed.
+pub fn again(app: &App) {
+    let Some(e) = current() else { return };
+    let (date, cell, scale) = (e.date, e.cell, e.scale);
+    // The entry it was at may have gone to another day
+    let key = e.at.borrow().clone();
+    drop(e);
+    if let Err(e) = open(app, date, key.as_ref(), None, cell, scale) { eprintln!("entry window not opened again: {e}") }
+}
+/// The same after another window was chosen: it may be this one.
+pub fn follow(app: &App) { if let Some(e) = current() { if unsafe { GetForegroundWindow() } == e.hwnd { again(app) } else { close(); } } }
+/// Stores the lines and shows the details of the one with the cursor.
+fn details(app: &App) {
+    let Some(e) = current() else { return };
+    e.finish_syllable();
+    let Some((n, ..)) = e.line() else { return };
+    let lines = e.parsed();
+    let Some(at) = lines.iter().position(|l| l.0 == n) else { return };
+    let line = lines[at].1.clone();
+    // The same line may be there more than once
+    let before = lines[..at].iter().filter(|l| l.1 == line).count();
+    let (date, cell, scale) = (e.date, e.cell, e.scale);
+    drop(e);
+    if !close() { return }
+    let Ok(day) = app.store.borrow().range(date, date) else { return };
+    let same = |f: &dyn Fn(&Entry) -> bool| day.iter().filter(|e| f(e)).nth(before).cloned();
+    // A rule may have moved the entry to its first day
+    let Some(entry) = same(&|e| e.line == line).or_else(|| same(&|e| e.line.title == line.title)) else { return app.go(line.repeat.and_then(|r| r.first(date)).unwrap_or(date)) };
+    if let Err(e) = open(app, date, Some(&entry.key()), None, cell, scale) { return eprintln!("entry window not opened again: {e}") }
+    let Some(e) = current() else { return };
+    let mut r = RECT::default();
+    unsafe { let _ = GetWindowRect(e.hwnd, &mut r); }
+    drop(e);
+    if let Err(e) = detail::open(app, entry, crate::system::area(&r), scale) { crate::system::message(None, &format!("상세 창을 열 수 없음\n{e}")) }
 }
 
 impl Editor {
@@ -223,6 +269,7 @@ impl Editor {
             let top = h - foot - self.px(BAR - 4.0);
             for i in 0..3 { let left = self.px(11.0) + wide * i as i32; all.push((Part::Scope(i), RECT { left, top, right: left + wide, bottom: top + self.px(24.0) })) }
         }
+        if let Some(r) = self.go.get() { all.push((Part::Detail, r)) }
         all.extend(self.chips.borrow().iter().map(|(n, r)| (Part::Chip(*n), *r)));
         all
     }
@@ -246,84 +293,25 @@ impl Editor {
             },
             Part::Color(c) => if let Some((n, ..)) = self.line() && let Some(to) = self.lines.borrow_mut().1.get_mut(n) { to.color = Some(c) },
             Part::Scope(i) => if self.scope().is_some_and(|(_, rule)| !(rule && SCOPES[i] == Scope::This)) { self.chosen.set(Some(SCOPES[i])) },
-            Part::Span | Part::Repeat | Part::Remind => self.choose(p),
+            Part::Detail => {}
+            Part::Span => self.choose(p, Pick::Span),
+            Part::Repeat => self.choose(p, Pick::Repeat),
+            Part::Remind => self.choose(p, Pick::Remind),
         }
         self.refresh();
     }
     fn rewrite(&self, at: usize, old: &str, new: &str) { self.replace(at, at + old.encode_utf16().count(), new) }
 
     /// Shows a menu for the cursor's line and writes the choice into it.
-    fn choose(&self, p: Part) {
+    fn choose(&self, p: Part, menu: Pick) {
         let Some((_, at, text)) = self.line() else { return };
         let mut now = Line::default();
         note::edit(&text, self.date, |l| now = l.clone());
-        let start = now.span.map_or(self.date, |s| s.0);
-        let (Ok(m), Some((_, r))) = (Menu::new(), self.parts().into_iter().find(|q| q.0 == p)) else { return };
-        let date = |d: Date| { let (y, m, k) = d.ymd(); if y == start.ymd().0 { format!("{m}/{k}") } else { format!("{y}/{m}/{k}") } };
-        // What every number of the menu does
-        let mut does: Vec<Box<dyn Fn(&mut Line)>> = Vec::new();
-        let mut add = |m: &Menu, name: &str, on: bool, checked: bool, f: Box<dyn Fn(&mut Line)>| { does.push(f); m.add(does.len(), name, on, checked) };
-        match p {
-            Part::Span => {
-                let days = now.span.map_or(1, |(a, b)| b.days_since(a) + 1);
-                for n in (1..=7).chain(Some(days).filter(|n| *n > 7)) {
-                    let last = start.add(n - 1);
-                    let name = if n == 1 { "하루".into() } else { format!("{n}일\t~ {}", date(last)) };
-                    add(&m, &name, true, n == days, Box::new(move |l| l.span = (n > 1).then_some((start, last))));
-                }
-            }
-            Part::Repeat => {
-                let old = now.repeat.clone();
-                add(&m, "없음", true, old.is_none(), Box::new(|l| l.repeat = None));
-                let same = |a: &Repeat, b: &Repeat| a.on == b.on && a.every == b.every;
-                let mut rules = Repeat::choices(start);
-                if let Some(r) = &old && !rules.iter().any(|c| same(c, r)) { rules.insert(0, Repeat { until: None, holidays: Holidays::Keep, ..r.clone() }) }
-                for c in rules {
-                    let chosen = old.as_ref().is_some_and(|r| same(&c, r));
-                    let name = c.to_string();
-                    add(&m, &name, true, chosen, Box::new(move |l| {
-                        let was = l.repeat.take();
-                        let kept = was.as_ref().filter(|r| r.on != On::Week(WORKDAYS)).map_or(Holidays::Keep, |r| r.holidays);
-                        l.repeat = Some(Repeat { until: was.and_then(|r| r.until), holidays: if c.holidays == Holidays::Keep { kept } else { c.holidays }, ..c.clone() });
-                    }));
-                }
-                m.line();
-                for (name, h) in [("공휴일 포함", Holidays::Keep), ("공휴일 제외", Holidays::Skip), ("공휴일 다음 평일", Holidays::Next)] {
-                    add(&m, name, old.is_some(), old.as_ref().is_some_and(|r| r.holidays == h), Box::new(move |l| if let Some(r) = &mut l.repeat { r.holidays = h }));
-                }
-                m.line();
-                let until = old.as_ref().and_then(|r| r.until);
-                m.sub("종료", old.is_some(), |m| {
-                    let mut end = |name: &str, d: Option<Date>| add(m, name, true, until == d, Box::new(move |l| if let Some(r) = &mut l.repeat { r.until = d }));
-                    end("없음", None);
-                    let after = |n: i32| {
-                        let (y, m, k) = start.ymd();
-                        let n = y * 12 + m as i32 - 1 + n;
-                        let (y, m) = (n.div_euclid(12), n.rem_euclid(12) as u32 + 1);
-                        Date::new(y, m, k.min(days_in_month(y, m)))
-                    };
-                    let all = [("1개월", 1), ("3개월", 3), ("6개월", 6), ("1년", 12)].map(|(name, n)| (name, after(n)));
-                    for (name, d) in all { if let Some(d) = d { end(&format!("{name}\t{}", date(d)), Some(d)) } }
-                    if let Some(u) = until.filter(|u| !all.iter().any(|a| a.1 == Some(*u))) { end(&date(u), Some(u)) }
-                });
-            }
-            _ => {
-                let mut all = if now.time.is_some() { vec![0, 5, 10, 30, 60, 1440, 10_080] } else { vec![0, 1440, 2880, 10_080] };
-                all.extend(&now.remind);
-                all.sort();
-                all.dedup();
-                for n in all {
-                    let on = now.remind.contains(&n);
-                    add(&m, &note::before(n, if now.time.is_some() { "정각" } else { "당일" }), on || now.remind.len() < note::REMINDERS, on, Box::new(move |l| {
-                        if on { l.remind.retain(|k| *k != n) } else { l.remind.push(n); l.remind.sort() }
-                    }));
-                }
-            }
-        }
+        let Some((_, r)) = self.parts().into_iter().find(|q| q.0 == p) else { return };
         let mut corner = POINT { x: r.left, y: r.top };
         unsafe { let _ = ClientToScreen(self.hwnd, &mut corner); }
         // The window may be closed while the menu is open, for example when Windows shuts down
-        let Some(f) = m.show(self.hwnd, corner, true).checked_sub(1).and_then(|n| does.get(n)) else { return };
+        let Some(f) = pick::ask(self.hwnd, menu, &now, self.date, corner) else { return };
         if self.closing.get() { return }
         self.apply(at, &text, f);
     }
@@ -379,6 +367,8 @@ impl Editor {
         let color = self.color();
         let scope = self.scope().filter(|_| self.asks.get());
         self.chips.borrow_mut().clear();
+        self.go.set(None);
+        let here = self.line().map(|l| l.0);
         for (p, r) in self.parts() {
             match p {
                 Part::Close => { write("\u{E8BB}", r, self.cross, s.sub, DT_CENTER); }
@@ -400,7 +390,7 @@ impl Editor {
                     if on { frame(r, s.tint, s.accent, 5.0) }
                     write(SCOPE_NAMES[i], r, self.small, if on { s.accent } else if rule && SCOPES[i] == Scope::This { s.off } else { s.sub }, DT_CENTER);
                 },
-                Part::Chip(_) => {}
+                Part::Chip(_) | Part::Detail => {}
             }
         }
         // What was recognised, next to its line
@@ -408,6 +398,14 @@ impl Editor {
         let icon = self.px(14.0);
         for (n, (at, text)) in self.lines().into_iter().enumerate() {
             let Some(l) = self.read(&text) else { continue };
+            let y = (self.send(EM_POSFROMCHAR, at, 0) >> 16) as i16 as i32 + self.px(HEAD + 8.0) + self.px(1.0);
+            let row = RECT { left: 0, top: y, right: w - self.px(GO), bottom: y + self.px(15.0) };
+            if row.top < top || row.bottom > bottom { continue }
+            if here == Some(n) {
+                let r = RECT { left: row.right, right: w - self.px(2.0), top: row.top - self.px(3.0), bottom: row.bottom + self.px(3.0) };
+                write("\u{E76C}", r, self.cross, s.sub, DT_CENTER);
+                self.go.set(Some(r));
+            }
             // The first one is written out, the others only have their sign
             let mut all: Vec<(&str, String)> = Vec::new();
             if let Some(r) = &l.repeat { all.push(("\u{E8EE}", Repeat { holidays: if r.on == On::Week(WORKDAYS) { r.holidays } else { Holidays::Keep }, ..r.clone() }.to_string())) }
@@ -417,9 +415,6 @@ impl Editor {
             if l.dday { all.push(("\u{E7C1}", "D-day".into())) }
             if all.is_empty() && l.done.is_some() { all.push(("\u{E73A}", "할 일".into())) }
             let Some((_, name)) = all.first().cloned() else { continue };
-            let y = (self.send(EM_POSFROMCHAR, at, 0) >> 16) as i16 as i32 + self.px(HEAD + 8.0) + self.px(1.0);
-            let row = RECT { left: 0, top: y, right: w - self.px(11.0), bottom: y + self.px(15.0) };
-            if row.top < top || row.bottom > bottom { continue }
             let mut size = RECT::default();
             let mut t: Vec<u16> = name.encode_utf16().collect();
             SelectObject(dc, self.small.into());
@@ -456,7 +451,12 @@ unsafe extern "system" fn editor_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         WM_COMMAND if matches!((w.0 >> 16) as u32, EN_CHANGE) => e.changed(),
         WM_COMMAND if (w.0 >> 16) as u32 == EN_VSCROLL => e.refresh(),
         // The left button must not take the focus from the text
-        WM_LBUTTONDOWN => if let Some(p) = e.part(point.0, point.1) { e.press(p) },
+        WM_LBUTTONDOWN => match e.part(point.0, point.1) {
+            // It closes this window and opens it again
+            Some(Part::Detail) => { drop(e); if let Some(app) = app() { details(&app) } }
+            Some(p) => e.press(p),
+            None => {}
+        },
         WM_SETCURSOR if HWND(w.0 as *mut _) == hwnd => {
             let mut p = POINT::default();
             let _ = GetCursorPos(&mut p);
@@ -465,7 +465,9 @@ unsafe extern "system" fn editor_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             return LRESULT(1);
         }
         WM_SETFOCUS => { let _ = SetFocus(Some(e.text)); }
-        WM_ACTIVATE if w.0 & 0xffff == 0 && !e.closing.get() => { let _ = PostMessageW(Some(hwnd), DONE, WPARAM(0), LPARAM(0)); }
+        // The details stand next to it and close it in the end
+        WM_ACTIVATE if w.0 & 0xffff == 0 && !e.closing.get() && !detail::is(HWND(l.0 as *mut _)) => { let _ = PostMessageW(Some(hwnd), DONE, WPARAM(0), LPARAM(0)); }
+        DETAILS => { drop(e); if let Some(app) = app() { details(&app) } }
         DONE | WM_CLOSE => { close(); }
         _ => return other(),
     }
@@ -478,9 +480,10 @@ unsafe extern "system" fn text_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
     let key = VIRTUAL_KEY(w.0 as u16);
     match msg {
         WM_KEYDOWN if key == VK_ESCAPE || (key == VK_RETURN && control()) => { let _ = PostMessageW(Some(e.hwnd), DONE, WPARAM(0), LPARAM(0)); return LRESULT(0) }
+        WM_KEYDOWN if key == VK_D && control() => { let _ = PostMessageW(Some(e.hwnd), DETAILS, WPARAM(0), LPARAM(0)); return LRESULT(0) }
         WM_KEYDOWN if key == VK_A && control() => { e.send(EM_SETSEL, 0, -1); return LRESULT(0) }
         // Characters of the keys above, which would only beep
-        WM_CHAR if matches!(w.0, 1 | 27) || (w.0 == 10 && control()) => return LRESULT(0),
+        WM_CHAR if matches!(w.0, 1 | 4 | 27) || (w.0 == 10 && control()) => return LRESULT(0),
         _ => {}
     }
     let r = CallWindowProcW(e.before, hwnd, msg, w, l);

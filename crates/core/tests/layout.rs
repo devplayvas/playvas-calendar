@@ -1,4 +1,5 @@
 use playvas_calendar_core::{audit::audit, date::Date, layout::*, sample};
+use std::collections::HashSet;
 
 /// Approximate widths without a font. The real font is covered by `preview check`.
 struct Rough;
@@ -43,7 +44,8 @@ fn sweep(contents: &[Content], scales: &[f32], texts: &[f32], step: usize) {
 #[test]
 fn no_overlap_or_cut_text_at_any_size() {
     let contents = [sample::december(), sample::crowded(2026, 5, d(2026, 5, 24)), sample::crowded(2026, 2, d(2026, 2, 28)), sample::crowded(2027, 10, d(2027, 1, 1)), sample::empty(2027, 5, d(2027, 5, 1)),
-        sample::on_duty(sample::december(), "주간 주간 야간 야간 비번 휴무"), sample::on_duty(sample::crowded(2026, 5, d(2026, 5, 24)), "D E N O"), sample::on_duty(sample::crowded(2026, 2, d(2026, 2, 28)), "야간당직근무조 오전 오후 휴")];
+        sample::on_duty(sample::december(), "주간 주간 야간 야간 비번 휴무"), sample::on_duty(sample::crowded(2026, 5, d(2026, 5, 24)), "D E N O"), sample::on_duty(sample::crowded(2026, 2, d(2026, 2, 28)), "야간당직근무조 오전 오후 휴"),
+        sample::beside(sample::december()), sample::beside_much(sample::december())];
     sweep(&contents, &[1.0, 1.25, 1.5, 1.75, 2.0, 2.5], &[0.85, 1.0, 1.2, 1.4], 29);
 }
 
@@ -82,7 +84,7 @@ fn text_never_shrinks_next_to_names_and_lunar_dates() {
 /// A month with this many entries on every day.
 fn filled(y: i32, m: u32, n: u8) -> Content {
     let mut c = sample::empty(y, m, d(y, m, 15));
-    for i in -7..45 { c.items.insert(d(y, m, 1).add(i), (0..n).map(|k| Item { title: "팀 회의".into(), time: Some((9 + k, 0)), kind: Kind::Event, color: 4 }).collect()); }
+    for i in -7..45 { c.items.insert(d(y, m, 1).add(i), (0..n).map(|k| Item { title: "팀 회의".into(), time: Some((9 + k, 0)), color: 4, ..Item::default() }).collect()); }
     c
 }
 
@@ -134,7 +136,7 @@ fn a_larger_window_never_shows_less() {
 fn every_week_shows_the_same_number_of_lines() {
     let mut c = sample::empty(2026, 9, d(2026, 9, 10));
     c.info.clear();
-    for i in -7..45 { c.items.insert(d(2026, 9, 1).add(i), vec![Item { title: "회의".into(), time: None, kind: Kind::Event, color: 0 }; 9]); }
+    for i in -7..45 { c.items.insert(d(2026, 9, 1).add(i), vec![Item { title: "회의".into(), ..Item::default() }; 9]); }
     for h in 200..1200 {
         let l = compose(Frame { w: 700, h, scale: 1.0, text: 1.0 }, &c, &Options::default(), &Rough);
         assert!(l.days.iter().all(|p| p.shown == l.days[0].shown), "height {h}");
@@ -147,7 +149,10 @@ fn the_audit_notices_broken_layouts() {
     let c = sample::december();
     let o = Options::default();
     type Break = fn(&mut Layout);
-    let cases: [(&str, Break); 19] = [
+    let cases: [(&str, Break); 22] = [
+        ("places removed", |l| l.shapes.retain(|s| !matches!(s, Shape::Text { text, .. } if text.starts_with("성수동")))),
+        ("pictures removed", |l| l.shapes.retain(|s| !matches!(s, Shape::Sign { .. }))),
+        ("wrong picture", |l| for s in &mut l.shapes { if let Shape::Sign { sign, .. } = s { *sign = playvas_calendar_core::more::Sign::Heart } }),
         ("titles removed", |l| l.shapes.retain(|s| !matches!(s, Shape::Text { text, .. } if text == "팀 회의"))),
         ("marks removed", |l| l.shapes.retain(|s| !matches!(s, Shape::Fill { ink: Ink::Mark(_), .. }))),
         ("bars removed", |l| l.shapes.retain(|s| !matches!(s, Shape::Bar { .. }))),
@@ -184,7 +189,7 @@ fn unusual_entries_are_placed() {
     assert!(s.covers(d(2026, 12, 9)) && s.covers(d(2026, 12, 16)) && !s.covers(d(2026, 12, 17)));
     let mut c = sample::december();
     c.spans = vec![s];
-    c.items.insert(d(2026, 12, 25), vec![Item { title: "회의\n장소: 3층\n준비물".into(), time: Some((9, 5)), kind: Kind::Event, color: 0 }; 150]);
+    c.items.insert(d(2026, 12, 25), vec![Item { title: "회의\n장소: 3층\n준비물".into(), time: Some((9, 5)), ..Item::default() }; 150]);
     for (w, h) in [(180, 140), (320, 640), (672, 300), (900, 700), (1400, 900)] {
         let f = Frame { w, h, scale: 1.0, text: 1.0 };
         let l = compose(f, &c, &Options::default(), &Rough);
@@ -221,7 +226,7 @@ fn clicks_find_what_is_drawn() {
                 Shape::Text { rect, text, .. } if text == "오늘" && rect.bottom() <= l.head => { let (x, y) = mid(rect); assert_eq!(l.hit(x, y), Some(Hit::Today)) }
                 Shape::Text { rect, text, .. } => {
                     let (x, y) = mid(rect);
-                    if let Some(Hit::Item(d, n)) = l.hit(x, y) && !text.contains(':') { assert_eq!(text.trim_end_matches('…'), &c.items[&d][n].title[..text.trim_end_matches('…').len()]) }
+                    if let Some(Hit::Item(d, n)) = l.hit(x, y) && !text.contains(':') { let (t, e) = (text.trim_end_matches('…'), &c.items[&d][n]); assert!(e.title.starts_with(t) || e.note.starts_with(t), "{t} {e:?}") }
                 }
                 _ => {}
             }
@@ -481,4 +486,86 @@ fn only_days_that_hide_something_are_shown_as_a_whole() {
     let l = at(620, 420);
     let more = l.days.iter().find(|p| p.hidden > 0).expect("a day with more than fits");
     assert!(l.hides(more.date, &c));
+}
+
+/// Places and memos on days with few entries, next to holidays and entries over several days.
+fn noted() -> Content {
+    let mut c = sample::empty(2026, 12, d(2026, 12, 22));
+    for i in -7..45 { c.items.insert(d(2026, 12, 1).add(i), (0..i.rem_euclid(6)).map(|k| Item { title: "치과".into(), time: Some((9 + k as u8, 0)), note: if k % 3 < 2 { "미소치과 3층".into() } else { String::new() }, ..Item::default() }).collect()); }
+    c.items.insert(d(2026, 12, 25), vec![Item { title: "가족 식사".into(), note: "부모님 댁".into(), ..Item::default() }; 2]);
+    c.spans = vec![Span::new("여행", d(2026, 12, 8), d(2026, 12, 10), 2)];
+    c
+}
+
+#[test]
+fn places_come_after_every_title() {
+    let c = noted();
+    let notes = |w, h| { let f = Frame { w, h, scale: 1.0, text: 1.0 }; let l = compose(f, &c, &Options::default(), &Rough); assert_eq!(audit(&l, f, &c, &Options::default(), &Rough), Vec::<String>::new()); l.days.iter().map(|p| (p.date.day(), p.shown, p.notes)).filter(|p| (13..=18).contains(&p.0)).collect::<Vec<_>>() };
+    // Six lines, and days with 0 to 5 entries. One of three has nothing to say.
+    let all = notes(1100, 1100);
+    assert_eq!(all.iter().map(|p| (p.1, p.2)).collect::<Vec<_>>(), [(0, 0), (1, 1), (2, 2), (3, 2), (4, 2), (5, 1)]);
+    // Four lines
+    assert_eq!(notes(1100, 700).iter().map(|p| (p.1, p.2)).collect::<Vec<_>>(), [(0, 0), (1, 1), (2, 2), (3, 1), (4, 0), (4, 0)]);
+    assert!(notes(620, 520).iter().all(|p| p.2 == 0), "not without the times");
+}
+
+#[test]
+fn a_larger_window_keeps_places() {
+    let c = &noted();
+    let lost = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| for (n, scale, text) in [(0, 1.0, 1.0), (0, 1.0, 1.3), (1, 1.0, 1.0), (0, 1.5, 1.0), (2, 1.25, 1.2), (3, 1.0, 1.3)] { for wider in [true, false] {
+        let (lost, o) = (&lost, looks()[n]);
+        s.spawn(move || for other in [420, 560, 740, 900, 1200] {
+            let mut last: Vec<(Date, usize)> = Vec::new();
+            for k in (300.0 * scale) as i32..(1500.0 * scale) as i32 {
+                let other = (other as f32 * scale) as i32;
+                let (w, h) = if wider { (k, other) } else { (other, k) };
+                let l = compose(Frame { w, h, scale, text }, c, &o, &Rough);
+                let now: Vec<_> = l.days.iter().map(|p| (p.date, if l.detail == Detail::Dots { 0 } else { p.shown + p.notes })).collect();
+                for (day, a) in &last { if let Some((_, b)) = now.iter().find(|n| n.0 == *day) && a.min(&4) > b.min(&4) { lost.lock().unwrap().push(format!("look {n} {:?} {w}x{h} scale {scale} text {text} body {}: {a} → {b}", day.ymd(), l.body_px)) } }
+                last = now;
+            }
+        });
+    } });
+    let lost = lost.into_inner().unwrap();
+    assert!(lost.is_empty(), "{}\n{}", lost.len(), lost[..lost.len().min(25)].join("\n"));
+}
+
+#[test]
+fn the_column_leaves_the_days_as_they_are() {
+    use playvas_calendar_core::aside::{Spot, WIDTH};
+    for (w, h) in [(180, 150), (340, 640), (620, 500), (1040, 740)] { for scale in [1.0, 1.5] {
+        let f = |w: f32| Frame { w: (w * scale) as i32, h: (h as f32 * scale) as i32, scale, text: 1.0 };
+        let (c, o) = (sample::december(), Options::default());
+        let alone = compose(f(w as f32), &c, &o, &Rough);
+        let both = compose(f(w as f32 + WIDTH), &sample::beside(c), &o, &Rough);
+        assert_eq!(both.shapes[1..alone.shapes.len()], alone.shapes[1..], "{w}x{h}");
+        assert!(both.side.is_some());
+    } }
+    // Everything in it can be clicked, scrolled to the end as well
+    let f = Frame { w: 1290, h: 500, scale: 1.0, text: 1.0 };
+    let mut c = sample::beside_much(sample::december());
+    let last = compose(f, &c, &Options::default(), &Rough).side.unwrap().1;
+    assert!(last > 40);
+    let mut seen = HashSet::new();
+    for skip in 0..=last + 3 {
+        c.side.as_mut().unwrap().skip = skip;
+        let l = compose(f, &c, &Options::default(), &Rough);
+        assert_eq!(audit(&l, f, &c, &Options::default(), &Rough), Vec::<String>::new());
+        for y in 0..500 { for x in [1045.0, 1200.0, 1280.0] { if let Some(Hit::Side(s)) = l.hit(x, y as f32) { seen.insert(format!("{s:?}")); } } }
+    }
+    for s in [Spot::Add, Spot::Task(0), Spot::TaskCheck(39), Spot::Late(11), Spot::LateCheck(0), Spot::Memo] { assert!(seen.contains(&format!("{s:?}")), "{s:?}") }
+    // Even in a low window there is room to begin a memo
+    c.side = Some(Default::default());
+    for h in [140, 160, 200] { let l = compose(Frame { w: 440, h, scale: 1.0, text: 1.0 }, &c, &Options::default(), &Rough); assert!((0..h).any(|y| l.hit(300.0, y as f32) == Some(Hit::Side(Spot::Memo)))) }
+}
+
+#[test]
+fn long_text_is_broken_between_words() {
+    use playvas_calendar_core::aside::wrap;
+    let all = |t: &str, max| wrap(&Rough, t, 10.0, max);
+    assert_eq!(all("가나다 라마바 사아", 45.0), ["가나다", "라마바", "사아"]);
+    assert_eq!(all("가나다라마바사", 27.0), ["가나다", "라마바", "사"]);
+    assert_eq!(all("a\n\nb\n\n", 100.0), ["a", "", "b"]);
+    assert_eq!((all("", 50.0).len(), all("가나", 1.0).len(), all("   가", 5.0).len()), (0, 2, 2));
 }

@@ -2,7 +2,7 @@
 //!   preview shot <output folder> <name:WxH[:scale[:text[:theme[:order of duties[:desktop picture]]]]]>...
 //!   preview icon <output folder>
 //!   preview panel <output folder> [scale]
-//!   preview check
+//!   preview check [number of a theme]
 //!   preview contrast
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -24,7 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let num = |i: usize| p.get(i).and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
                 let f = Frame { w: w.parse()?, h: h.parse()?, scale: num(2), text: num(3) };
                 let theme = p.get(4).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
-                let c = p.get(5).filter(|o| !o.is_empty()).map_or_else(sample::december, |o| sample::on_duty(sample::december(), o));
+                let c = p.get(5).filter(|o| !o.is_empty()).map_or_else(sample::december, |o| match *o { "side" => sample::beside(sample::december()), "much" => sample::beside_much(sample::december()), o => sample::on_duty(sample::december(), o) });
                 // The picture as wide and high as the calendar
                 let back = p.get(6).map(|file| canvas.small(&PathBuf::from(&args[2]).join(file), 1920)).transpose()?;
                 let at = |back: &Small, x: i32, y: i32| back.at(tone::source(Fit::Fill, back.real, Area { x: 0, y: 0, w: f.w, h: f.h }, x as f32 + 0.5, y as f32 + 0.5).unwrap_or_default());
@@ -82,6 +82,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let (shapes, (w, h)) = panel::peek(scale, fonts, c, d, veil);
                     save(format!("day-{name}-{i}"), &shapes, &[], w, h)?;
                 }
+                for (i, d) in [panel::Details { remind: vec!["1시간 전".into()], opens: true, sign: Some(playvas_calendar_core::more::Sign::Gift), color: 1, ..Default::default() },
+                    panel::Details { done: Some(false), several: true, remind: ["정각", "5분 전", "10분 전", "30분 전", "1일 전"].map(Into::into).into(), repeat: "매월 셋째 수 공휴일 다음 평일 ~ 2027/1/31".into(), color: 4, scopes: [("이 일정", false, false), ("이후 모두", true, true), ("전체", false, true)].map(|(n, a, b)| (n.to_string(), a, b)).into(), ..Default::default() }].iter().enumerate() {
+                    let (p, _, h) = panel::detail(scale, fonts, c, d);
+                    save(format!("detail-{name}-{i}"), &p.shapes, &[], (panel::DETAIL * scale).round(), h)?;
+                }
                 let months = panel::months(scale, fonts, c, 2026, (2026, 11), (2026, 12));
                 save(format!("months-{name}"), &months.shapes, &[], (panel::MONTHS.0 * scale).round(), (panel::MONTHS.1 * scale).round())?;
                 let colors: Vec<(u32, bool)> = PALETTE.iter().enumerate().map(|(i, c)| (*c, i == 4)).collect();
@@ -126,9 +131,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         "check" => {
             let day = |y, m, d| Date::new(y, m, d).unwrap();
-            let list = [sample::december(), sample::crowded(2026, 5, day(2026, 5, 24)), sample::crowded(2027, 2, day(2027, 2, 9)), sample::on_duty(sample::crowded(2026, 5, day(2026, 5, 24)), "주간 주간 야간 야간 비번 휴무")];
+            let list = [sample::december(), sample::crowded(2026, 5, day(2026, 5, 24)), sample::crowded(2027, 2, day(2027, 2, 9)), sample::on_duty(sample::crowded(2026, 5, day(2026, 5, 24)), "주간 주간 야간 야간 비번 휴무"), sample::beside_much(sample::december())];
             let (mut n, mut wrong) = (0, 0);
-            for theme in &THEMES { let (fonts, o) = (fonts.of(theme), Options { look: theme.look, ..o }); for c in &list { for scale in [1.0, 1.25, 1.5, 2.0] { for text in [0.85, 1.0, 1.4] { for w in (170..2600).step_by(97) { for h in (130..1500).step_by(71) {
+            let only = args.get(2).and_then(|n| n.parse::<usize>().ok());
+            for theme in THEMES.iter().enumerate().filter(|t| only.is_none_or(|n| n == t.0)).map(|t| t.1) { let (fonts, o) = (fonts.of(theme), Options { look: theme.look, ..o }); for c in &list { for scale in [1.0, 1.25, 1.5, 2.0] { for text in [0.85, 1.0, 1.4] { for w in (170..2600).step_by(97) { for h in (130..1500).step_by(71) {
                 let f = Frame { w: (w as f32 * scale) as i32, h: (h as f32 * scale) as i32, scale, text };
                 let bad = audit(&compose(f, c, &o, &fonts), f, c, &o, &fonts);
                 n += 1;

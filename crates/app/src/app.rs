@@ -2,7 +2,7 @@
 //!
 //! Two windows: `hub` is never shown and owns the notification area icon and the clock,
 //! `calendar` is the visible one. Nothing runs between events, and no picture is kept after it was handed to Windows.
-use crate::{corner, editor, months, peek, quick, search, settings, system::*, toast::*};
+use crate::{corner, detail, editor, months, peek, quick, search, settings, system::*, toast::*};
 use playvas_calendar_core::{date::Date, duty::Duties, holiday, hotkey::{self, HOTKEYS}, layout::*, lunar, note::{self, Line, Near}, place::{self, Area, Edge, Preset}, panel::{self, Shade}, remind, settings::{self as shown, AGAIN, Act, SIZE_NAMES, State, WEEKS}, theme::{THEMES, Theme}, tone::{self, Choice, Seen}};
 use playvas_calendar_render::*;
 use playvas_calendar_store::{Due, Entry, Key, Scope, Store};
@@ -123,7 +123,7 @@ pub struct Loaded {
     pub entries: HashMap<Date, Vec<Entry>>, pub spans: Vec<Entry>, pub ddays: Vec<Entry>,
 }
 impl Loaded {
-    fn empty(year: i32, month: u32, today: Date) -> Loaded { Loaded { content: Content { year, month, today, info: HashMap::new(), items: HashMap::new(), spans: Vec::new(), ddays: Vec::new() }, entries: HashMap::new(), spans: Vec::new(), ddays: Vec::new() } }
+    fn empty(year: i32, month: u32, today: Date) -> Loaded { Loaded { content: Content { year, month, today, info: HashMap::new(), items: HashMap::new(), spans: Vec::new(), ddays: Vec::new(), side: None }, entries: HashMap::new(), spans: Vec::new(), ddays: Vec::new() } }
     /// The entry at a place, and the day it was pointed at.
     pub fn entry(&self, h: Hit) -> Option<(Entry, Date)> {
         match h {
@@ -257,7 +257,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> { unsafe {
     editor::register(instance);
     search::register(instance);
     settings::register(instance);
-    for register in [corner::register, months::register, peek::register, quick::register] { register(instance) }
+    for register in [detail::register, corner::register, months::register, peek::register, quick::register] { register(instance) }
     let hub = CreateWindowExW(WS_EX_TOOLWINDOW, HUB, &title, WS_POPUP, 0, 0, 0, 0, None, None, Some(instance), None)?;
     let reminded = setting("reminded").and_then(|v| v.parse().ok()).unwrap_or(minute().0);
     if let Some(c) = color { store.color = c as u8 }
@@ -582,15 +582,15 @@ impl App {
         let ddays = if v.ddays { store.ddays(v.today).unwrap_or_else(|e| { eprintln!("days left: {e}"); Vec::new() }) } else { Vec::new() };
         let duties = self.duties.borrow();
         let kind = |e: &Entry| e.line.done.map_or(Kind::Event, |done| Kind::Todo { done });
-        let spans = several.iter().map(|e| { let mut s = Span::new(&e.line.title, e.date, e.last(), e.color); (s.time, s.kind) = (e.line.time, kind(e)); s }).collect();
-        let items = entries.iter().map(|(d, l)| (*d, l.iter().map(|e| Item { title: e.line.title.clone(), time: e.line.time, kind: kind(e), color: e.color }).collect())).collect();
+        let spans = several.iter().map(|e| { let mut s = Span::new(&e.line.title, e.date, e.last(), e.color); (s.time, s.kind, s.sign) = (e.line.time, kind(e), e.more.sign); s }).collect();
+        let items = entries.iter().map(|(d, l)| (*d, l.iter().map(|e| Item { title: e.line.title.clone(), time: e.line.time, kind: kind(e), color: e.color, sign: e.more.sign, note: e.more.note().into() }).collect())).collect();
         let info = (0..=to.days_since(from)).map(|i| from.add(i)).map(|d| (d, DayInfo {
             holiday: holiday::name_of(d),
             term: lunar::term(d).filter(|_| v.terms).map(Into::into),
             lunar: lunar::of(d).map(|l| l.to_string()),
             duty: duties.shown(d).filter(|_| v.duties),
         })).collect();
-        let content = Content { year, month, today: v.today, info, items, spans, ddays: ddays.iter().map(|(e, n)| (e.line.title.clone(), *n)).collect() };
+        let content = Content { year, month, today: v.today, info, items, spans, ddays: ddays.iter().map(|(e, n)| (e.line.title.clone(), *n)).collect(), side: None };
         Ok(Loaded { content, entries, spans: several, ddays: ddays.into_iter().map(|d| d.0).collect() })
     }
 
@@ -871,7 +871,7 @@ impl App {
     /// Shows the day under the mouse as a whole, if some of it cannot be read.
     fn show_whole(&self) {
         unsafe { let _ = KillTimer(Some(self.calendar.get()), PEEK); }
-        let Some(d) = self.over.get().filter(|_| self.carry.borrow().is_none() && !editor::is_open() && !months::is_open()) else { return };
+        let Some(d) = self.over.get().filter(|_| self.carry.borrow().is_none() && !editor::is_open() && !detail::is_open() && !months::is_open()) else { return };
         let data = self.data.borrow();
         let Some((cell, dots)) = self.layout.borrow().as_ref().filter(|l| l.hides(d, &data.content)).and_then(|l| Some((l.days.iter().find(|p| p.date == d)?.rect, l.detail == Detail::Dots))) else { return };
         let theme = self.solid();
@@ -1045,17 +1045,30 @@ impl App {
             Hit::Dday(_) => if let Some((_, d)) = self.entry(h) { self.go(d) },
             Hit::Today => self.show_day(self.view.get().today),
             Hit::Check(..) | Hit::SpanCheck(..) => if let Some((e, _)) = self.entry(h) { self.change(|s| s.set_done(&e, e.line.done != Some(true))); },
-            Hit::Day(_) | Hit::Item(..) | Hit::Span(..) | Hit::End(..) => {}
+            Hit::Day(_) | Hit::Item(..) | Hit::Span(..) | Hit::End(..) | Hit::Side(_) => {}
         }
     }
     /// Opens the entry window of a day, at an entry or at a new line that begins with `draft`.
     fn edit(&self, d: Date, at: Option<&Key>, draft: Option<String>) {
         self.hide_whole();
-        let a = self.place();
-        let cell = self.layout.borrow().as_ref().and_then(|l| l.days.iter().find(|p| p.date == d).or(l.agenda.iter().find(|p| p.date == d)).map(|p| p.rect));
-        // Next to the calendar when the day is not visible
-        let cell = cell.map_or(a, |r| self.on_screen(r));
+        let cell = self.cell(d);
         if let Err(e) = editor::open(self, d, at, draft, cell, self.scale()) { message(None, &format!("입력 창을 열 수 없음\n{e}")) }
+    }
+
+    /// Opens the details of an entry, next to a day it is on.
+    pub fn detail(&self, e: Entry, d: Date) {
+        // What is still being written may be this entry
+        if !editor::close() { return }
+        let entry = self.store.borrow().find(&e.key()).ok().flatten();
+        let Some(e) = entry else { return };
+        self.hide_whole();
+        let cell = self.cell(d);
+        if let Err(e) = detail::open(self, e, cell, self.scale()) { message(None, &format!("상세 창을 열 수 없음\n{e}")) }
+    }
+    /// Where a day is on the screen, or the whole calendar when it is not visible.
+    fn cell(&self, d: Date) -> Area {
+        let r = self.layout.borrow().as_ref().and_then(|l| l.days.iter().find(|p| p.date == d).or(l.agenda.iter().find(|p| p.date == d)).map(|p| p.rect));
+        r.map_or(self.place(), |r| self.on_screen(r))
     }
 
     /// Menu at the mouse. `at` = the day or entry that was clicked.
@@ -1070,6 +1083,7 @@ impl App {
         let day = match at { Some(Hit::Day(d)) => Some(d), _ => entry.as_ref().map(|e| e.1) };
         if day.is_some() { m.add(50, "입력", true, false) }
         if let Some((e, _)) = &entry {
+            m.add(55, "상세", true, false);
             m.list("색", 40, &strings(&COLOR_NAMES), Some(e.color as usize));
             m.add(54, "D-day", true, e.line.dday);
             if e.origin.is_some() { m.list("삭제", 51, &strings(&SCOPE_NAMES), None) } else { m.add(51, "삭제", true, false) }
@@ -1116,6 +1130,7 @@ impl App {
             50 => if let Some(d) = day { self.edit(d, entry.map(|e| e.key()).as_ref(), None) },
             51..=53 => if let Some(e) = entry { self.change(|s| s.remove(&e, SCOPES[id - 51])); },
             54 => if let Some(e) = entry { self.change(|s| s.set_dday(&e, !e.line.dday)); },
+            55 => if let (Some(e), Some(d)) = (entry, day) { self.detail(e, d) },
             _ => {}
         }
     }
@@ -1231,7 +1246,7 @@ unsafe extern "system" fn calendar_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
             let (x, y) = point(l);
             match app.hit(x, y) {
                 Some(Hit::Day(d)) => app.edit(d, None, None),
-                Some(h @ (Hit::Item(..) | Hit::Span(..) | Hit::End(..))) => if let Some((e, d)) = app.entry(h) { app.edit(d, Some(&e.key()), None) },
+                Some(h @ (Hit::Item(..) | Hit::Span(..) | Hit::End(..))) => if let Some((e, d)) = app.entry(h) { app.detail(e, d) },
                 // The second of two quick clicks on a button
                 _ => app.press(x, y),
             }

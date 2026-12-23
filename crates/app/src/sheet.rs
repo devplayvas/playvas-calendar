@@ -1,7 +1,7 @@
 //! What the search and the settings have in common: a drawn window with one text control.
 use crate::{app::App, system::*};
 use playvas_calendar_core::{layout::{Rect, Shape}, panel::Shade, theme::Theme};
-use playvas_calendar_render::{FONT_REGULAR, Picture};
+use playvas_calendar_render::{FONT_BOLD, FONT_REGULAR, Picture};
 use std::cell::Cell;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::{Dwm::*, Gdi::*};
@@ -22,15 +22,21 @@ pub fn window(class: PCWSTR, title: PCWSTR, style: WINDOW_EX_STYLE, x: i32, y: i
     Ok(hwnd)
 } }
 
-/// A text control with one line.
+/// A text control.
 pub struct Field { pub hwnd: HWND, /// It handles its own messages here.
     pub before: WNDPROC, /// Height of the letters at 100%.
-    px: f32, font: Cell<HFONT>, loaded: HANDLE }
+    px: f32, weight: i32, font: Cell<HFONT>, loaded: HANDLE }
 impl Field {
-    pub fn new(parent: HWND, text: &str, px: f32, scale: f32, f: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT) -> Result<Field> { unsafe {
-        let hwnd = CreateWindowExW(Default::default(), w!("EDIT"), &HSTRING::from(text), WS_CHILD | WINDOW_STYLE(ES_AUTOHSCROLL as u32), 0, 0, 10, 10, Some(parent), None, Some(GetModuleHandleW(None)?.into()), None)?;
-        SendMessageW(hwnd, EM_LIMITTEXT, Some(WPARAM(500)), None);
-        let mut field = Field { hwnd, before: None, px, font: Default::default(), loaded: load_font(FONT_REGULAR) };
+    pub fn new(parent: HWND, text: &str, px: f32, scale: f32, f: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT) -> Result<Field> {
+        Field::with(parent, text, px, 400, false, 500, scale, f)
+    }
+    /// `limit` = letters it takes at most.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with(parent: HWND, text: &str, px: f32, weight: i32, lines: bool, limit: usize, scale: f32, f: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT) -> Result<Field> { unsafe {
+        let style = if lines { ES_MULTILINE | ES_AUTOVSCROLL } else { ES_AUTOHSCROLL };
+        let hwnd = CreateWindowExW(Default::default(), w!("EDIT"), &HSTRING::from(text), WS_CHILD | WINDOW_STYLE(style as u32), 0, 0, 10, 10, Some(parent), None, Some(GetModuleHandleW(None)?.into()), None)?;
+        SendMessageW(hwnd, EM_LIMITTEXT, Some(WPARAM(limit)), None);
+        let mut field = Field { hwnd, before: None, px, weight, font: Default::default(), loaded: load_font(if weight > 400 { FONT_BOLD } else { FONT_REGULAR }) };
         field.scale(scale);
         // Last, because `f` knows nothing of the control before the window is ready
         field.before = std::mem::transmute::<isize, WNDPROC>(SetWindowLongPtrW(hwnd, GWLP_WNDPROC, f as *const () as isize));
@@ -39,7 +45,7 @@ impl Field {
     /// Gives the messages back to the control, so that it can clean up when it is destroyed.
     pub fn release(&self) { unsafe { SetWindowLongPtrW(self.hwnd, GWLP_WNDPROC, std::mem::transmute::<WNDPROC, isize>(self.before)); } }
     pub fn scale(&self, scale: f32) { unsafe {
-        let old = self.font.replace(font("Pretendard", (self.px * scale).round() as i32, 400));
+        let old = self.font.replace(font("Pretendard", (self.px * scale).round() as i32, self.weight));
         SendMessageW(self.hwnd, WM_SETFONT, Some(WPARAM(self.font.get().0 as usize)), Some(LPARAM(1)));
         if !old.is_invalid() { let _ = DeleteObject(old.into()); }
     } }
@@ -95,11 +101,12 @@ pub fn mouse(hwnd: HWND) -> (f32, f32) { unsafe {
     (p.x as f32 + 0.5, p.y as f32 + 0.5)
 } }
 /// Answers `WM_CTLCOLOREDIT`.
-pub fn field_colors(w: WPARAM, shade: &Shade) -> LRESULT { unsafe {
+pub fn field_colors(w: WPARAM, shade: &Shade) -> LRESULT { colors(w, shade.ink, shade.back) }
+pub fn colors(w: WPARAM, ink: u32, back: u32) -> LRESULT { unsafe {
     let bgr = |c: u32| COLORREF((c & 0xff) << 16 | (c & 0xff00) | c >> 16);
     let dc = HDC(w.0 as *mut _);
-    SetTextColor(dc, bgr(shade.ink));
-    SetBkColor(dc, bgr(shade.back));
-    SetDCBrushColor(dc, bgr(shade.back));
+    SetTextColor(dc, bgr(ink));
+    SetBkColor(dc, bgr(back));
+    SetDCBrushColor(dc, bgr(back));
     LRESULT(GetStockObject(DC_BRUSH).0 as isize)
 } }

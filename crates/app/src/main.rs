@@ -2,9 +2,11 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #[cfg(windows)] mod app;
 #[cfg(windows)] mod corner;
+#[cfg(windows)] mod detail;
 #[cfg(windows)] mod editor;
 #[cfg(windows)] mod months;
 #[cfg(windows)] mod peek;
+#[cfg(windows)] mod pick;
 #[cfg(windows)] mod quick;
 #[cfg(windows)] mod search;
 #[cfg(windows)] mod settings;

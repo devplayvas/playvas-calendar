@@ -1,4 +1,5 @@
 //! Calendar rules without any Windows dependency, so they can be tested anywhere.
+pub mod aside;
 pub mod audit;
 pub mod date;
 pub mod duty;

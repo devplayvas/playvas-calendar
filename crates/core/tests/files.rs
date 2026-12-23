@@ -259,7 +259,7 @@ fn days_of_our_file() {
     let mut out = String::new();
     for e in ours().0 {
         let show = |d: Date, t: &note::Line| format!("{:04}-{:02}-{:02} {} {}\n", d.ymd().0, d.month(), d.day(), t.time.map_or("-".into(), |t| format!("{:02}:{:02}", t.0, t.1)), t.title);
-        let Some(r) = e.line.repeat.as_ref().filter(|r| r.until.is_none() || r.until.is_some()) else { out += &show(e.date, &e.line); continue };
+        let Some(r) = e.line.repeat.as_ref() else { out += &show(e.date, &e.line); continue };
         for (origin, day) in Repeat::days(r, e.date, e.date, Date::new(2028, 12, 31).unwrap()) {
             match e.days.iter().find(|d| d.0 == origin) { None => out += &show(day, &e.line), Some((_, None)) => {} Some((_, Some(o))) => out += &show(o.date, &o.line) }
         }

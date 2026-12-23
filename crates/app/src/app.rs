@@ -2,8 +2,8 @@
 //!
 //! Two windows: `hub` is never shown and owns the notification area icon and the clock,
 //! `calendar` is the visible one. Nothing runs between events, and no picture is kept after it was handed to Windows.
-use crate::{corner, detail, editor, months, peek, quick, search, settings, slip, system::*, toast::*};
-use playvas_calendar_core::{aside::{self, Side, Spot, Task}, date::Date, duty::Duties, holiday, hotkey::{self, HOTKEYS}, layout::*, lunar, note::{self, Line, Near}, place::{self, Area, Edge, Preset}, panel::{self, Shade}, remind, settings::{self as shown, AGAIN, Act, SIZE_NAMES, State, WEEKS}, theme::{THEMES, Theme}, tone::{self, Choice, Seen}};
+use crate::{corner, detail, editor, files, months, peek, quick, search, settings, slip, system::*, toast::*};
+use playvas_calendar_core::{aside::{self, Side, Spot, Task}, date::{Date, days_in_month}, duty::Duties, ics, table, holiday, hotkey::{self, HOTKEYS}, layout::*, lunar, note::{self, Line, Near}, place::{self, Area, Edge, Preset}, panel::{self, Shade}, remind, settings::{self as shown, AGAIN, Act, SIZE_NAMES, State, WEEKS}, theme::{THEMES, Theme}, tone::{self, Choice, Seen}};
 use playvas_calendar_render::*;
 use playvas_calendar_store::{Due, Entry, Key, Scope, Store, Todo};
 use std::cell::{Cell, RefCell};
@@ -601,6 +601,23 @@ impl App {
         Ok(d)
     }
     /// What was removed long ago goes for good.
+    /// A file with the entries of some days, and a name for it. `span` = position in `SPANS`.
+    pub fn export(&self, span: usize, csv: bool) -> playvas_calendar_store::Result<Option<(String, String)>> {
+        let (y, m, k) = self.view.get().today.ymd();
+        let store = self.store.borrow();
+        let Some((first, last)) = store.extent()?.or_else(|| Some((Date::new(y, 1, 1)?, Date::new(y, 12, 31)?))) else { return Ok(None) };
+        // A table has a row for every day, so what repeats without an end is written for a year from now
+        let all = (first, last.max(self.view.get().today.add(366)));
+        let (from, to) = match span {
+            1 => Date::new(y, 1, 1).zip(Date::new(y, 12, 31)).unwrap_or(all),
+            2 => Date::new(y, m, 1).zip(Date::new(y, m, days_in_month(y, m))).unwrap_or(all),
+            _ => all,
+        };
+        let (entries, loose) = store.give_out(from, to)?;
+        if entries.is_empty() && loose.is_empty() { return Ok(None) }
+        let text = if csv { table::write(&store.range(from, to)?.into_iter().map(|e| (e.date, e.line, e.more)).collect::<Vec<_>>(), &loose) } else { ics::write(&entries, &loose, &files::stamp()) };
+        Ok(Some((format!("달력 {y:04}-{m:02}-{k:02}.{}", if csv { "csv" } else { "ics" }), text)))
+    }
     fn empty_trash(&self) { let r = self.store.borrow_mut().clear_trash(false); if let Err(e) = r { eprintln!("trash not emptied: {e}") } }
     /// Reads a month. `first` = the first visible day, when it is not in the week of the 1st.
     pub fn read(&self, year: i32, month: u32, first: Option<Date>) -> playvas_calendar_store::Result<Loaded> {
@@ -749,7 +766,8 @@ impl App {
         let usable = (new || (duties.rotas.len() > 1 && !order.is_empty()), new && now.is_some());
         State {
             today: v.today, start: starts_with_windows(), visible: self.visible(), locked: v.locked, week_start: v.week_start, text: v.text, weeks: v.weeks, dim_past: v.dim_past, lunar: v.lunar as u32, terms: v.terms, week_numbers: v.week_numbers, ddays: v.ddays, saturday_blue: v.saturday_blue,
-            theme: v.theme, follow: v.follow, accent: v.accent, opacity: v.opacity, dense: (theme.sheet.1 * 100.0).round() as u32, least: THEMES[v.theme].least_opacity(), dark: theme.dark(), desktop: self.seen.get().map_or(0x5b6b7c, |s| tone::oklch(s.light, s.chroma, s.hue)), color: store.color, duties, duties_on: v.duties, usable, remind: v.remind, again: v.again, todos: v.todos.is_some(), by_weeks: v.by_weeks, one_click: v.one_click, peek: v.peek, tray_date: v.tray_date, tray_opens: v.tray_opens, keys: self.keys.get(), listens: None, shield: v.shield, several, backups: store.backups().into_iter().map(|c| shown::Backup { day: c.day, before: c.before, file: c.file.to_string_lossy().into() }).collect(), ask, version: env!("CARGO_PKG_VERSION").into(),
+            theme: v.theme, follow: v.follow, accent: v.accent, opacity: v.opacity, dense: (theme.sheet.1 * 100.0).round() as u32, least: THEMES[v.theme].least_opacity(), dark: theme.dark(), desktop: self.seen.get().map_or(0x5b6b7c, |s| tone::oklch(s.light, s.chroma, s.hue)), color: store.color, duties, duties_on: v.duties, usable, remind: v.remind, again: v.again, todos: v.todos.is_some(), by_weeks: v.by_weeks, one_click: v.one_click, peek: v.peek, tray_date: v.tray_date, tray_opens: v.tray_opens, keys: self.keys.get(), listens: None, shield: v.shield, several, backups: store.backups().into_iter().map(|c| shown::Backup { day: c.day, before: c.before, file: c.file.to_string_lossy().into() }).collect(), file: None, span: 0,
+            trash: store.trash().unwrap_or_else(|e| { eprintln!("trash not read: {e}"); Vec::new() }).into_iter().map(|t| shown::Gone { id: t.id, title: if !v.veil { t.title } else if t.date.is_some() { "일정".into() } else { "할 일".into() }, date: t.date, repeats: t.repeats, left: t.left }).collect(), ask, version: env!("CARGO_PKG_VERSION").into(),
         }
     }
     /// A click in the settings.
@@ -803,8 +821,13 @@ impl App {
                 let _ = std::fs::create_dir_all(&folder);
                 if !show(&folder.to_string_lossy()) { message(None, "폴더를 열 수 없음") }
             }
+            Act::BringBack(id) => {
+                let gone = self.store.borrow().trash().ok().and_then(|l| l.into_iter().find(|t| t.id == id));
+                if let Some(t) = gone { self.change(|s| s.bring_back(&t)); }
+            }
+            Act::EmptyTrash => { self.change(|s| s.clear_trash(true)); }
             Act::Source => { show(env!("CARGO_PKG_REPOSITORY")); }
-            Act::Page(_) | Act::Close | Act::Order { .. } | Act::Ask(_) | Act::Restore(_) | Act::Listen(_) => {}
+            Act::Page(_) | Act::Close | Act::Order { .. } | Act::Ask(_) | Act::Restore(_) | Act::Listen(_) | Act::Import | Act::TakeIn | Act::Leave | Act::Span(_) | Act::Export { .. } => {}
         }
     }
     /// Shows a value of a slider without storing it. Returns whether it is another one.

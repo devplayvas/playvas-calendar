@@ -132,6 +132,8 @@ pub enum Value<A> {
     Choice(Vec<(String, bool, A)>),
     /// Buttons. Without an action a button cannot be used.
     Buttons(Vec<(String, Option<A>)>),
+    /// A text with a button after it.
+    Noted(String, (String, A)),
     /// The first asks for a confirmation that is given with the second.
     Confirm { no: (String, A), yes: (String, A) },
     Text(String),
@@ -199,6 +201,12 @@ pub fn settings<A: Clone>(h: f32, s: f32, m: &dyn Measure, c: &'static Shade, pa
                         Value::Switch(on, does) => { p.switch(right, y, tall, *on, does.clone()); x -= p.px(40.0) }
                         Value::Choice(all) => for (i, (name, on, does)) in all.iter().enumerate().rev() { x = p.button(x, y, tall, name, if *on { Look::Chosen } else { Look::Other }, Some(does.clone())) - if i > 0 { p.px(6.0) } else { 0.0 } },
                         Value::Buttons(all) => for (i, (name, does)) in all.iter().enumerate().rev() { x = p.button(x, y, tall, name, Look::Other, does.clone()) - if i > 0 { p.px(6.0) } else { 0.0 } },
+                        Value::Noted(text, (name, does)) => {
+                            x = p.button(x, y, tall, name, Look::Other, Some(does.clone())) - p.px(10.0);
+                            let tw = p.wide(text, SMALL, Weight::Regular);
+                            x -= tw;
+                            p.text(x, y, tall, text, SMALL, Weight::Regular, c.sub, tw + 0.5);
+                        }
                         Value::Confirm { no, yes } => {
                             x = p.button(x, y, tall, &no.0, Look::Other, Some(no.1.clone())) - p.px(6.0);
                             x = p.button(x, y, tall, &yes.0, Look::Warning, Some(yes.1.clone()));
@@ -275,8 +283,8 @@ pub fn settings<A: Clone>(h: f32, s: f32, m: &dyn Measure, c: &'static Shade, pa
         if !draw { most = (y + pad - h).max(0.0).ceil() }
     }
     p.bar(w, top, h, most, at.clamp(0.0, most));
-    // What was scrolled out goes behind the header
-    p.hits.retain(|(r, _)| r.y + r.h / 2.0 > top);
+    // What was scrolled out goes behind the header, or below the window
+    p.hits.retain(|(r, _)| r.y + r.h / 2.0 > top && r.y < h);
     p.slides.retain(|s| s.room.y + s.room.h / 2.0 > top);
     p.fill(Rect { x: 0.0, y: 0.0, w, h: top }, c.back, 0.0);
     p.fill(Rect { x: 0.0, y: 0.0, w: side, h }, c.side, 0.0);

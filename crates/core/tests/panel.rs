@@ -1,4 +1,4 @@
-use playvas_calendar_core::{date::Date, duty::{self, Duties}, find, hotkey::{HOTKEYS, Key}, layout::*, panel::{self, *}, settings::{self, *}, theme::{THEMES, contrast}};
+use playvas_calendar_core::{ics::{Left, Why}, date::Date, duty::{self, Duties}, find, hotkey::{HOTKEYS, Key}, layout::*, panel::{self, *}, settings::{self, *}, theme::{THEMES, contrast}};
 
 struct Rough;
 impl Measure for Rough {
@@ -14,7 +14,7 @@ fn state(order: &str) -> State {
     duties.set(duty::read(order), today, None);
     State {
         today, start: true, visible: true, locked: false, week_start: 0, text: 100, weeks: 0, dim_past: true, lunar: 1, terms: false, week_numbers: false, ddays: true, saturday_blue: false, theme: 0, follow: true, accent: None, opacity: 0, dense: 86, least: 80, dark: true, desktop: 0x808080, color: 4,
-        duties, duties_on: true, usable: (true, false), remind: true, again: 10, todos: true, shield: false, by_weeks: true, one_click: false, peek: true, tray_date: true, tray_opens: true, keys: [(Some(HOTKEYS[0].2), false), (Some(HOTKEYS[1].2), true), (Some(HOTKEYS[2].2), false), (None, false)], listens: Some(2), several: false, backups: (0..9).map(|n| settings::Backup { day: today.add(-(n % 7)), before: (n > 6).then_some((15, 47)), file: format!("{n}") }).collect(), ask: Some(Act::Restore("1".into())), version: "0.0.1".into(),
+        duties, duties_on: true, usable: (true, false), remind: true, again: 10, todos: true, shield: false, by_weeks: true, one_click: false, peek: true, tray_date: true, tray_opens: true, keys: [(Some(HOTKEYS[0].2), false), (Some(HOTKEYS[1].2), true), (Some(HOTKEYS[2].2), false), (None, false)], listens: Some(2), several: false, backups: (0..9).map(|n| settings::Backup { day: today.add(-(n % 7)), before: (n > 6).then_some((15, 47)), file: format!("{n}") }).collect(), file: Some(Taken { name: "가족 달력.ics".into(), new: 128, known: 3, days: Some((today, today.add(400))), left: vec![Left { title: "월급날".into(), date: Some(today), why: Why::Rule }], altered: vec![Left { title: "정산".into(), date: Some(today), why: Why::LastDay }], done: false }), span: 0, trash: vec![Gone { id: "a".into(), title: "치과".into(), date: Some(today), repeats: true, left: 30 }, Gone { id: "b".into(), title: "책장 정리".into(), date: None, repeats: false, left: 1 }], ask: Some(Act::Restore("1".into())), version: "0.0.1".into(),
     }
 }
 fn overlap(a: &Rect, b: &Rect) -> bool { a.right().min(b.right()) - a.x.max(b.x) > 0.6 && a.bottom().min(b.bottom()) - a.y.max(b.y) > 0.6 }
@@ -56,6 +56,7 @@ fn every_page_of_the_settings_fits() {
 #[test]
 fn clicks_in_the_settings_do_what_they_show() {
     let s = state("주간 야간 휴무");
+    let s = State { file: None, ..s };
     let p = |page| settings::compose(1.0, &Rough, &s, page, 0.0);
     let on = |p: &Panel<Act>, name: &str| p.shapes.iter().rev().find_map(|s| match s { Shape::Text { rect, text, .. } if text == name => p.hit(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0), _ => None });
     assert_eq!(on(&p(0), "2주"), Some(Act::Weeks(2)));
@@ -71,7 +72,7 @@ fn clicks_in_the_settings_do_what_they_show() {
     assert_eq!(on(&p(DUTY), "오늘부터"), None, "cannot be used now");
     // The first name on the page is that of today, colours come after it
     assert!(p(DUTY).hits().iter().any(|h| h.1 == Act::Align(1)) && p(DUTY).hits().iter().any(|h| h.1 == Act::DutyColor("야간".into(), 6)));
-    assert!(p(5).hits().iter().any(|h| h.1 == Act::Restore("1".into())) && p(5).hits().iter().any(|h| h.1 == Act::Ask(None)));
+    assert!(p(FILES).hits().iter().any(|h| h.1 == Act::Restore("1".into())) && p(FILES).hits().iter().any(|h| h.1 == Act::Ask(None)));
     assert_eq!(p(0).hit(730.0, 5.0), Some(Act::Close));
     // Older orders are only removed after a question
     let all = Act::Order { all: true };
@@ -238,4 +239,21 @@ fn the_details_of_an_entry_fit() {
         }
         assert!(p.hits().len() >= buttons, "{} buttons", p.hits().len());
     } }
+}
+
+#[test]
+fn long_lists_of_a_file_and_the_trash_fit() {
+    let mut s = state("");
+    let long = "아주 긴 제목을 가진 일정이라서 한 줄에 다 들어가지 않는 경우".to_string();
+    let all = [Why::Rule, Why::Day, Why::Zone, Why::Long, Why::Broken, Why::LastDay, Why::Memo];
+    let left: Vec<Left> = (0..70).map(|n| Left { title: long.clone(), date: (n % 3 > 0).then_some(s.today), why: all[n % 7] }).collect();
+    s.file = Some(Taken { name: format!("{long} 그리고 더 긴 파일 이름.ics"), left: left.clone(), altered: left, ..Taken::default() });
+    s.trash = (0..200).map(|n| Gone { id: n.to_string(), title: long.clone(), date: (n % 2 > 0).then_some(s.today), repeats: n % 4 > 1, left: 30 }).collect();
+    for scale in SCALES {
+        let (w, h) = ((SETTINGS.0 * scale).round(), (SETTINGS.1 * scale).round());
+        for (page, at) in (0..20).flat_map(|n| [(FILES, n), (TRASH, n)]).map(|(p, n)| (p, n as f32 * 400.0 * scale)) { check(&settings::compose(scale, &Rough, &s, page, at), w, h, (TOP * scale).round(), &format!("lists at {scale} from {at}")) }
+    }
+    // Nothing new: there is nothing to take
+    let p = settings::compose(1.0, &Rough, &s, FILES, 0.0);
+    assert!(p.hits().iter().any(|h| h.1 == Act::Leave) && !p.hits().iter().any(|h| h.1 == Act::TakeIn));
 }

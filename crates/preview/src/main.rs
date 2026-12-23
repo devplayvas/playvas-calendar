@@ -53,7 +53,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             } }
         }
         "panel" => {
-            use playvas_calendar_core::{duty::{self, Duties}, find::find, hotkey::HOTKEYS, panel::{self, Found}, settings::{self, Act, PAGES, State}};
+            use playvas_calendar_core::{duty::{self, Duties}, find::find, hotkey::HOTKEYS, panel::{self, Found}, ics::{Left, Why}, settings::{self, Act, Gone, PAGES, State, Taken}};
             let canvas = Canvas::new()?;
             let scale = args.get(3).map_or(Ok(1.0), |s| s.parse::<f32>())?;
             let seen = |c: u32| tone::look(&[c]);
@@ -64,7 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             for (name, dark, desktop) in [("dark", true, 0x4f7a56), ("light", false, 0xe6ebe4)] {
                 let s = State {
                     today, start: true, visible: true, locked: false, week_start: 0, text: 100, weeks: 0, dim_past: true, lunar: 1, terms: true, week_numbers: false, ddays: true, saturday_blue: false, theme: 0, follow: true, accent: None, opacity: 0, dense: 86, least: 80, dark, desktop, color: 4,
-                    duties: duties.clone(), duties_on: true, usable: (true, false), remind: true, again: 10, todos: true, shield: false, by_weeks: true, one_click: false, peek: true, tray_date: true, tray_opens: true, keys: [(Some(HOTKEYS[0].2), false), (Some(HOTKEYS[1].2), true), (Some(HOTKEYS[2].2), false), (None, false)], listens: Some(2), several: false, backups: (0..9).map(|n| settings::Backup { day: today.add(-(n % 7)), before: (n > 6).then_some((15, 47)), file: format!("{n}") }).collect(), ask: Some(Act::Restore("1".into())), version: env!("CARGO_PKG_VERSION").into(),
+                    duties: duties.clone(), duties_on: true, usable: (true, false), remind: true, again: 10, todos: true, shield: false, by_weeks: true, one_click: false, peek: true, tray_date: true, tray_opens: true, keys: [(Some(HOTKEYS[0].2), false), (Some(HOTKEYS[1].2), true), (Some(HOTKEYS[2].2), false), (None, false)], listens: Some(2), several: false, backups: (0..9).map(|n| settings::Backup { day: today.add(-(n % 7)), before: (n > 6).then_some((15, 47)), file: format!("{n}") }).collect(), file: Some(Taken { name: "가족 달력.ics".into(), new: 128, known: 3, days: Some((today, today.add(400))), left: vec![Left { title: "월급날".into(), date: Some(today), why: Why::Rule }], altered: vec![Left { title: "정산".into(), date: Some(today), why: Why::LastDay }], done: false }), span: 0, trash: vec![Gone { id: "a".into(), title: "치과".into(), date: Some(today), repeats: true, left: 30 }, Gone { id: "b".into(), title: "책장 정리".into(), date: None, repeats: false, left: 1 }], ask: Some(Act::Restore("1".into())), version: env!("CARGO_PKG_VERSION").into(),
                 };
                 let pictures = canvas.small_calendars(fonts, &sample::december(), scale, |theme| { let t = tone::dress(Choice { theme, follow: true, accent: None, opacity: 0 }, seen(desktop).as_ref()); (t, Options { look: t.look, ..o }) });
                 for (i, _) in PAGES.iter().enumerate() {

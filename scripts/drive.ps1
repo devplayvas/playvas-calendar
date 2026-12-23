@@ -18,6 +18,7 @@ public static class D {
   [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] public static extern IntPtr SendText(IntPtr h, uint m, IntPtr w, string l);
   [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] public static extern IntPtr GetText(IntPtr h, uint m, IntPtr w, StringBuilder l);
+  [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr h, P p, IntPtr l); [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr h);
   [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr p, IntPtr a, string c, string t);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int w, int t, uint f);
@@ -118,6 +119,14 @@ foreach ($s in $Steps -split ';') {
       key 0x0D; Start-Sleep -Milliseconds 200 }
     'caret' { $e = edit; [void][D]::SendMessageW($e, 0xB1, [IntPtr]([int]$a[1]), [IntPtr]([int]$a[1])); [void][D]::SendMessageW($e, 0x101, [IntPtr]0x27, [IntPtr]1) }
     'right' { [void][D]::PostMessageW($cal, 0x204, [IntPtr]2, (xy ([int]$a[1]) ([int]$a[2]))); [void][D]::PostMessageW($cal, 0x205, [IntPtr]0, (xy ([int]$a[1]) ([int]$a[2]))); Start-Sleep -Milliseconds 350 }
+    'file' { # answers the open dialog for a file: file <path>
+      $f = $s.Trim().Substring(5); $o = [IntPtr]::Zero
+      for ($i = 0; $i -lt 30 -and $o -eq [IntPtr]::Zero; $i++) { $o = win '#32770'; Start-Sleep -Milliseconds 200 }
+      if ($o -eq [IntPtr]::Zero) { 'no dialog'; break }
+      Start-Sleep -Milliseconds 800; $n = [IntPtr]::Zero; [D]::EnumChildWindows($o, { param($h, $l) if ([D]::Class($h) -eq 'Edit' -and [D]::IsWindowVisible($h) -and [D]::GetDlgCtrlID($h) -in 1148, 1001) { $script:name = $h; return $false }; $true }, [IntPtr]::Zero) | Out-Null
+      $t = New-Object Text.StringBuilder 300; [void][D]::GetText($script:name, 0xD, [IntPtr]300, $t); "dialog: $t"
+      [void][D]::SendText($script:name, 0xC, [IntPtr]0, $f); Start-Sleep -Milliseconds 200; [void][D]::PostMessageW($o, 0x111, [IntPtr]1, [IntPtr]0); Start-Sleep -Milliseconds 1500 }
+    'box' { $o = win '#32770'; if ($o -eq [IntPtr]::Zero) { 'no message' } else { $t = [D]::FindWindowExW($o, [IntPtr]::Zero, 'Static', [NullString]::Value); $t = [D]::FindWindowExW($o, $t, 'Static', [NullString]::Value); $b = New-Object Text.StringBuilder 600; [void][D]::GetText($t, 0xD, [IntPtr]600, $b); "message: $b"; [void][D]::PostMessageW($o, 0x111, [IntPtr]2, [IntPtr]0); Start-Sleep -Milliseconds 300 } } # reads a message and closes it
     'eclose' { [void][D]::PostMessageW((win 'PlayvasCalendarEditor'), 0x10, [IntPtr]0, [IntPtr]0) }
     'hub' { [void][D]::PostMessageW((win 'PlayvasCalendarHub'), [uint32]$a[1], [IntPtr]([int]$a[2]), [IntPtr]([int]$a[3])) }
     'send' { $k = [Diagnostics.Stopwatch]::StartNew(); [void][D]::SendMessageW($cal, [uint32]$a[1], [IntPtr]([int]$a[2]), [IntPtr]([int]$a[3])); "message $($a[1]): $([math]::Round($k.Elapsed.TotalMilliseconds, 1)) ms" }

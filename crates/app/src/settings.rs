@@ -1,6 +1,6 @@
 //! The settings. Every change takes effect at once.
-use crate::{app::{App, Dress, app}, sheet::{self, Field}, system::{shield, work_areas}};
-use playvas_calendar_core::{duty, hotkey::Key, panel::{Panel, SETTINGS, TOP}, place::{self, Area}, settings::{self, Act, DUTY}};
+use crate::{app::{App, Dress, app}, files, sheet::{self, Field}, system::{message, shield, work_areas}};
+use playvas_calendar_core::{duty, ics::Read, hotkey::Key, panel::{Panel, SETTINGS, TOP}, place::{self, Area}, settings::{self, Act, DUTY, Taken}};
 use playvas_calendar_render::Picture;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -23,6 +23,10 @@ struct Settings {
     slide: Cell<Option<usize>>,
     /// The next keys that are pressed are for this one of `HOTKEYS`.
     listens: Cell<Option<usize>>,
+    /// The file that was chosen, until it is taken.
+    file: RefCell<Option<(Read, Taken)>>,
+    /// Position in `SPANS`
+    span: Cell<usize>,
 }
 thread_local! { static OPEN: RefCell<Option<Rc<Settings>>> = const { RefCell::new(None) }; }
 fn current() -> Option<Rc<Settings>> { OPEN.with(|o| o.borrow().clone()) }
@@ -36,7 +40,7 @@ pub fn open(app: &App, calendar: Area, scale: f32) -> Result<()> { unsafe {
     let (w, h) = size(scale, work);
     let hwnd = sheet::window(CLASS, w!("Playvas Calendar"), WS_EX_APPWINDOW, (work.x + (work.w - w) / 2).max(work.x), (work.y + (work.h - h) / 2).max(work.y), w, h)?;
     let field = Field::new(hwnd, &app.order(), 14.0, scale, field_proc).inspect_err(|_| { let _ = DestroyWindow(hwnd); })?;
-    let s = Rc::new(Settings { hwnd, field, scale: Cell::new(scale), page: Default::default(), scrolled: Default::default(), ask: Default::default(), panel: Default::default(), pictures: Default::default(), slide: Default::default(), listens: Default::default() });
+    let s = Rc::new(Settings { hwnd, field, scale: Cell::new(scale), page: Default::default(), scrolled: Default::default(), ask: Default::default(), panel: Default::default(), pictures: Default::default(), slide: Default::default(), listens: Default::default(), file: Default::default(), span: Default::default() });
     OPEN.with(|o| *o.borrow_mut() = Some(s.clone()));
     s.arrange(app);
     let _ = ShowWindow(hwnd, SW_SHOW);
@@ -63,6 +67,9 @@ impl Settings {
     fn arrange(&self, app: &App) {
         let mut state = app.state(&duty::read(&self.field.text()), self.ask.borrow().clone());
         state.listens = self.listens.get();
+        state.span = self.span.get();
+        state.file = self.file.borrow().as_ref().map(|f| f.1.clone());
+        if app.veiled() && let Some(f) = &mut state.file { for l in f.left.iter_mut().chain(&mut f.altered) { l.title = "일정".into() } }
         let mut r = RECT::default();
         let _ = unsafe { GetClientRect(self.hwnd, &mut r) };
         let p = settings::compose_in(r.bottom as f32, self.scale.get(), &app.fonts, &state, self.page.get(), self.scrolled.get());
@@ -84,12 +91,46 @@ impl Settings {
             Act::Close => { if listened { app.take_keys() } return close() }
             Act::Page(n) => {
                 self.page.set(n);
+                self.file.take();
                 self.scrolled.set(0.0);
                 if n != DUTY { unsafe { let _ = SetFocus(Some(self.hwnd)); } }
             }
             Act::Ask(what) => *self.ask.borrow_mut() = what.map(|a| *a),
             Act::Restore(file) => if asked == Some(Act::Restore(file.clone())) { app.restore(&file); self.field.set(&app.order()) },
             Act::Order { all } => { app.use_order(duty::read(&self.field.text()), all); self.field.set(&app.order()) }
+            Act::Import => {
+                let read = match files::ask_open(self.hwnd) {
+                    Ok(None) => return,
+                    Ok(Some(path)) => files::read(&path).and_then(|r| {
+                        let n = app.store.borrow().count_new(&r.entries, &r.loose).map_err(|e| format!("일정을 읽을 수 없음\n{e}"))?;
+                        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                        let t = Taken { name, new: n.new, known: n.known, days: r.range(), left: r.left.clone(), altered: r.altered.clone(), done: false };
+                        Ok((r, t))
+                    }),
+                    Err(e) => Err(format!("파일을 고를 수 없음\n{e}")),
+                };
+                self.file.take();
+                match read { Ok(f) => { self.file.replace(Some(f)); } Err(e) => message(Some(self.hwnd), &e) }
+                self.scrolled.set(0.0);
+            }
+            Act::TakeIn => {
+                let file = self.file.take();
+                if let Some((r, t)) = file {
+                    let done = app.change(|s| s.take_in(&r.entries, &r.loose)).is_some();
+                    self.file.replace(Some(if done { (Read::default(), Taken { done, ..t }) } else { (r, t) }));
+                }
+            }
+            Act::Leave => { self.file.take(); }
+            Act::Span(n) => self.span.set(n),
+            Act::Export { csv } => {
+                let done = match app.export(self.span.get(), csv) {
+                    Ok(None) => Err("일정 없음".into()),
+                    Ok(Some((name, text))) => files::ask_save(self.hwnd, &name, csv).map_err(|e| e.to_string()).and_then(|p| p.map_or(Ok(()), |p| files::write(&p, &text).map_err(|e| e.to_string()))).map_err(|e| format!("내보내기 실패\n{e}")),
+                    Err(e) => Err(format!("일정을 읽을 수 없음\n{e}")),
+                };
+                if let Err(e) = done { message(Some(self.hwnd), &e) }
+            }
+            Act::EmptyTrash => if asked == Some(Act::EmptyTrash) { app.act(a) },
             // Keys that are in use already would not arrive here
             Act::Listen(Some(n)) => { app.leave_keys(); self.listens.set(Some(n)); unsafe { let _ = SetFocus(Some(self.hwnd)); } }
             Act::Listen(None) => {}

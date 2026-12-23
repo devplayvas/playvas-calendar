@@ -1,9 +1,11 @@
 //! Content of the settings: what stands on each page, and what a click does.
-use crate::{date::Date, duty::Duties, hotkey::{HOTKEYS, Key}, layout::*, panel::{self, Group, Panel, Row, Value}, theme::{PALETTE, SHOWN, THEMES}, tone::{ACCENTS, swatch}};
+use crate::{date::Date, duty::Duties, ics::{Left, Why}, hotkey::{HOTKEYS, Key}, layout::*, panel::{self, Group, Panel, Row, Value}, theme::{PALETTE, SHOWN, THEMES}, tone::{ACCENTS, swatch}};
 
-pub const PAGES: [(&str, Icon); 7] = [("화면", Icon::Screen), ("날짜", Icon::Date), ("일정", Icon::Entries), ("근무", Icon::Duties), ("조작", Icon::Controls), ("자료", Icon::Data), ("정보", Icon::About)];
+pub const PAGES: [(&str, Icon); 8] = [("화면", Icon::Screen), ("날짜", Icon::Date), ("일정", Icon::Entries), ("근무", Icon::Duties), ("조작", Icon::Controls), ("자료", Icon::Data), ("휴지통", Icon::Trash), ("정보", Icon::About)];
 pub const DUTY: usize = 3;
 pub const CONTROLS: usize = 4;
+pub const FILES: usize = 5;
+pub const TRASH: usize = 6;
 /// Lowest and highest size of the text in percent, and the step.
 pub const TEXT: panel::Range3 = (80, 160, 5);
 pub const SIZE_NAMES: [&str; 4] = ["작게", "보통", "크게", "전체"];
@@ -36,15 +38,44 @@ pub enum Act {
     Key(usize, Option<Key>), /// The next keys that are pressed are for this one.
     Listen(Option<usize>),
     BackUp, Folder,
+    /// Asks for a file, and takes what was read from it.
+    Import, TakeIn, /// Leaves it.
+    Leave,
+    /// The days to write: all, this year, this month.
+    Span(usize), Export { csv: bool },
+    BringBack(String), EmptyTrash,
     Restore(String), /// Asks before something that cannot be taken back.
     Ask(Option<Box<Act>>),
     Source,
+}
+
+pub const SPANS: [&str; 3] = ["전체", "올해", "이번 달"];
+/// Lines of what cannot be taken from a file.
+const LISTED: usize = 30;
+fn why(w: Why) -> &'static str {
+    match w {
+        Why::Rule => "지원하지 않는 반복", Why::Day => "날짜 확인 불가", Why::Zone => "시간대 확인 불가", Why::Long => "1년 초과", Why::Broken => "파일 손상",
+        Why::LastDay => "없는 날은 말일", Why::Memo => "메모 뒷부분 제외",
+    }
 }
 
 /// A copy that can be restored.
 #[derive(Clone, Debug)]
 pub struct Backup { pub day: Date, /// Hour and minute, when it was made before a restore.
     pub before: Option<(u32, u32)>, pub file: String }
+
+/// What was read from a file.
+#[derive(Clone, Debug, Default)]
+pub struct Taken { pub name: String, pub new: usize, /// They were taken before.
+    pub known: usize, pub days: Option<(Date, Date)>,
+    /// What cannot be taken, and what will be a little different.
+    pub left: Vec<Left>, pub altered: Vec<Left>,
+    /// It was taken.
+    pub done: bool }
+/// Something that was removed.
+#[derive(Clone, Debug)]
+pub struct Gone { pub id: String, pub title: String, pub date: Option<Date>, pub repeats: bool, /// Days until it is gone for good.
+    pub left: i64 }
 
 /// Everything the settings show.
 #[derive(Clone, Debug)]
@@ -74,6 +105,7 @@ pub struct State {
     pub several: bool,
     /// The newest first, those made before a restore at the end.
     pub backups: Vec<Backup>,
+    pub file: Option<Taken>, pub span: usize, pub trash: Vec<Gone>,
     /// What waits for a confirmation.
     pub ask: Option<Act>,
     pub version: String,
@@ -152,9 +184,26 @@ pub fn page(s: &State, page: usize) -> Vec<Group<Act>> {
                 row("아이콘 클릭", choice([("작은 달력".to_string(), true), ("달력 표시".to_string(), false)], s.tray_opens, Act::TrayOpens)),
             ]),
         ],
-        5 => {
+        FILES => {
             let last = s.backups.iter().find(|c| c.before.is_none());
-            let mut all = vec![group("백업", vec![
+            let mut rows = Vec::new();
+            if let Some(f) = s.file.as_ref().filter(|f| !f.done) {
+                rows.push(row("가져오기", Value::Text(f.name.clone())));
+                rows.push(row(&format!("새 항목 {}개{}", f.new, if f.known > 0 { format!(" · 중복 {}개", f.known) } else { String::new() }), Value::Buttons(vec![("취소".into(), Some(Act::Leave)), ("가져오기".into(), (f.new > 0).then_some(Act::TakeIn))])));
+                if let Some((a, b)) = f.days { rows.push(row("기간", Value::Text(format!("{} ~ {}", date(a), date(b))))) }
+                for (name, list) in [("제외", &f.left), ("변경", &f.altered)] {
+                    if list.is_empty() { continue }
+                    rows.push(row(name, Value::Text(format!("{}개", list.len()))));
+                    rows.extend(list.iter().take(LISTED).map(|l| row(&l.date.map_or(l.title.clone(), |d| format!("{}  {}", date(d), l.title)), Value::Text(why(l.why).into()))));
+                    if list.len() > LISTED { rows.push(row("", Value::Text(format!("외 {}개", list.len() - LISTED)))) }
+                }
+            } else {
+                let choose = ("파일 선택".to_string(), Act::Import);
+                rows.push(row("가져오기", match &s.file { Some(f) => Value::Noted(format!("{}개 완료", f.new), choose), None => Value::Buttons(vec![(choose.0, Some(choose.1))]) }));
+            }
+            rows.push(row("내보내기 기간", choice(numbered(&SPANS), s.span, Act::Span)));
+            rows.push(row("내보내기", Value::Buttons(vec![("ICS".into(), Some(Act::Export { csv: false })), ("CSV".into(), Some(Act::Export { csv: true }))])));
+            let mut all = vec![group("파일", rows), group("백업", vec![
                 row("자동 백업", Value::Text("매일".into())),
                 row("최근 백업", Value::Text(last.map_or("없음".into(), |c| date(c.day)))),
                 row("백업", Value::Buttons(vec![("지금 백업".into(), Some(Act::BackUp)), ("폴더 열기".into(), Some(Act::Folder))])),
@@ -165,6 +214,14 @@ pub fn page(s: &State, page: usize) -> Vec<Group<Act>> {
                 } else { Value::Buttons(vec![("복원".into(), Some(Act::Ask(Some(act.into()))))]) })).collect()));
             }
             all
+        }
+        TRASH => {
+            let empty = if s.ask == Some(Act::EmptyTrash) { Value::Confirm { no: ("취소".into(), Act::Ask(None)), yes: ("비우기".into(), Act::EmptyTrash) } }
+                else if s.trash.is_empty() { Value::Text("비어 있음".into()) } else { Value::Buttons(vec![("비우기".into(), Some(Act::Ask(Some(Act::EmptyTrash.into()))))]) };
+            vec![group("", [row(&if s.trash.is_empty() { "항목".to_string() } else { format!("항목 {}개", s.trash.len()) }, empty)].into_iter().chain(s.trash.iter().map(|t| {
+                let when = match t.date { Some(d) => format!("{}{}", date(d), if t.repeats { " 반복" } else { "" }), None => "날짜 없음".into() };
+                row(&t.title, Value::Noted(format!("{when} · {}일 남음", t.left), ("복원".into(), Act::BringBack(t.id.clone()))))
+            })).collect())]
         }
         _ => vec![
             group("실행", vec![row("시작 프로그램", on(s.start, Act::Start(!s.start))), row("달력 표시", on(s.visible, Act::Visible(!s.visible))), row("잠금", on(s.locked, Act::Locked(!s.locked))), row("화면 캡처 제외", on(s.shield, Act::Shield(!s.shield)))]),

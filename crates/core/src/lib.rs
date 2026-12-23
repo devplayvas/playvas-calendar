@@ -14,3 +14,5 @@ pub mod remind;
 pub mod repeat;
 pub mod sample;
 pub mod settings;
+pub mod theme;
+pub mod tone;

@@ -1,7 +1,7 @@
 //! What the search and the settings have in common: a drawn window with one text control.
 use crate::{app::App, system::*};
-use playvas_calendar_core::layout::{Rect, Shape};
-use playvas_calendar_render::{FONT_REGULAR, THEMES};
+use playvas_calendar_core::{layout::{Rect, Shape}, panel::Shade, theme::THEMES};
+use playvas_calendar_render::{FONT_REGULAR, Picture};
 use std::cell::Cell;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::{Dwm::*, Gdi::*};
@@ -65,12 +65,12 @@ pub fn finish_syllable(text: HWND) { unsafe {
 } }
 
 /// Answers `WM_PAINT`.
-pub fn paint(app: &App, hwnd: HWND, shapes: &[Shape], scale: f32) { unsafe {
+pub fn paint(app: &App, hwnd: HWND, shapes: &[Shape], pictures: &[Picture], scale: f32) { unsafe {
     let mut r = RECT::default();
     let _ = GetClientRect(hwnd, &mut r);
     let mut ps = PAINTSTRUCT::default();
     let screen = BeginPaint(hwnd, &mut ps);
-    let drawn = app.canvas.shapes(shapes, &app.fonts, &THEMES[0], r.right.max(1) as u32, r.bottom.max(1) as u32, scale).and_then(|p| bitmap(&p));
+    let drawn = app.canvas.shapes(shapes, pictures, &app.fonts, &THEMES[0], r.right.max(1) as u32, r.bottom.max(1) as u32, scale).and_then(|p| bitmap(&p));
     match drawn {
         Ok(b) => {
             let dc = CreateCompatibleDC(Some(screen));
@@ -92,8 +92,12 @@ pub fn mouse(hwnd: HWND) -> (f32, f32) { unsafe {
     let _ = ScreenToClient(hwnd, &mut p);
     (p.x as f32 + 0.5, p.y as f32 + 0.5)
 } }
-pub fn white_field(w: WPARAM) -> LRESULT { unsafe {
-    let ink = playvas_calendar_core::panel::INK;
-    SetTextColor(HDC(w.0 as *mut _), COLORREF((ink & 0xff) << 16 | (ink & 0xff00) | ink >> 16));
-    LRESULT(GetStockObject(WHITE_BRUSH).0 as isize)
+/// Answers `WM_CTLCOLOREDIT`.
+pub fn field_colors(w: WPARAM, shade: &Shade) -> LRESULT { unsafe {
+    let bgr = |c: u32| COLORREF((c & 0xff) << 16 | (c & 0xff00) | c >> 16);
+    let dc = HDC(w.0 as *mut _);
+    SetTextColor(dc, bgr(shade.ink));
+    SetBkColor(dc, bgr(shade.back));
+    SetDCBrushColor(dc, bgr(shade.back));
+    LRESULT(GetStockObject(DC_BRUSH).0 as isize)
 } }

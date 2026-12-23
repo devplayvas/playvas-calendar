@@ -58,6 +58,12 @@ impl Date {
     pub fn week_start(self, start: u32) -> Date {
         self.add(-(((self.weekday() + 7 - start % 7) % 7) as i32))
     }
+    /// Number of the week that begins on this date, by ISO 8601: the week belongs to the year of its Thursday.
+    pub fn week_number(self) -> u32 {
+        let thursday = self.add(((4 + 7 - self.weekday()) % 7) as i32);
+        let first = Date::new(thursday.ymd().0, 1, 1).expect("valid date");
+        thursday.days_since(first) as u32 / 7 + 1
+    }
 }
 
 pub fn days_in_month(y: i32, m: u32) -> u32 {

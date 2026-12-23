@@ -1,7 +1,7 @@
 //! The settings. Every change takes effect at once.
-use crate::{app::{App, app}, sheet::{self, Field}, system::work_areas};
-use playvas_calendar_core::{duty, panel::{Panel, SETTINGS}, place::{self, Area}, settings::{self, Act, DUTY}};
-use playvas_calendar_render::PALETTE;
+use crate::{app::{App, Dress, app}, sheet::{self, Field}, system::work_areas};
+use playvas_calendar_core::{duty, panel::{Panel, SETTINGS, TOP}, place::{self, Area}, settings::{self, Act, DUTY}};
+use playvas_calendar_render::Picture;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows::Win32::Foundation::*;
@@ -17,6 +17,10 @@ struct Settings {
     /// What waits for a confirmation.
     ask: RefCell<Option<Act>>,
     panel: RefCell<Option<Panel<Act>>>,
+    /// Small calendars in every theme, and what they were drawn for.
+    pictures: RefCell<(Option<Dress>, Vec<Picture>)>,
+    /// The slider that is being dragged.
+    slide: Cell<Option<usize>>,
 }
 thread_local! { static OPEN: RefCell<Option<Rc<Settings>>> = const { RefCell::new(None) }; }
 fn current() -> Option<Rc<Settings>> { OPEN.with(|o| o.borrow().clone()) }
@@ -27,10 +31,10 @@ pub fn register(instance: HINSTANCE) { sheet::register(instance, CLASS, Some(set
 pub fn open(app: &App, calendar: Area, scale: f32) -> Result<()> { unsafe {
     if let Some(s) = current() { let _ = SetForegroundWindow(s.hwnd); return Ok(()) }
     let work = place::home(calendar, &work_areas());
-    let (w, h) = ((SETTINGS.0 * scale).round() as i32, (SETTINGS.1 * scale).round() as i32);
+    let (w, h) = size(scale, work);
     let hwnd = sheet::window(CLASS, w!("Playvas Calendar"), WS_EX_APPWINDOW, (work.x + (work.w - w) / 2).max(work.x), (work.y + (work.h - h) / 2).max(work.y), w, h)?;
     let field = Field::new(hwnd, &app.order(), scale, field_proc).inspect_err(|_| { let _ = DestroyWindow(hwnd); })?;
-    let s = Rc::new(Settings { hwnd, field, scale: Cell::new(scale), page: Default::default(), scrolled: Default::default(), ask: Default::default(), panel: Default::default() });
+    let s = Rc::new(Settings { hwnd, field, scale: Cell::new(scale), page: Default::default(), scrolled: Default::default(), ask: Default::default(), panel: Default::default(), pictures: Default::default(), slide: Default::default() });
     OPEN.with(|o| *o.borrow_mut() = Some(s.clone()));
     s.arrange(app);
     let _ = ShowWindow(hwnd, SW_SHOW);
@@ -39,15 +43,25 @@ pub fn open(app: &App, calendar: Area, scale: f32) -> Result<()> { unsafe {
 } }
 pub fn close() {
     let s = OPEN.with(|o| o.borrow_mut().take());
-    if let Some(s) = s { s.field.release(); unsafe { let _ = DestroyWindow(s.hwnd); } }
+    if let Some(s) = s {
+        // Closed while a slider is being dragged
+        if s.slide.take().is_some() && let Some(app) = app() { app.keep() }
+        s.field.release(); unsafe { let _ = DestroyWindow(s.hwnd); }
+    }
 }
+/// Size in pixels. A low screen gets a lower window, which can be scrolled.
+fn size(scale: f32, work: Area) -> (i32, i32) { ((SETTINGS.0 * scale).round() as i32, ((SETTINGS.1 * scale).round() as i32).min(work.h)) }
 /// Shows what was changed elsewhere, for example in the menu.
 pub fn refresh(app: &App) { if let Some(s) = current() { s.arrange(app) } }
 
 impl Settings {
     fn arrange(&self, app: &App) {
         let state = app.state(&duty::read(&self.field.text()), self.ask.borrow().clone());
-        let p = settings::compose(self.scale.get(), &app.fonts, &state, self.page.get(), PALETTE, self.scrolled.get());
+        let mut r = RECT::default();
+        let _ = unsafe { GetClientRect(self.hwnd, &mut r) };
+        let p = settings::compose_in(r.bottom as f32, self.scale.get(), &app.fonts, &state, self.page.get(), self.scrolled.get());
+        let dress = app.dress(self.scale.get());
+        if self.page.get() == 0 && self.pictures.borrow().0.as_ref() != Some(&dress) { let drawn = app.pictures(self.scale.get()); self.pictures.replace((Some(dress), drawn)); }
         self.scrolled.set(self.scrolled.get().clamp(0.0, p.most));
         self.field.place(p.field);
         self.panel.replace(Some(p));
@@ -74,6 +88,8 @@ impl Settings {
         // It may have been closed by a message in between
         if current().is_some() { self.arrange(app) }
     }
+    /// What the slider means that is being dragged, with the mouse at `x`.
+    fn slid(&self, x: f32) -> Option<Act> { Some(self.panel.borrow().as_ref()?.slides().get(self.slide.get()?)?.at(x)) }
     fn scroll(&self, app: &App, by: f32) { self.scrolled.set(self.scrolled.get() + by * self.scale.get()); self.arrange(app) }
     fn hit(&self, (x, y): (f32, f32)) -> Option<Act> { self.panel.borrow().as_ref()?.hit(x, y) }
 }
@@ -82,21 +98,34 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
     let other = || DefWindowProcW(hwnd, msg, w, l);
     let (Some(s), Some(app)) = (current().filter(|s| s.hwnd == hwnd), app()) else { return other() };
     match msg {
-        WM_PAINT => { let p = s.panel.borrow(); if let Some(p) = &*p { sheet::paint(&app, hwnd, &p.shapes, s.scale.get()) } else { return other() } }
+        WM_PAINT => { let p = s.panel.borrow(); if let Some(p) = &*p { sheet::paint(&app, hwnd, &p.shapes, &s.pictures.borrow().1, s.scale.get()) } else { return other() } }
         WM_ERASEBKGND => return LRESULT(1),
-        WM_CTLCOLOREDIT => return sheet::white_field(w),
+        WM_CTLCOLOREDIT => return sheet::field_colors(w, app.shade()),
         WM_COMMAND if (w.0 >> 16) as u32 == EN_CHANGE => { s.ask.take(); s.arrange(&app) }
         // The window is moved by its header
-        WM_NCHITTEST => { let (x, y) = sheet::mouse(hwnd); return LRESULT(if y < 32.0 * s.scale.get() && s.hit((x, y)).is_none() { HTCAPTION } else { HTCLIENT } as isize) }
-        WM_LBUTTONDOWN => if let Some(a) = s.hit(((l.0 as i16) as f32 + 0.5, ((l.0 >> 16) as i16) as f32 + 0.5)) { s.act(&app, a) },
-        WM_SETCURSOR if HWND(w.0 as *mut _) == hwnd && (l.0 & 0xffff) as u32 == HTCLIENT => { SetCursor(LoadCursorW(None, if s.hit(sheet::mouse(hwnd)).is_some() { IDC_HAND } else { IDC_ARROW }).ok()); return LRESULT(1) }
+        WM_NCHITTEST => { let (x, y) = sheet::mouse(hwnd); return LRESULT(if y < TOP * s.scale.get() && s.hit((x, y)).is_none() { HTCAPTION } else { HTCLIENT } as isize) }
+        WM_LBUTTONDOWN => {
+            let at = ((l.0 as i16) as f32 + 0.5, ((l.0 >> 16) as i16) as f32 + 0.5);
+            s.slide.set(s.panel.borrow().as_ref().and_then(|p| p.slide(at.0, at.1)));
+            if s.slide.get().is_some() { SetCapture(hwnd); if let Some(a) = s.slid(at.0) { app.try_out(&a); s.arrange(&app) } }
+            else if let Some(a) = s.hit(at) { s.act(&app, a) }
+        }
+        WM_MOUSEMOVE => if let Some(a) = s.slid((l.0 as i16) as f32 + 0.5) && app.try_out(&a) { s.arrange(&app) },
+        // Stored when it is let go
+        WM_LBUTTONUP => if let Some(a) = s.slid((l.0 as i16) as f32 + 0.5) { s.slide.set(None); let _ = ReleaseCapture(); s.act(&app, a) },
+        WM_CAPTURECHANGED => if s.slide.take().is_some() { app.keep() },
+        WM_SETCURSOR if HWND(w.0 as *mut _) == hwnd && (l.0 & 0xffff) as u32 == HTCLIENT => { let at = sheet::mouse(hwnd);
+            let on = s.hit(at).is_some() || s.panel.borrow().as_ref().is_some_and(|p| p.slide(at.0, at.1).is_some());
+            SetCursor(LoadCursorW(None, if on { IDC_HAND } else { IDC_ARROW }).ok()); return LRESULT(1) }
         WM_MOUSEWHEEL => s.scroll(&app, -((w.0 >> 16) as i16 as f32) / 120.0 * 60.0),
         WM_KEYDOWN => match VIRTUAL_KEY(w.0 as u16) { VK_ESCAPE => close(), VK_NEXT => s.scroll(&app, 300.0), VK_PRIOR => s.scroll(&app, -300.0), _ => {} },
         WM_DPICHANGED => {
             let r = &*(l.0 as *const RECT);
             s.scale.set(GetDpiForWindow(hwnd).max(96) as f32 / 96.0);
             s.field.scale(s.scale.get());
-            let _ = SetWindowPos(hwnd, None, r.left, r.top, (SETTINGS.0 * s.scale.get()).round() as i32, (SETTINGS.1 * s.scale.get()).round() as i32, SWP_NOZORDER | SWP_NOACTIVATE);
+            let work = place::home(Area { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top }, &work_areas());
+            let (w, h) = size(s.scale.get(), work);
+            let _ = SetWindowPos(hwnd, None, r.left, r.top.min(work.y + work.h - h).max(work.y), w, h, SWP_NOZORDER | SWP_NOACTIVATE);
             s.arrange(&app);
         }
         WM_CLOSE => close(),

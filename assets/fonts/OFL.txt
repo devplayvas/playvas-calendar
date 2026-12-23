@@ -1,6 +1,11 @@
 Copyright (c) 2021, Kil Hyung-jin (https://github.com/orioncactus/pretendard),
 with Reserved Font Name Pretendard.
 
+MonthLight.otf is a subset of Pretendard Light under another name.
+
+MonthSerif.otf is a subset of Noto Serif CJK KR Bold under another name:
+Copyright (c) 2017-2024 Adobe (http://www.adobe.com/).
+
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:
 https://scripts.sil.org/OFL

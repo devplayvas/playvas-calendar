@@ -50,7 +50,7 @@ foreach ($s in $Steps -split ';') {
   switch ($a[0]) {
     'shot' { [D]::Shot($cal, "$Folder\$($a[1]).png") }
     'eshot' { $e = win 'PlayvasCalendarEditor'; if ($e -ne [IntPtr]::Zero) { [D]::Shot($e, "$Folder\$($a[1]).png") } else { 'no editor' } }
-    'on' { # on <s or g for search or settings> shot <name> | click <x> <y> | text <text> | key <code> | wheel <by>
+    'on' { # on <s or g for search or settings> shot <name> | click <x> <y> | text <text> | key <code> | wheel <by> | slide <x> <y> <to x> | pull <x> <y> <to x>
       $h = win $(if ($a[1] -eq 's') { 'PlayvasCalendarSearch' } else { 'PlayvasCalendarSettings' }); $b = $s.Trim() -split ' ', 5
       if ($h -eq [IntPtr]::Zero) { "no window $($a[1])"; break }
       $f = [D]::FindWindowExW($h, [IntPtr]::Zero, 'EDIT', [NullString]::Value)
@@ -60,6 +60,10 @@ foreach ($s in $Steps -split ';') {
         'text' { [void][D]::SendMessageW($f, 0xB1, [IntPtr]0, [IntPtr](-1)); [void][D]::SendText($f, 0xC2, [IntPtr]1, (($s.Trim() -split ' ', 4)[3])) }
         'read' { $t = New-Object Text.StringBuilder 600; [void][D]::GetText($f, 0xD, [IntPtr]600, $t); "field: $t" }
         'key' { [void][D]::PostMessageW($f, 0x100, [IntPtr]([int]$b[3]), [IntPtr]1) }
+        'pull' { $x, $y, $to = [int[]]($b[3..4] -split ' '); [void][D]::SendMessageW($h, 0x201, [IntPtr]1, (xy $x $y)); [void][D]::SendMessageW($h, 0x200, [IntPtr]1, (xy $to $y)) } # as slide, without letting go
+        'slide' { # slide <x> <y> <to x>: takes a slider and lets it go there, in ten steps
+          $x, $y, $to = [int[]]($b[3..4] -split ' '); $k = [Diagnostics.Stopwatch]::StartNew(); [void][D]::SendMessageW($h, 0x201, [IntPtr]1, (xy $x $y))
+          for ($i = 1; $i -le 10; $i++) { [void][D]::SendMessageW($h, 0x200, [IntPtr]1, (xy ([int]($x + ($to - $x) * $i / 10)) $y)) }; [void][D]::SendMessageW($h, 0x202, [IntPtr]0, (xy $to $y)); "slide: $([math]::Round($k.Elapsed.TotalMilliseconds / 12, 1)) ms each" }
         'wheel' { [void][D]::PostMessageW($h, 0x20a, [IntPtr]((([int]$b[3]) -shl 16)), [IntPtr]0) }
         'rect' { $r = rect $h; "window $($r.L),$($r.T) $($r.Rr-$r.L)x$($r.B-$r.T)" } }
       Start-Sleep -Milliseconds 200 }
@@ -95,6 +99,7 @@ foreach ($s in $Steps -split ';') {
     'right' { [void][D]::PostMessageW($cal, 0x204, [IntPtr]2, (xy ([int]$a[1]) ([int]$a[2]))); [void][D]::PostMessageW($cal, 0x205, [IntPtr]0, (xy ([int]$a[1]) ([int]$a[2]))); Start-Sleep -Milliseconds 350 }
     'eclose' { [void][D]::PostMessageW((win 'PlayvasCalendarEditor'), 0x10, [IntPtr]0, [IntPtr]0) }
     'hub' { [void][D]::PostMessageW((win 'PlayvasCalendarHub'), [uint32]$a[1], [IntPtr]([int]$a[2]), [IntPtr]([int]$a[3])) }
+    'send' { $k = [Diagnostics.Stopwatch]::StartNew(); [void][D]::SendMessageW($cal, [uint32]$a[1], [IntPtr]([int]$a[2]), [IntPtr]([int]$a[3])); "message $($a[1]): $([math]::Round($k.Elapsed.TotalMilliseconds, 1)) ms" }
     'post' { [void][D]::PostMessageW($cal, [uint32]$a[1], [IntPtr]([int]$a[2]), [IntPtr]([int]$a[3])) }
     'sweep' { # resizes one pixel at a time and measures each step including drawing
       $r = rect $cal; $t = [Diagnostics.Stopwatch]::StartNew(); $worst = 0; $n = [int]$a[1]

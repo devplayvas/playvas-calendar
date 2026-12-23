@@ -1,15 +1,13 @@
 //! Content of the settings: what stands on each page, and what a click does.
-use crate::{date::Date, duty::Duties, layout::*, panel::{self, Group, Panel, Row, Value}};
+use crate::{date::Date, duty::Duties, layout::*, panel::{self, Group, Panel, Row, Value}, theme::{PALETTE, SHOWN, THEMES}, tone::{ACCENTS, swatch}};
 
-pub const PAGES: [&str; 6] = ["일반", "화면", "일정", "근무", "백업", "정보"];
+pub const PAGES: [(&str, Icon); 6] = [("화면", Icon::Screen), ("날짜", Icon::Date), ("일정", Icon::Entries), ("근무", Icon::Duties), ("자료", Icon::Data), ("정보", Icon::About)];
 pub const DUTY: usize = 3;
-pub const TEXT_SIZES: [u32; 5] = [85, 100, 115, 130, 150];
-pub const THEME_NAMES: [&str; 3] = ["유리", "한지", "잉크"];
+/// Lowest and highest size of the text in percent, and the step.
+pub const TEXT: panel::Range3 = (80, 160, 5);
 pub const SIZE_NAMES: [&str; 4] = ["작게", "보통", "크게", "전체"];
 /// Numbers of weeks that can be chosen. 0 = as many as the month has.
 pub const WEEKS: [u32; 6] = [0, 1, 2, 3, 4, 6];
-/// Opacity of the days in percent. 0 = that of the theme. Below 80 the red days are hard to read on some desktops.
-pub const OPACITIES: [u32; 4] = [0, 100, 90, 80];
 /// Minutes until a reminder comes again.
 pub const AGAIN: [u32; 4] = [5, 10, 30, 60];
 
@@ -17,8 +15,11 @@ pub const AGAIN: [u32; 4] = [5, 10, 30, 60];
 pub enum Act {
     Page(usize), Close,
     Start(bool), Visible(bool), Locked(bool), WeekStart(u32),
-    Size(usize), Text(u32), Weeks(u32), Lunar(bool), Terms(bool), Ddays(bool), SaturdayBlue(bool),
-    Theme(usize), Opacity(u32),
+    Size(usize), Text(u32), Weeks(u32), DimPast(bool), Lunar(u32), Terms(bool), WeekNumbers(bool), Ddays(bool), SaturdayBlue(bool),
+    Theme(usize), /// Colours that suit the desktop
+    Follow(bool), /// In percent, 0 = as the theme needs it
+    Opacity(u32), /// Position in `ACCENTS`
+    Accent(Option<usize>),
     Color(u8),
     Duties(bool), /// Uses the order that was typed, for all days or from today on.
     Order { all: bool }, /// Today has this place in the order.
@@ -40,8 +41,15 @@ pub struct Backup { pub day: Date, /// Hour and minute, when it was made before 
 pub struct State {
     pub today: Date,
     pub start: bool, pub visible: bool, pub locked: bool, pub week_start: u32,
-    pub text: u32, pub weeks: u32, pub lunar: bool, pub terms: bool, pub ddays: bool, pub saturday_blue: bool,
-    pub theme: usize, pub opacity: u32,
+    pub text: u32, pub weeks: u32, pub dim_past: bool, /// 0 = off, 1 = the main days, 2 = all
+    pub lunar: u32, pub terms: bool, pub week_numbers: bool, pub ddays: bool, pub saturday_blue: bool,
+    pub theme: usize, pub follow: bool, pub accent: Option<usize>,
+    /// As it was chosen (0 = not), as it is, and the lowest that can be chosen.
+    pub opacity: u32, pub dense: u32, pub least: u32,
+    /// The calendar is dark. These windows follow it.
+    pub dark: bool,
+    /// Colour of the desktop, behind the pictures of the themes.
+    pub desktop: u32,
     pub color: u8,
     pub duties: Duties, pub duties_on: bool,
     /// The order in the text control can be used: for all days, from today on.
@@ -63,36 +71,37 @@ fn choice<T: PartialEq + Copy>(all: impl IntoIterator<Item = (String, T)>, now: 
 }
 fn date(d: Date) -> String { let (y, m, k) = d.ymd(); format!("{y}-{m:02}-{k:02}") }
 
-pub fn page(s: &State, page: usize, palette: [u32; 7]) -> Vec<Group<Act>> {
+/// Themes that have colours for the desktop behind them.
+fn follows(theme: usize) -> bool { matches!(theme, crate::theme::GLASS | crate::theme::LINE) }
+
+pub fn page(s: &State, page: usize) -> Vec<Group<Act>> {
     let numbered = |names: &[&str]| names.iter().enumerate().map(|(i, n)| (n.to_string(), i)).collect::<Vec<_>>();
-    let on = Value::Switch::<Act>;
+    let on = |on: bool, does: Act| Value::Switch(on, Some(does));
+    let palette = |now: u8, does: &dyn Fn(u8) -> Act| Value::Colors((0..7).map(|c| (PALETTE[c as usize], c == now, does(c))).collect(), None);
     match page {
-        0 => vec![
-            group("실행", vec![row("시작 프로그램", on(s.start, Act::Start(!s.start))), row("달력 표시", on(s.visible, Act::Visible(!s.visible))), row("잠금", on(s.locked, Act::Locked(!s.locked)))]),
-            group("달력", vec![row("한 주의 시작", choice([("일요일".to_string(), 0), ("월요일".to_string(), 1)], s.week_start, Act::WeekStart))]),
-        ],
-        1 => vec![
-            group("테마", vec![
-                row("테마", choice(numbered(&THEME_NAMES), s.theme, Act::Theme)),
-                row("불투명도", choice(OPACITIES.map(|n| (if n == 0 { "기본".into() } else { format!("{n}%") }, n)), s.opacity, Act::Opacity)),
-            ]),
-            group("크기", vec![
-                row("크기", Value::Buttons(numbered(&SIZE_NAMES).into_iter().map(|(n, i)| (n, Some(Act::Size(i)))).collect())),
-                row("글자 크기", choice(TEXT_SIZES.map(|t| (format!("{t}%"), t)), s.text, Act::Text)),
-                row("표시 주", choice(WEEKS.map(|n| (if n == 0 { "자동".into() } else { format!("{n}주") }, n)), s.weeks, Act::Weeks)),
-            ]),
-            group("표시", vec![
-                row("음력", on(s.lunar, Act::Lunar(!s.lunar))), row("24절기", on(s.terms, Act::Terms(!s.terms))), row("D-day", on(s.ddays, Act::Ddays(!s.ddays))),
-                row("토요일 색", choice([("빨강".to_string(), false), ("파랑".to_string(), true)], s.saturday_blue, Act::SaturdayBlue)),
-            ]),
-        ],
-        2 => vec![
-            group("일정", vec![row("기본 색", Value::Colors(s.color, palette, |c, _| Act::Color(c), Act::Close))]),
-            group("알림", vec![
-                row("알림", on(s.remind, Act::Remind(!s.remind))),
-                row("다시 알림", choice(AGAIN.map(|n| (if n == 60 { "1시간".into() } else { format!("{n}분") }, n)), s.again, Act::Again)),
-            ]),
-        ],
+        0 => vec![group("", vec![
+            row("", Value::Pictures(SHOWN.iter().map(|n| (THEMES[*n].name.to_string(), *n == s.theme, Act::Theme(*n))).collect(), s.desktop)),
+            row("배경 맞춤", Value::Switch(s.follow, follows(s.theme).then_some(Act::Follow(!s.follow)))),
+            row("불투명도", Value::Slider { range: (s.least, 100, 1), now: s.dense, text: format!("{}%", s.dense), does: Act::Opacity, auto: Some(("자동".into(), s.opacity == 0, Act::Opacity(0))) }),
+            row("글자 크기", Value::Slider { range: TEXT, now: s.text, text: format!("{}%", s.text), does: Act::Text, auto: None }),
+            row("지난 날", choice([("흐리게".to_string(), true), ("그대로".to_string(), false)], s.dim_past, Act::DimPast)),
+            row("강조색", Value::Colors(ACCENTS.iter().enumerate().map(|(i, h)| (swatch(*h, s.dark), s.accent == Some(i), Act::Accent(Some(i)))).collect(), Some(("자동".into(), s.accent.is_none(), Act::Accent(None))))),
+            row("표시 주", choice(WEEKS.map(|n| (if n == 0 { "자동".into() } else { format!("{n}주") }, n)), s.weeks, Act::Weeks)),
+            row("크기", Value::Buttons(numbered(&SIZE_NAMES).into_iter().map(|(n, i)| (n, Some(Act::Size(i)))).collect())),
+        ])],
+        1 => vec![group("", vec![
+            row("한 주의 시작", choice([("일요일".to_string(), 0), ("월요일".to_string(), 1)], s.week_start, Act::WeekStart)),
+            row("토요일 색", choice([("빨강".to_string(), false), ("파랑".to_string(), true)], s.saturday_blue, Act::SaturdayBlue)),
+            row("음력", choice([("끔".to_string(), 0), ("주요 날".to_string(), 1), ("모든 날".to_string(), 2)], s.lunar, Act::Lunar)),
+            row("24절기", on(s.terms, Act::Terms(!s.terms))),
+            row("주 번호", on(s.week_numbers, Act::WeekNumbers(!s.week_numbers))),
+            row("D-day", on(s.ddays, Act::Ddays(!s.ddays))),
+        ])],
+        2 => vec![group("", vec![
+            row("기본 색", palette(s.color, &Act::Color)),
+            row("알림", on(s.remind, Act::Remind(!s.remind))),
+            row("다시 알림", choice(AGAIN.map(|n| (if n == 60 { "1시간".into() } else { format!("{n}분") }, n)), s.again, Act::Again)),
+        ])],
         DUTY => {
             let usable = |ok: bool, all| ok.then_some(if all && s.several { Act::Ask(Some(Act::Order { all }.into())) } else { Act::Order { all } });
             let asked = s.usable.0 && s.ask == Some(Act::Order { all: true });
@@ -107,8 +116,7 @@ pub fn page(s: &State, page: usize, palette: [u32; 7]) -> Vec<Group<Act>> {
             }
             let names = s.duties.names();
             if !names.is_empty() {
-                let paint = |c: u8, a: &Act| if let Act::DutyColor(n, _) = a { Act::DutyColor(n.clone(), c) } else { a.clone() };
-                all.push(group("색", names.iter().map(|n| row(n, Value::Colors(s.duties.color(n), palette, paint, Act::DutyColor(n.clone(), 0)))).collect()));
+                all.push(group("색", names.iter().map(|n| row(n, palette(s.duties.color(n), &|c| Act::DutyColor(n.clone(), c)))).collect()));
             }
             all
         }
@@ -126,13 +134,17 @@ pub fn page(s: &State, page: usize, palette: [u32; 7]) -> Vec<Group<Act>> {
             }
             all
         }
-        _ => vec![group("Playvas Calendar", vec![
-            row("버전", Value::Text(s.version.clone())), row("라이선스", Value::Text("GPL-3.0".into())), row("글꼴", Value::Text("Pretendard (OFL 1.1)".into())),
+        _ => vec![
+            group("실행", vec![row("시작 프로그램", on(s.start, Act::Start(!s.start))), row("달력 표시", on(s.visible, Act::Visible(!s.visible))), row("잠금", on(s.locked, Act::Locked(!s.locked)))]),
+            group("Playvas Calendar", vec![
+            row("버전", Value::Text(s.version.clone())), row("라이선스", Value::Text("GPL-3.0".into())), row("글꼴", Value::Text("Pretendard, 본명조 (OFL 1.1)".into())),
             row("소스 코드", Value::Buttons(vec![("GitHub".into(), Some(Act::Source))])),
         ])],
     }
 }
 
-pub fn compose(scale: f32, m: &dyn Measure, s: &State, chosen: usize, palette: [u32; 7], at: f32) -> Panel<Act> {
-    panel::settings(scale, m, &PAGES, chosen, Act::Page, Act::Close, &page(s, chosen, palette), at)
+pub fn compose(scale: f32, m: &dyn Measure, s: &State, chosen: usize, at: f32) -> Panel<Act> { compose_in((panel::SETTINGS.1 * scale).round(), scale, m, s, chosen, at) }
+/// In a window that is only `h` pixels high.
+pub fn compose_in(h: f32, scale: f32, m: &dyn Measure, s: &State, chosen: usize, at: f32) -> Panel<Act> {
+    panel::settings(h, scale, m, panel::shade(s.dark), &PAGES, chosen, Act::Page, Act::Close, &page(s, chosen), at)
 }

@@ -1,7 +1,6 @@
 //! The search: a small window below its button that closes as soon as something else is used.
 use crate::{app::{App, app}, sheet::{self, Field}, system::work_areas};
 use playvas_calendar_core::{date::Date, layout::WEEKDAYS, panel::{self, Found, LINES, Panel, SEARCH}, place::{self, Area}};
-use playvas_calendar_render::PALETTE;
 use playvas_calendar_store::{Kind, Match};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -70,16 +69,17 @@ impl Search {
         self.arrange(app);
     }
     fn arrange(&self, app: &App) {
+        let theme = app.theme();
         let kinds = KINDS.map(|(n, k)| (n, k == self.kind.get(), Act::Kind(k)));
         let lines: Vec<Found> = self.found.borrow().iter().map(|m| {
             let (e, (y, mo, d)) = (&m.entry, m.entry.date.ymd());
             let left = e.date.days_since(self.today);
             Found {
-                date: format!("{y}-{mo:02}-{d:02} {}", WEEKDAYS[e.date.weekday() as usize]), title: e.line.title.clone(), at: m.at.clone(), color: PALETTE[e.color as usize % 7],
+                date: format!("{y}-{mo:02}-{d:02} {}", WEEKDAYS[e.date.weekday() as usize]), title: e.line.title.clone(), at: m.at.clone(), color: theme.mark(e.color),
                 right: if self.kind.get() == Kind::Ddays { playvas_calendar_core::layout::days_left(if e.date <= self.today && self.today <= e.last() { 0 } else { left }) } else { e.line.time.map_or(String::new(), |(h, m)| format!("{h:02}:{m:02}")) },
             }
         }).collect();
-        let (p, h) = panel::search(self.scale, &app.fonts, &kinds, &lines, Act::Open, self.first.get(), self.chosen.get(), !self.field.text().trim().is_empty() || self.kind.get() != Kind::All);
+        let (p, h) = panel::search(self.scale, &app.fonts, app.shade(), &kinds, &lines, Act::Open, self.first.get(), self.chosen.get(), !self.field.text().trim().is_empty() || self.kind.get() != Kind::All);
         self.field.place(p.field);
         self.panel.replace(Some(p));
         unsafe {
@@ -118,9 +118,9 @@ unsafe extern "system" fn search_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
     let other = || DefWindowProcW(hwnd, msg, w, l);
     let (Some(s), Some(app)) = (current().filter(|s| s.hwnd == hwnd), app()) else { return other() };
     match msg {
-        WM_PAINT => { let p = s.panel.borrow(); if let Some(p) = &*p { sheet::paint(&app, hwnd, &p.shapes, s.scale) } else { return other() } }
+        WM_PAINT => { let p = s.panel.borrow(); if let Some(p) = &*p { sheet::paint(&app, hwnd, &p.shapes, &[], s.scale) } else { return other() } }
         WM_ERASEBKGND => return LRESULT(1),
-        WM_CTLCOLOREDIT => return sheet::white_field(w),
+        WM_CTLCOLOREDIT => return sheet::field_colors(w, app.shade()),
         WM_COMMAND if (w.0 >> 16) as u32 == EN_CHANGE => s.look(&app),
         WM_LBUTTONDOWN => if let Some(a) = s.hit(((l.0 as i16) as f32 + 0.5, ((l.0 >> 16) as i16) as f32 + 0.5)) { s.act(&app, a) },
         WM_SETCURSOR if HWND(w.0 as *mut _) == hwnd => { SetCursor(LoadCursorW(None, if s.hit(sheet::mouse(hwnd)).is_some() { IDC_HAND } else { IDC_ARROW }).ok()); return LRESULT(1) }

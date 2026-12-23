@@ -3,7 +3,7 @@
 //! Two windows: `hub` is never shown and owns the notification area icon and the clock,
 //! `calendar` is the visible one. Nothing runs between events, and no picture is kept after it was handed to Windows.
 use crate::{editor, search, settings, system::*, toast::*};
-use playvas_calendar_core::{date::Date, duty::Duties, holiday, layout::*, lunar, note, place::{self, Area, Edge, Preset}, remind, settings::{self as shown, AGAIN, Act, OPACITIES, SIZE_NAMES, State, WEEKS}};
+use playvas_calendar_core::{date::Date, duty::Duties, holiday, layout::*, lunar, note, place::{self, Area, Edge, Preset}, panel::{self, Shade}, remind, settings::{self as shown, AGAIN, Act, SIZE_NAMES, State, WEEKS}, theme::{THEMES, Theme}, tone::{self, Choice, Seen}};
 use playvas_calendar_render::*;
 use playvas_calendar_store::{Due, Entry, Key, Scope, Store};
 use std::cell::{Cell, RefCell};
@@ -28,6 +28,8 @@ const TURN: usize = 4;
 const REMIND: usize = 5;
 /// A day that was looked for stays framed for a moment.
 const MARK: usize = 6;
+/// The desktop may have another picture.
+const BEHIND: usize = 7;
 /// Reminders this many minutes late were missed, for example while the computer was off.
 const LATE: i64 = 5;
 /// Missed reminders older than this many days are left out.
@@ -50,15 +52,21 @@ struct View {
     /// Text size in percent
     text: u32,
     locked: bool,
-    lunar: bool,
+    lunar: Moon,
     terms: bool,
+    dim_past: bool,
+    week_numbers: bool,
     ddays: bool,
     duties: bool,
     saturday_blue: bool,
     week_start: u32,
     /// 0 = as many as the month has
     weeks: u32,
-    /// In percent, 0 = that of the theme
+    /// The colours follow the desktop
+    follow: bool,
+    /// Position in `tone::ACCENTS`
+    accent: Option<usize>,
+    /// In percent, 0 = as the theme needs it
     opacity: u32,
     remind: bool,
     /// Minutes until a reminder comes again
@@ -91,6 +99,8 @@ impl Grab {
         (days != same && days.1.days_since(days.0) < note::LONGEST).then_some(days)
     }
 }
+/// What the small calendars of the settings depend on.
+pub type Dress = (Option<Seen>, Option<Theme>, bool, Option<usize>, bool, (u32, bool, u32), f32);
 fn short(d: Date) -> String { let (_, m, k) = d.ymd(); format!("{m}/{k}") }
 
 pub struct App {
@@ -111,6 +121,8 @@ pub struct App {
     /// The program is placing the window and has chosen its size.
     placing: Cell<bool>,
     content: RefCell<Content>,
+    /// How often `content` was replaced.
+    loaded: Cell<u32>,
     /// Entries of one day, and those over several days, in the order of `content`
     entries: RefCell<HashMap<Date, Vec<Entry>>>,
     spans: RefCell<Vec<Entry>>,
@@ -118,6 +130,11 @@ pub struct App {
     duties: RefCell<Duties>,
     layout: RefCell<Option<Layout>>,
     drawn: Cell<(i32, i32)>,
+    /// The desktop behind the calendar: what it is made of, and its colours.
+    behind: RefCell<Option<Behind>>,
+    seen: Cell<Option<Seen>>,
+    /// The colours of Windows, while it shows high contrast.
+    plain: Cell<Option<Theme>>,
     pressed: RefCell<Option<(Hit, Option<Key>)>>,
     pressed_at: Cell<(i32, i32)>,
     carry: RefCell<Option<Carry>>,
@@ -166,9 +183,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> { unsafe {
     let setting = |key: &str| store.setting(key).ok().flatten();
     let number = |key: &str| setting(key).and_then(|v| v.parse::<u32>().ok());
     let (year, month, _) = today.ymd();
-    let view = View { year, month, skip: None, today, theme: number("theme").unwrap_or(0).min(2) as usize, text: number("text").unwrap_or(100).clamp(80, 160), locked: number("locked") == Some(1), lunar: number("lunar") != Some(0), terms: number("terms") != Some(0),
+    let view = View { year, month, skip: None, today, theme: number("theme").map(|n| n as usize).filter(|n| *n < THEMES.len()).unwrap_or(0), text: number("text").unwrap_or(100).clamp(80, 160), locked: number("locked") == Some(1), lunar: moon(number("lunar").unwrap_or(1)), dim_past: number("dim_past") != Some(0), week_numbers: number("week_numbers") == Some(1), follow: number("follow") != Some(0), accent: number("accent").and_then(|n| (n as usize).checked_sub(1)).filter(|n| *n < tone::ACCENTS.len()), terms: number("terms") != Some(0),
         ddays: number("ddays") != Some(0), duties: number("duties") != Some(0), saturday_blue: number("saturday_blue") == Some(1), week_start: number("week_start").unwrap_or(0).min(1), weeks: number("weeks").filter(|n| WEEKS.contains(n)).unwrap_or(0),
-        opacity: number("opacity").filter(|n| OPACITIES.contains(n)).unwrap_or(0), remind: number("remind") != Some(0), again: number("again").filter(|n| AGAIN.contains(n)).unwrap_or(10), marked: None };
+        opacity: number("opacity").filter(|n| (30..=100).contains(n)).unwrap_or(0), remind: number("remind") != Some(0), again: number("again").filter(|n| AGAIN.contains(n)).unwrap_or(10), marked: None };
     let duties = duties(&store);
     let color = number("color").filter(|c| *c < 7);
     let saved: Option<Vec<i32>> = setting("place").and_then(|v| v.split(',').map(|n| n.parse().ok()).collect());
@@ -187,7 +204,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> { unsafe {
         toasts: Toasts::new(hub, if other { "Playvas.Calendar.Other" } else { "Playvas.Calendar" }, folder.join("icon.png")), reminded: Cell::new(reminded), spans: Default::default(), ddays: Default::default(), duties: RefCell::new(duties),
         hub, calendar: Default::default(), store: RefCell::new(store), fonts: Fonts::new()?, canvas: Canvas::new()?, tray: Tray::new(hub), view: Cell::new(view),
         wanted: Cell::new((Area { x: 0, y: 0, w: 0, h: 0 }, 96)), dragging: Default::default(), placing: Default::default(), edited: Default::default(), content: RefCell::new(Content { year, month, today, info: HashMap::new(), items: HashMap::new(), spans: Vec::new(), ddays: Vec::new() }),
-        entries: Default::default(), layout: Default::default(), drawn: Default::default(), pressed: Default::default(), pressed_at: Default::default(), carry: Default::default(), turning: Default::default(), turns: Default::default(), quiet: Default::default(), wheel: Default::default(), raised: Default::default(), looks: Default::default(),
+        entries: Default::default(), loaded: Default::default(), layout: Default::default(), drawn: Default::default(), behind: Default::default(), seen: Default::default(), plain: Default::default(), pressed: Default::default(), pressed_at: Default::default(), carry: Default::default(), turning: Default::default(), turns: Default::default(), quiet: Default::default(), wheel: Default::default(), raised: Default::default(), looks: Default::default(),
         taskbar: RegisterWindowMessageW(w!("TaskbarCreated")),
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
@@ -202,6 +219,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> { unsafe {
     let dpi = saved.as_deref().and_then(|s| s.get(4).copied()).filter(|d| *d > 0).unwrap_or(GetDpiForSystem() as i32);
     app.wanted.set((place, dpi));
     app.put_back();
+    app.look_behind();
     app.reload();
     let _ = ShowWindow(calendar, SW_SHOWNOACTIVATE);
     let _ = app.tray.show(&app.canvas, &app.fonts, today);
@@ -232,9 +250,11 @@ unsafe extern "system" fn windows_changed(_: HWINEVENTHOOK, _: u32, _: HWND, _: 
     // The message comes before the desktop is in front, so it is looked at again for a moment
     if is_desktop(unsafe { GetForegroundWindow() }) {
         app.looks.set(LOOKS);
-        unsafe { SetTimer(Some(app.hub), DESKTOP, 60, None); }
+        unsafe { SetTimer(Some(app.hub), DESKTOP, 60, None); SetTimer(Some(app.hub), BEHIND, 700, None); }
     }
 }
+
+fn moon(n: u32) -> Moon { match n { 0 => Moon::Off, 2 => Moon::All, _ => Moon::Main } }
 
 /// Stored duties.
 fn duties(store: &Store) -> Duties {
@@ -271,6 +291,41 @@ impl App {
         let dpi = unsafe { GetDpiForWindow(self.calendar.get()) } as i32;
         self.wanted.set((a, dpi));
         self.save("place", &format!("{},{},{},{},{dpi}", a.x, a.y, a.w, a.h));
+        // Not at once: Windows refuses to be asked while a message of another program is answered
+        unsafe { SetTimer(Some(self.hub), BEHIND, 30, None); }
+    }
+    /// Looks at the desktop behind the calendar. Returns whether its colours are different now.
+    fn look_behind(&self) -> bool {
+        let before = (self.seen.get(), self.plain.replace(high_contrast()));
+        match Behind::new(self.place()) {
+            Ok(now) => if self.behind.borrow().as_ref() != Some(&now) {
+                self.seen.set(now.look(&self.canvas));
+                self.behind.replace(Some(now));
+            },
+            // The colours stay as they are
+            Err(e) => eprintln!("desktop not read: {e}"),
+        }
+        before != (self.seen.get(), self.plain.get())
+    }
+    fn follow_behind(&self) { if self.look_behind() { self.redraw(None); settings::refresh(self) } }
+    fn dressed(&self, theme: usize, opacity: u32) -> Theme {
+        let v = self.view.get();
+        self.plain.get().unwrap_or_else(|| tone::dress(Choice { theme, follow: v.follow, accent: v.accent, opacity }, self.seen.get().as_ref()))
+    }
+    pub fn theme(&self) -> Theme { let v = self.view.get(); self.dressed(v.theme, v.opacity) }
+    /// Colours of the other windows.
+    pub fn shade(&self) -> &'static Shade { panel::shade(self.theme().dark()) }
+    pub fn dress(&self, scale: f32) -> Dress { let v = self.view.get(); (self.seen.get(), self.plain.get(), v.follow, v.accent, v.dim_past, (v.week_start, v.saturday_blue, self.loaded.get()), scale) }
+    /// The calendar in every theme, for the settings.
+    pub fn pictures(&self, scale: f32) -> Vec<Picture> {
+        self.canvas.small_calendars(&self.fonts, &self.content.borrow(), scale, |n| { let t = self.dressed(n, 0); (t, self.options(&t)) })
+    }
+    fn options(&self, theme: &Theme) -> Options {
+        let v = self.view.get();
+        Options {
+            lunar: v.lunar, dim_past: v.dim_past, week_numbers: v.week_numbers, look: theme.look, skip: v.skip, week_start: v.week_start, weeks: Some(v.weeks).filter(|n| *n > 0), saturday_blue: v.saturday_blue,
+            icons: if v.locked { &[Icon::Search, Icon::Lock, Icon::Settings, Icon::More] } else { &[Icon::Search, Icon::Unlock, Icon::Settings, Icon::More] },
+        }
     }
     fn save(&self, key: &str, value: &str) {
         let r = self.store.borrow().set_setting(key, value);
@@ -409,11 +464,12 @@ impl App {
         let info = (0..=to.days_since(from)).map(|i| from.add(i)).map(|d| (d, DayInfo {
             holiday: holiday::name_of(d),
             term: lunar::term(d).filter(|_| v.terms).map(Into::into),
-            lunar: lunar::of(d).filter(|_| v.lunar).map(|l| l.to_string()),
+            lunar: lunar::of(d).map(|l| l.to_string()),
             duty: duties.shown(d).filter(|_| v.duties),
         })).collect();
         drop(duties);
         *self.content.borrow_mut() = Content { year: v.year, month: v.month, today: v.today, info, items, spans, ddays: ddays.iter().map(|(e, n)| (e.line.title.clone(), *n)).collect() };
+        self.loaded.set(self.loaded.get().wrapping_add(1));
         *self.ddays.borrow_mut() = ddays.into_iter().map(|d| d.0).collect();
         *self.entries.borrow_mut() = entries;
         *self.spans.borrow_mut() = several;
@@ -426,8 +482,9 @@ impl App {
         let v = self.view.get();
         self.drawn.set((a.w, a.h));
         let frame = Frame { w: a.w, h: a.h, scale: self.scale(), text: v.text as f32 / 100.0 };
-        let options = Options { lunar: v.lunar, icons: if v.locked { &[Icon::Search, Icon::Lock, Icon::Settings, Icon::More] } else { &[Icon::Search, Icon::Unlock, Icon::Settings, Icon::More] }, skip: v.skip, week_start: v.week_start, weeks: Some(v.weeks).filter(|n| *n > 0), saturday_blue: v.saturday_blue };
-        let mut l = compose(frame, &self.content.borrow(), &options, &self.fonts);
+        let theme = self.theme();
+        let fonts = self.fonts.of(&theme);
+        let mut l = compose(frame, &self.content.borrow(), &self.options(&theme), &fonts);
         if let Some(d) = v.marked { l.mark(d, frame.scale) }
         if let Some(c) = &*self.carry.borrow() {
             let to = self.goal(&l, c);
@@ -437,10 +494,8 @@ impl App {
                 Grab::End(e, _) => Some((days.unwrap_or(e.line.title.clone()), e.color)),
                 Grab::New(_) => days.map(|d| (d, self.store.borrow().color)),
             };
-            if let Some((text, color)) = label { l.carry(frame, &self.fonts, &text, color, (c.at.0 as f32, c.at.1 as f32), to) }
+            if let Some((text, color)) = label { l.carry(frame, &fonts, &text, color, (c.at.0 as f32, c.at.1 as f32), to) }
         }
-        let mut theme = THEMES[v.theme];
-        if v.opacity > 0 { for part in [&mut theme.header, &mut theme.cell, &mut theme.other, &mut theme.holiday] { part.1 = v.opacity as f32 / 100.0 } }
         let done = self.canvas.draw(&l, &self.fonts, &theme, frame).and_then(|p| self.present(&p, a));
         *self.layout.borrow_mut() = Some(l);
         if let Err(e) = done { eprintln!("drawing failed: {e}") }
@@ -511,14 +566,15 @@ impl App {
     pub fn state(&self, order: &[String], ask: Option<Act>) -> State {
         let v = self.view.get();
         let store = self.store.borrow();
+        let theme = self.theme();
         let duties = self.duties.borrow().clone();
         let now = duties.rota(v.today);
         let new = now.map_or(&[][..], |r| &r.order) != order;
         let several = duties.rotas.len() > 1;
         let usable = (new || (duties.rotas.len() > 1 && !order.is_empty()), new && now.is_some());
         State {
-            today: v.today, start: starts_with_windows(), visible: self.visible(), locked: v.locked, week_start: v.week_start, text: v.text, weeks: v.weeks, lunar: v.lunar, terms: v.terms, ddays: v.ddays, saturday_blue: v.saturday_blue,
-            theme: v.theme, opacity: v.opacity, color: store.color, duties, duties_on: v.duties, usable, remind: v.remind, again: v.again, several, backups: store.backups().into_iter().map(|c| shown::Backup { day: c.day, before: c.before, file: c.file.to_string_lossy().into() }).collect(), ask, version: env!("CARGO_PKG_VERSION").into(),
+            today: v.today, start: starts_with_windows(), visible: self.visible(), locked: v.locked, week_start: v.week_start, text: v.text, weeks: v.weeks, dim_past: v.dim_past, lunar: v.lunar as u32, terms: v.terms, week_numbers: v.week_numbers, ddays: v.ddays, saturday_blue: v.saturday_blue,
+            theme: v.theme, follow: v.follow, accent: v.accent, opacity: v.opacity, dense: (theme.sheet.1 * 100.0).round() as u32, least: THEMES[v.theme].least_opacity(), dark: theme.dark(), desktop: self.seen.get().map_or(0x5b6b7c, |s| tone::oklch(s.light, s.chroma, s.hue)), color: store.color, duties, duties_on: v.duties, usable, remind: v.remind, again: v.again, several, backups: store.backups().into_iter().map(|c| shown::Backup { day: c.day, before: c.before, file: c.file.to_string_lossy().into() }).collect(), ask, version: env!("CARGO_PKG_VERSION").into(),
         }
     }
     /// A click in the settings.
@@ -529,13 +585,18 @@ impl App {
             Act::Locked(on) => self.set_locked(on),
             Act::WeekStart(n) => self.set("week_start", n, |v| (v.week_start, v.skip) = (n, None)),
             Act::Size(n) => self.resize(n),
-            Act::Text(n) => self.set_text(n),
+            Act::Text(n) => self.set("text", n, |v| v.text = n),
             Act::Weeks(n) => self.set("weeks", n, |v| (v.weeks, v.skip) = (n, None)),
-            Act::Lunar(on) => self.set("lunar", on as u32, |v| v.lunar = on),
+            Act::DimPast(on) => self.set("dim_past", on as u32, |v| v.dim_past = on),
+            Act::Lunar(n) => self.set("lunar", n, |v| v.lunar = moon(n)),
+            Act::WeekNumbers(on) => self.set("week_numbers", on as u32, |v| v.week_numbers = on),
             Act::Terms(on) => self.set("terms", on as u32, |v| v.terms = on),
             Act::Ddays(on) => self.set("ddays", on as u32, |v| v.ddays = on),
             Act::SaturdayBlue(on) => self.set("saturday_blue", on as u32, |v| v.saturday_blue = on),
-            Act::Theme(n) => self.set("theme", n as u32, |v| v.theme = n),
+            // An opacity was chosen for a theme, not for all
+            Act::Theme(n) => { if n != self.view.get().theme { self.save("opacity", "0"); self.set("theme", n as u32, |v| (v.theme, v.opacity) = (n, 0)) } }
+            Act::Follow(on) => self.set("follow", on as u32, |v| v.follow = on),
+            Act::Accent(n) => self.set("accent", n.map_or(0, |n| n as u32 + 1), |v| v.accent = n),
             Act::Opacity(n) => self.set("opacity", n, |v| v.opacity = n),
             Act::Color(c) => { self.store.borrow_mut().color = c; self.save("color", &c.to_string()) }
             Act::Duties(on) => self.set("duties", on as u32, |v| v.duties = on),
@@ -556,6 +617,17 @@ impl App {
             Act::Page(_) | Act::Close | Act::Order { .. } | Act::Ask(_) | Act::Restore(_) => {}
         }
     }
+    /// Shows a value of a slider without storing it. Returns whether it is another one.
+    pub fn try_out(&self, a: &Act) -> bool {
+        let before = self.view.get();
+        let mut v = before;
+        match a { Act::Opacity(n) => v.opacity = *n, Act::Text(n) => v.text = *n, _ => {} }
+        let other = (v.opacity, v.text) != (before.opacity, before.text);
+        if other { self.view.set(v); self.redraw(None) }
+        other
+    }
+    /// Stores what was tried out.
+    pub fn keep(&self) { let v = self.view.get(); self.save("opacity", &v.opacity.to_string()); self.save("text", &v.text.to_string()) }
     fn set_duties(&self, f: impl FnOnce(&mut Duties, Date)) {
         let (order, colors) = {
             let mut d = self.duties.borrow_mut();
@@ -654,7 +726,7 @@ impl App {
     }
     /// The days a dragged entry would go to.
     fn goal(&self, l: &Layout, c: &Carry) -> Option<(Date, Date)> {
-        c.grab.days(l.day_at(c.at.0 as f32 + 0.5, c.at.1 as f32 + 0.5, 2.0 * self.scale())?.date)
+        c.grab.days(l.day_at(c.at.0 as f32 + 0.5, c.at.1 as f32 + 0.5)?.date)
     }
     /// The mouse moved with the button held down.
     fn drag(&self, x: i32, y: i32) {
@@ -686,7 +758,7 @@ impl App {
             self.turns.set(12);
             if button.is_some() { SetTimer(Some(self.calendar.get()), TURN, 600, None); }
         } }
-        let day = self.layout.borrow().as_ref().is_some_and(|l| l.day_at(x as f32 + 0.5, y as f32 + 0.5, 2.0 * self.scale()).is_some());
+        let day = self.layout.borrow().as_ref().is_some_and(|l| l.day_at(x as f32 + 0.5, y as f32 + 0.5).is_some());
         let end = self.carry.borrow().as_ref().is_some_and(|c| matches!(c.grab, Grab::End(..)));
         unsafe { SetCursor(LoadCursorW(None, if !day && button.is_none() { IDC_NO } else if end { IDC_SIZEWE } else { IDC_ARROW }).ok()); }
         self.redraw(None);
@@ -820,7 +892,8 @@ unsafe extern "system" fn hub_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             if app.looks.get() == 0 || app.raised.get() { let _ = KillTimer(Some(hwnd), DESKTOP); }
         }
         WM_TIMER if w.0 == MARK => { let _ = KillTimer(Some(hwnd), MARK); app.view.set(View { marked: None, ..app.view.get() }); app.redraw(None) }
-        WM_TIMER if w.0 == MONITORS => if !app.dragging.get() { let _ = KillTimer(Some(hwnd), MONITORS); app.put_back() },
+        WM_TIMER if w.0 == MONITORS => if !app.dragging.get() { let _ = KillTimer(Some(hwnd), MONITORS); app.put_back(); app.follow_behind() },
+        WM_TIMER if w.0 == BEHIND => { let _ = KillTimer(Some(hwnd), BEHIND); if !app.dragging.get() { app.follow_behind() } }
         WM_TIMECHANGE | WM_POWERBROADCAST => { app.check_day(); return LRESULT(1) }
         // Windows moves windows around for a moment after monitors changed
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE => { SetTimer(Some(hwnd), MONITORS, 1500, None); }

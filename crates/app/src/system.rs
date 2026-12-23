@@ -1,10 +1,10 @@
 //! Clock, monitors, the notification area and starting with Windows.
-use playvas_calendar_core::{date::Date, place::Area};
+use playvas_calendar_core::{date::Date, place::Area, theme::Theme, tone::{self, Fit, Plain, Seen}};
 use playvas_calendar_render::{Canvas, Fonts, Picture};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::{Registry::*, SystemInformation::GetLocalTime};
-use windows::Win32::UI::{HiDpi::*, Shell::*, WindowsAndMessaging::*};
+use windows::Win32::System::{Com::*, Registry::*, SystemInformation::GetLocalTime};
+use windows::Win32::UI::{Accessibility::*, HiDpi::*, Shell::*, WindowsAndMessaging::*};
 use windows::core::*;
 
 pub const TRAY: u32 = WM_APP + 1;
@@ -158,4 +158,51 @@ pub fn start_with_windows(on: bool) -> Result<()> { unsafe {
     } else {
         RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, NAME).ok()
     }
+} }
+
+/// What the desktop behind a place is made of. It is only read again when this changes.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Behind { file: Option<std::path::PathBuf>, changed: Option<std::time::SystemTime>, fit: Fit, color: u32, monitor: Area, place: Area }
+impl Behind {
+    pub fn new(place: Area) -> Result<Behind> { unsafe {
+        let desktop: IDesktopWallpaper = CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL)?;
+        let take = |s: PWSTR| { let text = s.to_string().unwrap_or_default(); CoTaskMemFree(Some(s.0 as *const _)); text };
+        let mut monitors = Vec::new();
+        for i in 0..desktop.GetMonitorDevicePathCount()? {
+            let name = HSTRING::from(take(desktop.GetMonitorDevicePathAt(i)?));
+            // Fails for a monitor that is known but not connected
+            if let Ok(r) = desktop.GetMonitorRECT(&name) && r.right > r.left { monitors.push((name, area(&r))) }
+        }
+        let shared = |a: &Area| (a.right().min(place.right()) - a.x.max(place.x)).max(0) as i64 * (a.bottom().min(place.bottom()) - a.y.max(place.y)).max(0) as i64;
+        let (name, monitor) = monitors.iter().max_by_key(|m| shared(&m.1)).ok_or_else(Error::empty)?;
+        let fit = match desktop.GetPosition()? { DWPOS_CENTER => Fit::Center, DWPOS_TILE => Fit::Tile, DWPOS_STRETCH => Fit::Stretch, DWPOS_FIT => Fit::Fit, DWPOS_SPAN => Fit::Span, _ => Fit::Fill };
+        let monitor = if fit == Fit::Span {
+            let (x, y) = (monitors.iter().map(|m| m.1.x).min().unwrap_or(0), monitors.iter().map(|m| m.1.y).min().unwrap_or(0));
+            Area { x, y, w: monitors.iter().map(|m| m.1.right()).max().unwrap_or(0) - x, h: monitors.iter().map(|m| m.1.bottom()).max().unwrap_or(0) - y }
+        } else { *monitor };
+        let file = Some(take(desktop.GetWallpaper(name)?)).filter(|f| !f.is_empty()).map(std::path::PathBuf::from);
+        let changed = file.as_ref().and_then(|f| f.metadata().ok()?.modified().ok());
+        Ok(Behind { file, changed, fit, color: rgb(desktop.GetBackgroundColor()?.0), monitor, place })
+    } }
+    /// The colours behind the place. `None` if the picture cannot be read.
+    pub fn look(&self, canvas: &Canvas) -> Option<Seen> {
+        let Some(file) = &self.file else { return tone::look(&[self.color]) };
+        let picture = canvas.small(file, 256).inspect_err(|e| eprintln!("desktop picture not read: {e}")).ok()?;
+        const N: i32 = 48;
+        let at = |i: i32, from: i32, size: i32| from as f32 + size as f32 * (i as f32 + 0.5) / N as f32;
+        tone::look(&(0..N * N).map(|i| {
+            let (x, y) = (at(i % N, self.place.x, self.place.w), at(i / N, self.place.y, self.place.h));
+            tone::source(self.fit, picture.real, self.monitor, x, y).map_or(self.color, |p| picture.at(p))
+        }).collect::<Vec<_>>())
+    }
+}
+fn rgb(bgr: u32) -> u32 { (bgr & 0xff) << 16 | (bgr & 0xff00) | (bgr >> 16 & 0xff) }
+
+/// The colours of Windows while it shows high contrast.
+pub fn high_contrast() -> Option<Theme> { unsafe {
+    let mut h = HIGHCONTRASTW { cbSize: size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
+    SystemParametersInfoW(SPI_GETHIGHCONTRAST, h.cbSize, Some(&mut h as *mut _ as *mut _), Default::default()).ok()?;
+    if (h.dwFlags & HCF_HIGHCONTRASTON).0 == 0 { return None }
+    let c = |n| rgb(GetSysColor(n));
+    Some(tone::plain(&Plain { back: c(COLOR_WINDOW), ink: c(COLOR_WINDOWTEXT), sub: c(COLOR_WINDOWTEXT), mark: c(COLOR_HIGHLIGHT), on_mark: c(COLOR_HIGHLIGHTTEXT) }))
 } }

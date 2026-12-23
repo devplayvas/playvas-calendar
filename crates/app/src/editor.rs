@@ -1,7 +1,7 @@
 //! Entry window of one day: one line per entry, saved when it closes.
-use crate::{app::{App, SCOPE_NAMES, SCOPES, app}, sheet::finish_syllable, system::{Menu, load_font}};
-use playvas_calendar_core::{date::{Date, days_in_month}, note::{self, Line}, place::{self, Area}, repeat::{Holidays, On, Repeat, WORKDAYS}};
-use playvas_calendar_render::{FONT_BOLD, FONT_REGULAR, PALETTE};
+use crate::{app::{App, SCOPE_NAMES, SCOPES, app}, sheet::{field_colors, finish_syllable}, system::{Menu, load_font}};
+use playvas_calendar_core::{date::{Date, days_in_month}, note::{self, Line}, panel::Shade, place::{self, Area}, repeat::{Holidays, On, Repeat, WORKDAYS}, theme::PALETTE};
+use playvas_calendar_render::{FONT_BOLD, FONT_REGULAR};
 use playvas_calendar_store::{COLOR, Entry, Key, Mark, Scope, match_lines};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -20,9 +20,6 @@ const FOOT: f32 = 34.0;
 const SIDE: f32 = 116.0;
 /// Row that asks which days of a repeating entry a change is for.
 const BAR: f32 = 32.0;
-const INK: u32 = 0x1c2430;
-const SUB: u32 = 0x64707f;
-const ACCENT: u32 = 0x0b7a63;
 const WEEKDAYS: [&str; 7] = ["일", "월", "화", "수", "목", "금", "토"];
 
 struct Editor {
@@ -30,6 +27,7 @@ struct Editor {
     text: HWND,
     date: Date,
     scale: f32,
+    shade: &'static Shade,
     /// Entries as they were when the window opened
     saved: Vec<Entry>,
     /// Every line, with the entry it was and the colour that was chosen for it here
@@ -87,7 +85,7 @@ pub fn open(app: &App, date: Date, at: Option<&Key>, draft: Option<String>, cell
     let marks = (0..lines.len()).map(|n| Mark { color: None, was: Some(n).filter(|n| *n < saved.len()) }).collect();
     let e = Rc::new(Editor {
         lines: RefCell::new((lines.clone(), marks)),
-        hwnd, text, date, scale, saved, drafts: RefCell::new(draft.iter().map(|d| d.trim().to_string()).collect()), chosen: Cell::new(None), asks: Cell::new(false), chips: Default::default(), closing: Cell::new(false), before, loaded,
+        hwnd, text, date, scale, shade: app.shade(), saved, drafts: RefCell::new(draft.iter().map(|d| d.trim().to_string()).collect()), chosen: Cell::new(None), asks: Cell::new(false), chips: Default::default(), closing: Cell::new(false), before, loaded,
         font: font("Pretendard", 14.0, 400), bold: font("Pretendard", 12.0, 700), small: font("Pretendard", 11.0, 400), symbols: font(&app.symbols(), 14.0, 400), cross: font(&app.symbols(), 10.0, 400),
     });
     OPEN.with(|o| *o.borrow_mut() = Some(e.clone()));
@@ -365,39 +363,40 @@ impl Editor {
             size.right - size.left
         };
         SetBkMode(dc, TRANSPARENT);
-        fill(RECT { left: 0, top: 0, right: w, bottom: h }, 0xffffff);
+        let s = self.shade;
+        fill(RECT { left: 0, top: 0, right: w, bottom: h }, s.back);
         let head = RECT { left: 0, top: 0, right: w, bottom: self.px(HEAD) };
-        fill(head, 0xeef1f5);
-        fill(RECT { left: 0, top: h - self.px(FOOT), right: w, bottom: h - self.px(FOOT) + self.px(1.0).max(1) }, 0xe3e7ec);
+        fill(head, s.side);
+        fill(RECT { left: 0, top: h - self.px(FOOT), right: w, bottom: h - self.px(FOOT) + self.px(1.0).max(1) }, s.line);
         let (_, m, d) = self.date.ymd();
         let holiday = playvas_calendar_core::holiday::name_of(self.date);
         let red = holiday.is_some() || self.date.is_weekend();
         let mut r = RECT { left: self.px(11.0), ..head };
-        r.left += write(&format!("{m}월 {d}일 {}", WEEKDAYS[self.date.weekday() as usize]), r, self.bold, if red { 0xc0301f } else { INK }, DT_LEFT) + self.px(7.0);
-        if let Some(name) = holiday { write(&name, RECT { right: w - self.px(36.0), ..r }, self.small, 0xc0301f, DT_LEFT | DT_END_ELLIPSIS); }
+        r.left += write(&format!("{m}월 {d}일 {}", WEEKDAYS[self.date.weekday() as usize]), r, self.bold, if red { s.red } else { s.ink }, DT_LEFT) + self.px(7.0);
+        if let Some(name) = holiday { write(&name, RECT { right: w - self.px(36.0), ..r }, self.small, s.red, DT_LEFT | DT_END_ELLIPSIS); }
         let color = self.color();
         let scope = self.scope().filter(|_| self.asks.get());
         self.chips.borrow_mut().clear();
         for (p, r) in self.parts() {
             match p {
-                Part::Close => { write("\u{E8BB}", r, self.cross, SUB, DT_CENTER); }
-                Part::Todo => { write("\u{E73A}", r, self.symbols, SUB, DT_CENTER); }
-                Part::Dday => { write("\u{E7C1}", r, self.symbols, SUB, DT_CENTER); }
-                Part::Span => { write("\u{E787}", r, self.symbols, SUB, DT_CENTER); }
-                Part::Repeat => { write("\u{E8EE}", r, self.symbols, SUB, DT_CENTER); }
-                Part::Remind => { write("\u{EA8F}", r, self.symbols, SUB, DT_CENTER); }
-                Part::Remove => { write("\u{E74D}", r, self.symbols, SUB, DT_CENTER); }
+                Part::Close => { write("\u{E8BB}", r, self.cross, s.sub, DT_CENTER); }
+                Part::Todo => { write("\u{E73A}", r, self.symbols, s.sub, DT_CENTER); }
+                Part::Dday => { write("\u{E7C1}", r, self.symbols, s.sub, DT_CENTER); }
+                Part::Span => { write("\u{E787}", r, self.symbols, s.sub, DT_CENTER); }
+                Part::Repeat => { write("\u{E8EE}", r, self.symbols, s.sub, DT_CENTER); }
+                Part::Remind => { write("\u{EA8F}", r, self.symbols, s.sub, DT_CENTER); }
+                Part::Remove => { write("\u{E74D}", r, self.symbols, s.sub, DT_CENTER); }
                 Part::Color(c) => {
                     let k = self.px(13.0);
                     let (x, y) = ((r.left + r.right - k) / 2, (r.top + r.bottom - k) / 2);
                     let around = self.px(3.0);
-                    if color == c { frame(RECT { left: x - around, top: y - around, right: x + k + around, bottom: y + k + around }, 0xffffff, INK, 5.0) }
+                    if color == c { frame(RECT { left: x - around, top: y - around, right: x + k + around, bottom: y + k + around }, s.back, s.ink, 5.0) }
                     frame(RECT { left: x, top: y, right: x + k, bottom: y + k }, PALETTE[c as usize], PALETTE[c as usize], 4.0);
                 }
                 Part::Scope(i) => if let Some((chosen, rule)) = scope {
                     let on = SCOPES[i] == chosen;
-                    if on { frame(r, 0xe0f3ee, ACCENT, 5.0) }
-                    write(SCOPE_NAMES[i], r, self.small, if on { ACCENT } else if rule && SCOPES[i] == Scope::This { 0xb4bcc6 } else { SUB }, DT_CENTER);
+                    if on { frame(r, s.tint, s.accent, 5.0) }
+                    write(SCOPE_NAMES[i], r, self.small, if on { s.accent } else if rule && SCOPES[i] == Scope::This { s.off } else { s.sub }, DT_CENTER);
                 },
                 Part::Chip(_) => {}
             }
@@ -426,12 +425,12 @@ impl Editor {
             let signs = icon * all.len() as i32;
             let wide = (size.right + self.px(3.0)).min(self.px(SIDE - 10.0) - signs);
             let r = RECT { left: row.right - wide - signs - self.px(10.0), ..row };
-            frame(r, 0xe0f3ee, 0xe0f3ee, 5.0);
+            frame(r, s.tint, s.tint, 5.0);
             let mut x = r.left + self.px(4.0);
             for (i, (sign, _)) in all.iter().enumerate() {
-                write(sign, RECT { left: x, right: x + icon, ..r }, self.cross, ACCENT, DT_CENTER);
+                write(sign, RECT { left: x, right: x + icon, ..r }, self.cross, s.accent, DT_CENTER);
                 x += icon;
-                if i == 0 { write(&name, RECT { left: x + self.px(2.0), right: x + wide, ..r }, self.small, ACCENT, DT_LEFT | DT_END_ELLIPSIS); x += wide }
+                if i == 0 { write(&name, RECT { left: x + self.px(2.0), right: x + wide, ..r }, self.small, s.accent, DT_LEFT | DT_END_ELLIPSIS); x += wide }
             }
             self.chips.borrow_mut().push((n, r));
         }
@@ -451,11 +450,7 @@ unsafe extern "system" fn editor_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
     match msg {
         WM_PAINT => e.paint(),
         WM_ERASEBKGND => return LRESULT(1),
-        WM_CTLCOLOREDIT => {
-            let dc = HDC(w.0 as *mut _);
-            SetTextColor(dc, COLORREF((INK & 0xff) << 16 | (INK & 0xff00) | INK >> 16));
-            return LRESULT(GetStockObject(WHITE_BRUSH).0 as isize);
-        }
+        WM_CTLCOLOREDIT => return field_colors(w, e.shade),
         WM_COMMAND if matches!((w.0 >> 16) as u32, EN_CHANGE) => e.changed(),
         WM_COMMAND if (w.0 >> 16) as u32 == EN_VSCROLL => e.refresh(),
         // The left button must not take the focus from the text

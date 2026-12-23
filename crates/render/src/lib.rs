@@ -1,59 +1,12 @@
 //! Draws a layout with Direct2D on the CPU. No graphics device is created, which keeps memory use low.
 #![cfg(windows)]
-use playvas_calendar_core::layout::*;
+use playvas_calendar_core::{layout::*, panel::PICTURE, theme::{FADED, Face, Family, PALETTE, SHADOW, SHOWN, THEMES, Theme}};
 use std::{cell::RefCell, collections::HashMap, path::Path};
-use windows::Win32::Foundation::GENERIC_WRITE;
+use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
 use windows::Win32::Graphics::{Direct2D::{Common::*, *}, DirectWrite::*, Dxgi::Common::*, Imaging::*};
 use windows::Win32::System::Com::*;
 use windows::core::*;
 use windows_numerics::Vector2;
-
-type Rgba = (u32, f32);
-#[derive(Clone, Copy)]
-pub struct Theme {
-    pub name: &'static str,
-    pub header: Rgba, pub cell: Rgba, pub other: Rgba, pub holiday: Rgba,
-    pub ink: u32, pub sub: u32, pub red: u32, pub blue: u32, pub accent: u32, pub on_accent: u32, pub on_red: u32,
-    pub radius: f32,
-}
-pub const THEMES: [Theme; 3] = [
-    Theme { name: "glass", header: (0x101725, 0.88), cell: (0x101725, 0.86), other: (0x101725, 0.82), holiday: (0x2e0f1a, 0.86), ink: 0xf3f6fb, sub: 0xbcc6d6, red: 0xff8075, blue: 0x86b8ff, accent: 0x4fd1b5, on_accent: 0x06251f, on_red: 0x2b0508, radius: 4.0 },
-    Theme { name: "hanji", header: (0xf8f2e5, 0.95), cell: (0xf8f2e5, 0.94), other: (0xeae0cc, 0.93), holiday: (0xf6dcd2, 0.96), ink: 0x2c2520, sub: 0x5a4d40, red: 0xad1f12, blue: 0x35618f, accent: 0x2f6b52, on_accent: 0xfff8ec, on_red: 0xfff8ec, radius: 0.0 },
-    Theme { name: "ink", header: (0x0e1013, 1.0), cell: (0x0e1013, 1.0), other: (0x17191d, 1.0), holiday: (0x2a1110, 1.0), ink: 0xeceae4, sub: 0x9c9a92, red: 0xff5b47, blue: 0x6fa8dc, accent: 0xffd23f, on_accent: 0x15130a, on_red: 0x1c0503, radius: 0.0 },
-];
-pub const PALETTE: [u32; 7] = [0xc8412f, 0x9a5f12, 0x2f7d50, 0x127a69, 0x3270c0, 0x7d5bbf, 0x606c7a];
-
-impl Theme {
-    fn dark(&self) -> bool { luminance(self.cell.0) < 0.2 }
-}
-fn mix(a: u32, b: u32, t: f32) -> u32 {
-    let f = |s: u32| { let (x, y) = (((a >> s) & 255) as f32, ((b >> s) & 255) as f32); ((x + (y - x) * t).round() as u32) << s };
-    f(16) | f(8) | f(0)
-}
-fn lighten(rgb: u32, t: f32) -> u32 { mix(rgb, 0xffffff, t) }
-fn luminance(rgb: u32) -> f32 {
-    let f = |s: u32| { let v = ((rgb >> s) & 255) as f32 / 255.0; if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } };
-    0.2126 * f(16) + 0.7152 * f(8) + 0.0722 * f(0)
-}
-/// Contrast of text on a panel over the desktop colour `back` (4.5 or more reads well at small sizes).
-pub fn contrast(ink: u32, panel: (u32, f32), back: u32) -> f32 {
-    let (a, b) = (luminance(ink), luminance(mix(back, panel.0, panel.1)));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
-}
-
-/// Opacity of days outside the month.
-const FADED: f32 = 0.78;
-/// Every contrast of a theme: (name, value, minimum). 3.0 for days outside the month, 4.5 for the rest.
-pub fn contrasts(t: &Theme, back: u32) -> Vec<(&'static str, f32, f32)> {
-    let faded = |ink: u32, panel: Rgba| { let p = mix(back, panel.0, panel.1); contrast(mix(p, ink, FADED), (p, 1.0), 0) };
-    let bar = PALETTE.iter().map(|b| contrast(0xffffff, (*b, 1.0), 0)).fold(f32::MAX, f32::min);
-    vec![
-        ("text", contrast(t.ink, t.cell, back), 4.5), ("secondary", contrast(t.sub, t.cell, back), 4.5), ("accent", contrast(t.accent, t.cell, back), 4.5),
-        ("red", contrast(t.red, t.cell, back), 4.5), ("blue", contrast(t.blue, t.cell, back), 4.5), ("holiday", contrast(t.red, t.holiday, back), 4.5), ("holiday secondary", contrast(t.sub, t.holiday, back), 4.5),
-        ("today", contrast(t.on_accent, (t.accent, 1.0), 0), 4.5), ("today on a red day", contrast(t.on_red, (t.red, 1.0), 0), 4.5), ("bar", bar, 4.5),
-        ("outside text", faded(t.ink, t.other), 3.0), ("outside secondary", faded(t.sub, t.other), 3.0), ("outside red", faded(t.red, t.other), 3.0), ("outside holiday", faded(t.red, t.holiday), 3.0),
-    ]
-}
 
 fn color(rgb: u32, a: f32) -> D2D1_COLOR_F {
     let f = |s: u32| ((rgb >> s) & 255) as f32 / 255.0;
@@ -64,14 +17,24 @@ pub const FONT_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/Pretendard
 pub const FONT_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/Pretendard-SemiBold.otf");
 pub const FONT_BOLD: &[u8] = include_bytes!("../../../assets/fonts/Pretendard-Bold.otf");
 
+/// Digits and one syllable only, for the name of the month. `scripts/fonts.py` makes them.
+const FONT_SERIF: &[u8] = include_bytes!("../../../assets/fonts/MonthSerif.otf");
+const FONT_LIGHT: &[u8] = include_bytes!("../../../assets/fonts/MonthLight.otf");
+
+#[derive(PartialEq, Eq, Hash)]
+struct Measured { text: String, px: u32, weight: Weight, face: Option<Face> }
 pub struct Fonts {
     dw: IDWriteFactory5,
-    own: Option<IDWriteFontCollection1>,
+    own: Option<IDWriteFontCollection>,
+    system: Option<IDWriteFontCollection>,
     /// The collection reads the font data through it.
     loader: IDWriteInMemoryFontFileLoader,
+    /// Digits of the same width, for times.
+    even: IDWriteTypography,
     symbols: HSTRING,
     formats: RefCell<HashMap<(u32, Weight), IDWriteTextFormat>>,
-    widths: RefCell<HashMap<(String, u32, Weight), f32>>,
+    widths: RefCell<HashMap<Measured, f32>>,
+    present: RefCell<HashMap<&'static str, bool>>,
 }
 impl Fonts {
     /// Loads the bundled Pretendard, or falls back to Malgun Gothic.
@@ -79,38 +42,80 @@ impl Fonts {
         let dw: IDWriteFactory5 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
         let loader = dw.CreateInMemoryFontFileLoader()?;
         dw.RegisterFontFileLoader(&loader)?;
-        let load = || -> Result<IDWriteFontCollection1> {
+        let load = || -> Result<IDWriteFontCollection> {
             let set = dw.CreateFontSetBuilder()?;
-            for data in [FONT_REGULAR, FONT_SEMIBOLD, FONT_BOLD] {
+            for data in [FONT_REGULAR, FONT_SEMIBOLD, FONT_BOLD, FONT_SERIF, FONT_LIGHT] {
                 // With an owner given the data is used in place instead of being copied.
                 let file = loader.CreateInMemoryFontFileReference(&dw, data.as_ptr().cast(), data.len() as u32, &dw)?;
                 set.AddFontFile(&file)?;
             }
-            dw.CreateFontCollectionFromFontSet(&set.CreateFontSet()?)
+            dw.CreateFontCollectionFromFontSet(&set.CreateFontSet()?)?.cast()
         };
         let own = load().inspect_err(|e| eprintln!("bundled font not loaded: {e}")).ok();
         let mut system = None;
         dw.GetSystemFontCollection(false, &mut system, false)?;
-        let has = |name: &str| { let (mut i, mut found) = (0, BOOL(0)); system.as_ref().is_some_and(|s| s.FindFamilyName(&HSTRING::from(name), &mut i, &mut found).is_ok()) && found.as_bool() };
-        let symbols = HSTRING::from(if has("Segoe Fluent Icons") { "Segoe Fluent Icons" } else { "Segoe MDL2 Assets" });
-        Ok(Fonts { dw, own, loader, symbols, formats: Default::default(), widths: Default::default() })
+        let system = system.map(|s| s.cast()).transpose()?;
+        let even = dw.CreateTypography()?;
+        even.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 })?;
+        let mut fonts = Fonts { dw, own, system, loader, even, symbols: HSTRING::new(), formats: Default::default(), widths: Default::default(), present: Default::default() };
+        fonts.symbols = HSTRING::from(if fonts.has("Segoe Fluent Icons") { "Segoe Fluent Icons" } else { "Segoe MDL2 Assets" });
+        Ok(fonts)
     } }
+    /// Whether Windows has a font.
+    fn has(&self, name: &'static str) -> bool {
+        *self.present.borrow_mut().entry(name).or_insert_with(|| {
+            let (mut i, mut found) = (0, BOOL(0));
+            self.system.as_ref().is_some_and(|s| unsafe { s.FindFamilyName(&HSTRING::from(name), &mut i, &mut found).is_ok() }) && found.as_bool()
+        })
+    }
     /// Font family with the symbols of this Windows version.
     pub fn symbols(&self) -> String { self.symbols.to_string() }
     pub fn bundled(&self) -> bool { self.own.is_some() }
+    /// Measures with the faces of a theme.
+    pub fn of<'a>(&'a self, theme: &'a Theme) -> Dressed<'a> { Dressed { fonts: self, theme } }
     fn format(&self, px: f32, weight: Weight) -> Result<IDWriteTextFormat> { unsafe {
         if let Some(f) = self.formats.borrow().get(&(px.to_bits(), weight)) { return Ok(f.clone()) }
-        let w = match weight { Weight::Regular => DWRITE_FONT_WEIGHT_NORMAL, Weight::SemiBold => DWRITE_FONT_WEIGHT_SEMI_BOLD, Weight::Bold => DWRITE_FONT_WEIGHT_BOLD };
+        let w = match weight { Weight::Regular | Weight::Year => DWRITE_FONT_WEIGHT_NORMAL, Weight::SemiBold | Weight::Day => DWRITE_FONT_WEIGHT_SEMI_BOLD, Weight::Bold | Weight::Month => DWRITE_FONT_WEIGHT_BOLD };
         let make = |family: PCWSTR, own: Option<&IDWriteFontCollection>| self.dw.CreateTextFormat(family, own, w, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px, w!("ko-kr"));
-        let f = match &self.own { Some(c) => make(w!("Pretendard"), Some(&c.cast()?))?, None => make(w!("Malgun Gothic"), None)? };
+        let f = match &self.own { Some(c) => make(w!("Pretendard"), Some(c))?, None => make(w!("Malgun Gothic"), None)? };
         f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
         self.formats.borrow_mut().insert((px.to_bits(), weight), f.clone());
         Ok(f)
     } }
-    fn shape(&self, text: &str, px: f32, weight: Weight) -> Result<IDWriteTextLayout> { unsafe {
+    fn shape(&self, text: &str, px: f32, weight: Weight, theme: &Theme) -> Result<IDWriteTextLayout> { unsafe {
         let wide: Vec<u16> = text.encode_utf16().collect();
-        self.dw.CreateTextLayout(&wide, &self.format(px, weight)?, 100_000.0, 1000.0)
+        let layout = self.dw.CreateTextLayout(&wide, &self.format(px, weight)?, 100_000.0, 1000.0)?;
+        let all = DWRITE_TEXT_RANGE { startPosition: 0, length: wide.len() as u32 };
+        if text.as_bytes().first().is_some_and(u8::is_ascii_digit) && text.contains(':') { layout.SetTypography(&self.even, all)? }
+        if let Some(face) = face(theme, weight) {
+            // The fonts of Windows are only used for digits, and the syllable next to them stays in Pretendard
+            let digits = DWRITE_TEXT_RANGE { startPosition: 0, length: text.bytes().take_while(u8::is_ascii_digit).count() as u32 };
+            let (collection, name, range) = match face.family {
+                Family::Pretendard => (None, "", all),
+                Family::Serif => (self.own.as_ref(), "Playvas Month Serif", all),
+                Family::Light => (self.own.as_ref(), "Playvas Month Light", all),
+                Family::Windows(n) if self.has(n) => (self.system.as_ref(), n, digits),
+                Family::Windows(_) => return Ok(layout),
+            };
+            if let Some(c) = collection { layout.SetFontCollection(c, range)?; layout.SetFontFamilyName(&HSTRING::from(name), range)? }
+            layout.SetFontWeight(DWRITE_FONT_WEIGHT(face.weight as i32), range)?;
+        }
+        Ok(layout)
     } }
+    fn measure(&self, text: &str, px: f32, weight: Weight, theme: &Theme) -> f32 {
+        let key = Measured { text: text.to_string(), px: px.to_bits(), weight, face: face(theme, weight) };
+        if let Some(w) = self.widths.borrow().get(&key) { return *w }
+        let w = self.shape(text, px, weight, theme).and_then(|l| unsafe { let mut m = DWRITE_TEXT_METRICS::default(); l.GetMetrics(&mut m)?; Ok(m.widthIncludingTrailingWhitespace) }).unwrap_or(f32::MAX);
+        // Cleared now and then so that they do not grow while the window is resized.
+        let mut cache = self.widths.borrow_mut();
+        if cache.len() > 4000 { cache.clear(); self.formats.borrow_mut().clear() }
+        cache.insert(key, w);
+        w
+    }
+}
+/// The face of a theme for a text that has one.
+fn face(theme: &Theme, weight: Weight) -> Option<Face> {
+    match weight { Weight::Day => Some(theme.day), Weight::Month => Some(theme.month), Weight::Year => Some(theme.year), _ => None }
 }
 impl Drop for Fonts {
     fn drop(&mut self) {
@@ -120,19 +125,23 @@ impl Drop for Fonts {
     }
 }
 impl Measure for Fonts {
-    fn width(&self, text: &str, px: f32, weight: Weight) -> f32 {
-        let key = (text.to_string(), px.to_bits(), weight);
-        if let Some(w) = self.widths.borrow().get(&key) { return *w }
-        let w = self.shape(text, px, weight).and_then(|l| unsafe { let mut m = DWRITE_TEXT_METRICS::default(); l.GetMetrics(&mut m)?; Ok(m.widthIncludingTrailingWhitespace) }).unwrap_or(f32::MAX);
-        // Cleared now and then so that it does not grow while the window is resized.
-        let mut cache = self.widths.borrow_mut();
-        if cache.len() > 4000 { cache.clear() }
-        cache.insert(key, w);
-        w
-    }
+    fn width(&self, text: &str, px: f32, weight: Weight) -> f32 { self.measure(text, px, weight, &THEMES[0]) }
+}
+pub struct Dressed<'a> { fonts: &'a Fonts, theme: &'a Theme }
+impl Measure for Dressed<'_> {
+    fn width(&self, text: &str, px: f32, weight: Weight) -> f32 { self.fonts.measure(text, px, weight, self.theme) }
 }
 
 pub struct Canvas { d2d: ID2D1Factory, wic: IWICImagingFactory }
+/// A picture made small.
+pub struct Small { pub real: (f32, f32), w: u32, h: u32, colors: Vec<u32> }
+impl Small {
+    /// The colour at a place from 0 to 1.
+    pub fn at(&self, (x, y): (f32, f32)) -> u32 {
+        let to = |v: f32, n: u32| ((v * n as f32) as u32).min(n - 1);
+        self.colors[(to(y, self.h) * self.w + to(x, self.w)) as usize]
+    }
+}
 pub struct Picture { pub w: u32, pub h: u32, bitmap: IWICBitmap }
 impl Picture {
     /// Premultiplied BGRA, top row first. `out` holds `w * h * 4` bytes.
@@ -173,7 +182,7 @@ impl Canvas {
         rt.PopAxisAlignedClip();
         brush.SetColor(&color(0x1c2430, 1.0));
         if let Some(day) = day {
-            let t = fonts.shape(&day.to_string(), (s * 0.72).round(), Weight::Bold)?;
+            let t = fonts.shape(&day.to_string(), (s * 0.72).round(), Weight::Bold, &THEMES[0])?;
             let mut m = DWRITE_TEXT_METRICS::default();
             t.GetMetrics(&mut m)?;
             rt.DrawTextLayout(Vector2 { X: (s - m.width) / 2.0, Y: band + (s - band - m.height) / 2.0 }, &t, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
@@ -191,15 +200,17 @@ impl Canvas {
     } }
 
     pub fn draw(&self, l: &Layout, fonts: &Fonts, theme: &Theme, f: Frame) -> Result<Picture> {
-        self.shapes(&l.shapes, fonts, theme, f.w.max((MIN_WIDTH * f.scale).round() as i32) as u32, f.h.max((MIN_HEIGHT * f.scale).round() as i32) as u32, f.scale)
+        self.shapes(&l.shapes, &[], fonts, theme, f.w.max((MIN_WIDTH * f.scale).round() as i32) as u32, f.h.max((MIN_HEIGHT * f.scale).round() as i32) as u32, f.scale)
     }
-    pub fn shapes(&self, shapes: &[Shape], fonts: &Fonts, theme: &Theme, w: u32, h: u32, scale: f32) -> Result<Picture> { unsafe {
+    /// `pictures` = those that `Shape::Picture` stands for.
+    #[allow(clippy::too_many_arguments)]
+    pub fn shapes(&self, shapes: &[Shape], pictures: &[Picture], fonts: &Fonts, theme: &Theme, w: u32, h: u32, scale: f32) -> Result<Picture> { unsafe {
         let (bitmap, rt) = self.target(w, h)?;
         let brush = rt.CreateSolidColorBrush(&color(0, 1.0), None)?;
         let paint = |rgb: u32, a: f32| { brush.SetColor(&color(rgb, a)); &brush };
         let ink = |i: Ink| match i {
             Ink::Normal => theme.ink, Ink::Sub => theme.sub, Ink::Red => theme.red, Ink::Blue => theme.blue,
-            Ink::Accent => theme.accent, Ink::OnAccent => theme.on_accent, Ink::OnRed => theme.on_red, Ink::White => 0xffffff, Ink::Palette(k) | Ink::Duty(k) => PALETTE[k as usize % PALETTE.len()], Ink::Rgb(c) => c,
+            Ink::Accent => theme.accent, Ink::Note => theme.note(), Ink::OnAccent => theme.on_accent, Ink::OnRed => theme.on_red, Ink::White => 0xffffff, Ink::Palette(k) | Ink::Duty(k) => PALETTE[k as usize % 7], Ink::Mark(k) => theme.mark(k), Ink::Rgb(c) => c,
         };
         let rect = |r: &Rect| D2D_RECT_F { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() };
         let round = |r: &Rect, radius: f32| D2D1_ROUNDED_RECT { rect: rect(r), radiusX: radius, radiusY: radius };
@@ -207,46 +218,75 @@ impl Canvas {
         let fill = |r: &Rect, radius: f32, b: &ID2D1SolidColorBrush| {
             if radius > 0.0 { rt.FillRoundedRectangle(&round(r, radius), b) } else { rt.FillRectangle(&rect(r), b) }
         };
+        let mut sheet: Option<Rect> = None;
         rt.BeginDraw();
         rt.Clear(Some(&color(0, 0.0)));
         for shape in shapes {
             match shape {
-                Shape::Panel { rect, tone } => {
-                    let (rgb, a) = match tone { Tone::Header => theme.header, Tone::Cell => theme.cell, Tone::OtherMonth => theme.other, Tone::Holiday => theme.holiday };
-                    fill(rect, theme.radius * scale, paint(rgb, a));
+                Shape::Sheet { rect } => { sheet = Some(*rect); fill(rect, theme.look.radius * scale, paint(theme.sheet.0, theme.sheet.1)) }
+                Shape::Tint { rect, tone } => {
+                    let (rgb, a) = theme.tint(*tone);
+                    // The days at the lower corners of the sheet have its corners
+                    let r = theme.look.radius * scale;
+                    let low = sheet.is_some_and(|s| rect.bottom() > s.bottom() - 0.5);
+                    let corner = |on: bool| if on && low { r } else { 0.0 };
+                    let sides = (rect.x < 0.5, sheet.is_some_and(|s| rect.right() > s.right() - 0.5));
+                    self.corners(&rt, rect, [0.0, 0.0, corner(sides.1), corner(sides.0)], paint(rgb, a))?;
                 }
+                Shape::Rule { rect } => fill(rect, 0.0, paint(theme.line.0, theme.line.1)),
+                Shape::Today { rect, ink: i } => self.today(&rt, theme, rect, paint(ink(*i), 1.0), scale)?,
                 Shape::Fill { rect, ink: i, radius, faded } => {
-                    // Small marks are lightened on dark themes. Bars carry white text and keep their colour.
-                    let small = (matches!(i, Ink::Palette(_)) && rect.w <= rect.h * 1.5) || (matches!(i, Ink::Duty(_)) && rect.h <= 4.0 * scale);
-                    let rgb = if small && theme.dark() { lighten(ink(*i), 0.38) } else { ink(*i) };
+                    if theme.shadow && matches!(i, Ink::Mark(_)) {
+                        let far = scale.round().max(1.0);
+                        fill(&Rect { x: rect.x - far, y: rect.y - far, w: rect.w + far * 2.0, h: rect.h + far * 2.0 }, *radius + far, paint(0, SHADOW * dim(*faded)));
+                    }
+                    let rgb = match i { Ink::Duty(k) if rect.h <= 4.0 * scale => theme.mark(*k), i => ink(*i) };
                     fill(rect, *radius, paint(rgb, dim(*faded)));
                 }
+                Shape::Band { rect, color, faded } => { let (rgb, a) = theme.band(*color); fill(rect, 3.0 * scale, paint(rgb, a * dim(*faded))) }
+                Shape::Bar { rect, color, faded, open } => {
+                    let r = |open: bool| if open { 0.0 } else { 3.0 * scale };
+                    self.corners(&rt, rect, [r(open.0), r(open.1), r(open.1), r(open.0)], paint(PALETTE[*color as usize % 7], dim(*faded)))?;
+                }
                 Shape::Text { rect, text, px, weight, ink: i, faded, strike } => {
-                    let t = fonts.shape(text, *px, *weight)?;
+                    let t = fonts.shape(text, *px, *weight, theme)?;
                     if *strike { t.SetStrikethrough(true, DWRITE_TEXT_RANGE { startPosition: 0, length: text.encode_utf16().count() as u32 })? }
                     let mut m = DWRITE_TEXT_METRICS::default();
                     t.GetMetrics(&mut m)?;
-                    let at = Vector2 { X: rect.x, Y: (rect.y + (rect.h - m.height) / 2.0).round() };
-                    rt.DrawTextLayout(at, &t, paint(ink(*i), dim(*faded)), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+                    let (x, y) = (rect.x, (rect.y + (rect.h - m.height) / 2.0).round());
+                    if theme.shadow && !matches!(i, Ink::White | Ink::Rgb(_)) {
+                        // Eight times next to the letter. Three of them meet at a straight edge.
+                        let b = paint(0, (1.0 - (1.0 - SHADOW).cbrt()) * dim(*faded));
+                        let far = scale.round().max(1.0);
+                        for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
+                            rt.DrawTextLayout(Vector2 { X: x + dx * far, Y: y + dy * far }, &t, b, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                        }
+                    }
+                    rt.DrawTextLayout(Vector2 { X: x, Y: y }, &t, paint(ink(*i), dim(*faded)), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
                 }
                 Shape::Check { rect, done, faded, on_bar } => {
                     let line = (1.3 * scale).max(1.0);
                     let r = Rect { x: rect.x + line / 2.0, y: rect.y + line / 2.0, w: rect.w - line, h: rect.h - line };
                     let b = paint(if *on_bar { 0xffffff } else { theme.sub }, dim(*faded));
-                    rt.DrawRoundedRectangle(&round(&r, 2.0 * scale), b, line, None);
+                    if *done && !on_bar { fill(rect, 2.0 * scale, b) } else { rt.DrawRoundedRectangle(&round(&r, 2.0 * scale), b, line, None) }
                     if *done {
+                        let b = if *on_bar { b } else { paint(theme.sheet.0, 1.0) };
                         let p = |x: f32, y: f32| Vector2 { X: rect.x + rect.w * x, Y: rect.y + rect.h * y };
                         rt.DrawLine(p(0.25, 0.52), p(0.44, 0.70), b, line * 1.2, None);
                         rt.DrawLine(p(0.44, 0.70), p(0.76, 0.32), b, line * 1.2, None);
                     }
                 }
                 Shape::Outline { rect, ink: i, line, radius } => {
-                    let line = *line;
                     let r = Rect { x: rect.x + line / 2.0, y: rect.y + line / 2.0, w: rect.w - line, h: rect.h - line };
-                    rt.DrawRoundedRectangle(&round(&r, radius.unwrap_or(theme.radius * scale)), paint(ink(*i), 1.0), line, None);
+                    rt.DrawRoundedRectangle(&round(&r, *radius), paint(ink(*i), 1.0), *line, None);
+                }
+                Shape::Picture { rect: r, n } => if let Some(p) = pictures.get(*n) {
+                    let b = rt.CreateBitmapFromWicBitmap(&p.bitmap, None)?;
+                    rt.DrawBitmap(&b, Some(&rect(r)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
                 }
                 Shape::Icon { rect: r, icon, ink: i } => {
-                    let glyph = match icon { Icon::Prev => 0xE76B, Icon::Next => 0xE76C, Icon::Search => 0xE721, Icon::Sync => 0xE753, Icon::Lock => 0xE72E, Icon::Unlock => 0xE785, Icon::Settings => 0xE713, Icon::More => 0xE712, Icon::Close => 0xE8BBu16 };
+                    let glyph = match icon { Icon::Prev => 0xE76B, Icon::Next => 0xE76C, Icon::Search => 0xE721, Icon::Sync => 0xE753, Icon::Lock => 0xE72E, Icon::Unlock => 0xE785, Icon::Settings => 0xE713, Icon::More => 0xE712, Icon::Close => 0xE8BB,
+                        Icon::Screen => 0xE790, Icon::Date => 0xE787, Icon::Entries => 0xE73A, Icon::Duties => 0xE8AB, Icon::Data => 0xE8B7, Icon::About => 0xE946u16 };
                     let px = match icon { Icon::Prev | Icon::Next => r.h * 0.42, Icon::Close => r.h * 0.32, _ => r.h * 0.52 };
                     let t = fonts.dw.CreateTextFormat(&fonts.symbols, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px.round(), w!("ko-kr"))?;
                     t.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
@@ -255,10 +295,107 @@ impl Canvas {
                 }
             }
         }
+        if let Some(s) = sheet {
+            let (rgb, a) = theme.edge();
+            let line = scale.floor().max(1.0);
+            let r = Rect { x: s.x + line / 2.0, y: s.y + line / 2.0, w: s.w - line, h: s.h - line };
+            rt.DrawRoundedRectangle(&round(&r, (theme.look.radius * scale - line / 2.0).max(0.0)), paint(rgb, a), line, None);
+        }
         rt.EndDraw(None, None)?;
         Ok(Picture { w, h, bitmap })
     } }
+    /// Fills a rectangle with its own radius at every corner, from the upper left one clockwise.
+    fn corners(&self, rt: &ID2D1RenderTarget, r: &Rect, k: [f32; 4], brush: &ID2D1SolidColorBrush) -> Result<()> { unsafe {
+        if k.iter().all(|k| *k <= 0.0) { rt.FillRectangle(&D2D_RECT_F { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() }, brush); return Ok(()) }
+        let k = k.map(|k| k.min(r.w / 2.0).min(r.h / 2.0));
+        let p = |x: f32, y: f32| Vector2 { X: x, Y: y };
+        let path = self.d2d.CreatePathGeometry()?;
+        let sink = path.Open()?;
+        let arc = |to: Vector2, k: f32| if k > 0.0 { sink.AddArc(&D2D1_ARC_SEGMENT { point: to, size: D2D_SIZE_F { width: k, height: k }, rotationAngle: 0.0, sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE, arcSize: D2D1_ARC_SIZE_SMALL }) };
+        let (x, y, right, bottom) = (r.x, r.y, r.right(), r.bottom());
+        sink.BeginFigure(p(x + k[0], y), D2D1_FIGURE_BEGIN_FILLED);
+        sink.AddLine(p(right - k[1], y)); arc(p(right, y + k[1]), k[1]);
+        sink.AddLine(p(right, bottom - k[2])); arc(p(right - k[2], bottom), k[2]);
+        sink.AddLine(p(x + k[3], bottom)); arc(p(x, bottom - k[3]), k[3]);
+        sink.AddLine(p(x, y + k[0])); arc(p(x + k[0], y), k[0]);
+        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        sink.Close()?;
+        rt.FillGeometry(&path, brush, None);
+        Ok(())
+    } }
+    /// The mark of today, around or below its number.
+    fn today(&self, rt: &ID2D1RenderTarget, theme: &Theme, r: &Rect, brush: &ID2D1SolidColorBrush, s: f32) -> Result<()> { unsafe {
+        let rect = |r: &Rect| D2D_RECT_F { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() };
+        let inner = |by: f32| Rect { x: r.x + by, y: r.y + by, w: r.w - by * 2.0, h: r.h - by * 2.0 };
+        let round = |r: &Rect, k: f32| D2D1_ROUNDED_RECT { rect: rect(r), radiusX: k, radiusY: k };
+        match theme.look.today {
+            Today::Block => rt.FillRoundedRectangle(&round(r, (theme.look.radius / 2.0).min(5.0) * s), brush),
+            Today::Seal => {
+                rt.FillRoundedRectangle(&round(r, 2.0 * s), brush);
+                let line = rt.CreateSolidColorBrush(&color(0xffffff, 0.5), None)?;
+                rt.DrawRectangle(&rect(&inner(2.0 * s)), &line, (0.8 * s).max(0.8), None);
+            }
+            Today::Ring => {
+                let k = 0.8 * s;
+                rt.DrawEllipse(&D2D1_ELLIPSE { point: Vector2 { X: r.x + r.w / 2.0, Y: r.y + r.h / 2.0 }, radiusX: r.w / 2.0 - k + 1.0 * s, radiusY: r.h / 2.0 - k }, brush, k * 2.0, None);
+            }
+            Today::Underline => { let h = (2.5 * s).round(); rt.FillRectangle(&rect(&Rect { x: r.x + 3.0 * s, y: r.bottom() - h, w: r.w - 6.0 * s, h }), brush) }
+            Today::Pen => {
+                // One stroke that passes its beginning
+                let around = Rect { x: (r.x - 2.0 * s).max(1.5 * s), y: r.y - 1.0 * s, w: r.w + 5.0 * s, h: r.h + 1.0 * s };
+                let p = |x: f32, y: f32| Vector2 { X: around.x + around.w * x / 100.0, Y: around.y + around.h * y / 100.0 };
+                let path = self.d2d.CreatePathGeometry()?;
+                let sink = path.Open()?;
+                sink.BeginFigure(p(62.0, 5.0), D2D1_FIGURE_BEGIN_HOLLOW);
+                for (a, b, c) in [((30.0, -2.0), (3.0, 20.0), (4.0, 52.0)), ((5.0, 82.0), (30.0, 98.0), (59.0, 94.0)), ((87.0, 90.0), (101.0, 68.0), (97.0, 42.0)), ((93.0, 16.0), (70.0, 2.0), (38.0, 9.0))] {
+                    sink.AddBezier(&D2D1_BEZIER_SEGMENT { point1: p(a.0, a.1), point2: p(b.0, b.1), point3: p(c.0, c.1) });
+                }
+                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                sink.Close()?;
+                let ends = self.d2d.CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, miterLimit: 10.0, ..Default::default() }, None)?;
+                rt.DrawGeometry(&path, brush, 2.0 * s, &ends);
+            }
+        }
+        Ok(())
+    } }
 
+    /// Reads a picture made small, for its colours: its real size, the small width and height, and the colours.
+    pub fn small(&self, path: &Path, most: u32) -> Result<Small> { unsafe {
+        let decoder = self.wic.CreateDecoderFromFilename(&HSTRING::from(path.as_os_str()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        let frame = decoder.GetFrame(0)?;
+        let (mut w, mut h) = (0, 0);
+        frame.GetSize(&mut w, &mut h)?;
+        let by = (most as f32 / w.max(h).max(1) as f32).min(1.0);
+        let small = ((w as f32 * by).round().max(1.0) as u32, (h as f32 * by).round().max(1.0) as u32);
+        let scaler = self.wic.CreateBitmapScaler()?;
+        scaler.Initialize(&frame, small.0, small.1, WICBitmapInterpolationModeFant)?;
+        let plain = self.wic.CreateFormatConverter()?;
+        plain.Initialize(&scaler, &GUID_WICPixelFormat32bppBGR, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+        let mut bytes = vec![0u8; (small.0 * small.1 * 4) as usize];
+        plain.CopyPixels(std::ptr::null(), small.0 * 4, &mut bytes)?;
+        Ok(Small { real: (w as f32, h as f32), w: small.0, h: small.1, colors: bytes.as_chunks::<4>().0.iter().map(|p| u32::from_le_bytes(*p) & 0xffffff).collect() })
+    } }
+
+    /// The calendar in every theme, for the settings.
+    pub fn small_calendars(&self, fonts: &Fonts, c: &Content, scale: f32, look: impl Fn(usize) -> (Theme, Options)) -> Vec<Picture> {
+        let size = |v: f32| (v * scale).round() - (PICTURE.2 * scale).round() * 2.0;
+        let (w, h) = (size(PICTURE.0), size(PICTURE.1));
+        // Drawn twice as large, so that it is a calendar with dots and not a tiny window
+        let frame = Frame { w: (w * 2.0) as i32, h: (h * 2.0) as i32, scale, text: 1.0 };
+        SHOWN.iter().map_while(|n| {
+            let (theme, o) = look(*n);
+            let l = compose(frame, c, &Options { icons: &[], weeks: None, skip: None, ..o }, &fonts.of(&theme));
+            self.draw(&l, fonts, &theme, frame).and_then(|p| self.resized(&p, w as u32, h as u32)).inspect_err(|e| eprintln!("small calendar: {e}")).ok()
+        }).collect()
+    }
+    /// The same picture in another size.
+    pub fn resized(&self, p: &Picture, w: u32, h: u32) -> Result<Picture> { unsafe {
+        let scaler = self.wic.CreateBitmapScaler()?;
+        scaler.Initialize(&p.bitmap, w, h, WICBitmapInterpolationModeFant)?;
+        Ok(Picture { w, h, bitmap: self.wic.CreateBitmapFromSource(&scaler, WICBitmapCacheOnLoad)? })
+    } }
+    /// A picture from premultiplied BGRA.
+    pub fn picture(&self, w: u32, h: u32, pixels: &[u8]) -> Result<Picture> { Ok(Picture { w, h, bitmap: unsafe { self.wic.CreateBitmapFromMemory(w, h, &GUID_WICPixelFormat32bppPBGRA, w * 4, pixels)? } }) }
     pub fn save(&self, p: &Picture, path: &Path) -> Result<()> { unsafe {
         let st = self.wic.CreateStream()?;
         st.InitializeFromFilename(&HSTRING::from(path.as_os_str()), GENERIC_WRITE.0)?;

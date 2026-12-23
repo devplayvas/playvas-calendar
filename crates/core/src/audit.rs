@@ -2,6 +2,7 @@
 //! Besides overlaps and cut text, it compares the layout with the data: every date, name and title that should be there has to be there.
 use crate::layout::*;
 
+fn off_grid(r: &Rect) -> bool { [r.x, r.y, r.w, r.h].iter().any(|v| v.fract() != 0.0) }
 fn overlap(a: &Rect, b: &Rect) -> bool {
     a.right().min(b.right()) - a.x.max(b.x) > 0.6 && a.bottom().min(b.bottom()) - a.y.max(b.y) > 0.6
 }
@@ -13,9 +14,8 @@ fn shortened(shown: &str, full: &str) -> bool {
     let full = one_line(full);
     shown == full || shown.strip_suffix('…').is_some_and(|p| !p.is_empty() && full.starts_with(p))
 }
-fn is_bar(r: &Rect) -> bool { r.w > r.h * 1.5 }
 
-struct Word<'a> { rect: Rect, text: &'a str, ink: Ink }
+struct Word<'a> { rect: Rect, text: &'a str, ink: Ink, weight: Weight, faded: bool }
 
 pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) -> Vec<String> {
     let mut bad = Vec::new();
@@ -23,34 +23,34 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
     let whole = Rect { x: 0.0, y: 0.0, w: (f.w as f32).max((MIN_WIDTH * s).round()), h: (f.h as f32).max((MIN_HEIGHT * s).round()) };
     let mut solid: Vec<(Rect, &str)> = Vec::new(); // must not overlap
     let mut bars: Vec<Rect> = Vec::new();
-    let mut panels: Vec<Rect> = Vec::new();
+    let mut bands: Vec<Rect> = Vec::new();
+    let mut tints: Vec<(Rect, Tone)> = Vec::new();
     let mut words: Vec<Word> = Vec::new();
     let mut marks: Vec<Rect> = Vec::new();
     let mut duties: Vec<(Rect, u8)> = Vec::new();
-    let mut red_fill: Vec<Rect> = Vec::new();
+    let mut today: Vec<(Rect, Ink)> = Vec::new();
     let mut boxes: Vec<Rect> = Vec::new(); // check boxes on bars
+    if !matches!(l.shapes.first(), Some(Shape::Sheet { rect }) if *rect == whole) || l.shapes.iter().filter(|s| matches!(s, Shape::Sheet { .. })).count() != 1 { bad.push("not one sheet over the whole window".into()) }
     for shape in &l.shapes {
         let rect = match shape {
-            Shape::Panel { rect, .. } => {
-                if [rect.x, rect.y, rect.w, rect.h].iter().any(|v| v.fract() != 0.0) { bad.push(format!("panel off the pixel grid {rect:?}")) }
-                panels.push(*rect);
-                rect
-            }
+            Shape::Sheet { rect } | Shape::Rule { rect } => { if off_grid(rect) { bad.push(format!("off the pixel grid {shape:?}")) } rect }
+            Shape::Tint { rect, tone } => { if off_grid(rect) { bad.push(format!("off the pixel grid {shape:?}")) } tints.push((*rect, *tone)); rect }
+            Shape::Today { rect, ink } => { today.push((*rect, *ink)); rect }
+            Shape::Bar { rect, .. } => { bars.push(*rect); rect }
+            Shape::Band { rect, .. } => { bands.push(*rect); marks.push(*rect); rect }
+            Shape::Picture { rect, .. } => rect,
             Shape::Fill { rect, ink, .. } => {
-                if matches!(ink, Ink::Palette(_)) {
-                    if is_bar(rect) { bars.push(*rect) } else { solid.push((*rect, "mark")); marks.push(*rect) }
-                }
+                if matches!(ink, Ink::Mark(_)) { solid.push((*rect, "mark")); marks.push(*rect) }
                 if let Ink::Duty(k) = ink { duties.push((*rect, *k)) }
-                if *ink == Ink::Red { red_fill.push(*rect) }
                 rect
             }
-            Shape::Text { rect, text, px, weight, ink, .. } => {
+            Shape::Text { rect, text, px, weight, ink, faded, .. } => {
                 if *px < MIN_FONT * s - 0.01 { bad.push(format!("text too small {px} {text}")) }
                 if m.width(text, *px, *weight) > rect.w + 0.6 { bad.push(format!("text wider than its box {text}")) }
                 if px * 1.2 > rect.h + 0.6 { bad.push(format!("text taller than its box {text} {px} {}", rect.h)) }
                 if text.trim().is_empty() || text.chars().any(char::is_control) { bad.push(format!("empty text or line break {text:?}")) }
                 solid.push((*rect, text));
-                words.push(Word { rect: *rect, text, ink: *ink });
+                words.push(Word { rect: *rect, text, ink: *ink, weight: *weight, faded: *faded });
                 rect
             }
             Shape::Check { rect, on_bar, .. } => { solid.push((*rect, "check box")); if *on_bar { boxes.push(*rect) } else { marks.push(*rect) } rect }
@@ -60,8 +60,18 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
         if rect.w <= 0.0 || rect.h <= 0.0 { bad.push(format!("empty shape {shape:?}")) }
         if !inside(rect, &whole) { bad.push(format!("outside the window {shape:?}")) }
     }
+    // Every text belongs to one day, to a bar, to the header or to the line of a month in the list
+    let grid = l.days.first().map_or(whole.h, |d| d.rect.y);
+    let below = l.days.last().map_or(whole.h, |d| d.rect.bottom());
     for w in &words {
-        if !panels.iter().chain(&bars).any(|p| inside(&w.rect, p)) { bad.push(format!("text outside its panel: {}", w.text)) }
+        let alone = w.rect.bottom() <= grid + 0.6 || (l.list && w.rect.y >= below);
+        if !alone && !l.days.iter().map(|d| &d.rect).chain(&bars).any(|p| inside(&w.rect, p)) { bad.push(format!("text outside its day: {}", w.text)) }
+    }
+    for b in &bands {
+        if !l.days.iter().any(|d| inside(b, &d.rect)) { bad.push("band outside its day".into()) }
+        for (r, t) in &solid { if overlap(b, r) && !inside(r, b) { bad.push(format!("band overlaps {t}")) } }
+        if bars.iter().any(|a| overlap(a, b)) { bad.push("band overlaps a bar".into()) }
+        if solid.iter().filter(|r| inside(&r.0, b)).count() != 1 { bad.push("band without its title".into()) }
     }
     solid.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
     for (i, a) in solid.iter().enumerate() {
@@ -97,6 +107,7 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
     if l.days.len() != l.weeks as usize * 7 || l.weeks == 0 { bad.push(format!("{} days for {} weeks", l.days.len(), l.weeks)) }
     if l.days.windows(2).any(|p| p[1].date != p[0].date.add(1)) { bad.push("dates not consecutive".into()) }
     if l.days.first().is_some_and(|p| p.date.weekday() != o.week_start) { bad.push("wrong first weekday".into()) }
+    if today.len() != l.days.iter().filter(|d| d.date == c.today).count() { bad.push(format!("today marked {} times", today.len())) }
     let this_month = c.today.month() == c.month && c.today.ymd().0 == c.year;
     if this_month && o.skip.is_none() && !l.days.iter().any(|p| p.date == c.today) { bad.push("today not visible".into()) }
     for p in l.days.iter().take(7) {
@@ -119,11 +130,19 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
         // Red days
         let holiday = c.info.get(&d.date).and_then(|i| i.holiday.as_deref());
         let label = d.date.day().to_string();
-        let today_red = d.date == c.today && red_fill.iter().any(|r| inside(r, &d.rect));
-        match here.iter().find(|w| w.text == label) {
+        let today_red = d.date == c.today && today.iter().any(|(r, ink)| *ink == Ink::Red && inside(r, &d.rect));
+        let number = here.iter().find(|w| w.text == label && w.weight == Weight::Day);
+        match number {
             None => bad.push(format!("date missing {at:?}")),
             Some(w) if red_day(d.date, holiday.is_some()) != (w.ink == Ink::Red || today_red) => bad.push(format!("wrong red day {at:?} {:?}", w.ink)),
             _ => {}
+        }
+        // Colours of whole days, and what is dimmed
+        if !agenda {
+            let outside = d.date.month() != c.month || d.date.ymd().0 != c.year;
+            let tone = if holiday.is_some() { Some(Tone::Holiday) } else if d.date == c.today && matches!(o.look.today, Today::Block | Today::Ring) { Some(Tone::Today) } else if outside { Some(Tone::Outside) } else { None };
+            if tints.iter().find(|t| t.0 == d.rect).map(|t| t.1) != tone { bad.push(format!("wrong colour of the day {at:?}")) }
+            if number.is_some_and(|w| w.faded != (outside || (o.dim_past && d.date < c.today))) { bad.push(format!("wrongly dimmed {at:?}")) }
         }
         // The duty, by its colour and as far as there is room by its name
         let mark: Vec<_> = duties.iter().filter(|(r, _)| inside(r, &d.rect)).collect();
@@ -144,11 +163,14 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
         }
         // Solar term and lunar date, unless the holiday or +n needs the room
         let info = c.info.get(&d.date);
-        let (term, lunar) = (info.and_then(|i| i.term.as_deref()), info.and_then(|i| i.lunar.as_deref()));
+        let term = info.and_then(|i| i.term.as_deref());
+        let lunar = info.and_then(|i| moon(d.date, i, c.today, o));
+        let lunar = lunar.as_deref();
         let free = !agenda && holiday.is_none() && d.hidden == 0;
         let on_line = |t: &str, ink| here.iter().any(|w| w.text == t && w.ink == ink);
-        let left = here.iter().find(|w| w.text == label).map_or(0.0, |w| d.rect.right() - w.rect.right() - 17.0 * s);
-        if free && info.is_none_or(|i| i.duty.is_none()) && let Some(t) = term && m.width(t, l.body_px, Weight::SemiBold) <= left && !on_line(t, Ink::Accent) { bad.push(format!("solar term missing {at:?}")) }
+        let left = number.map_or(0.0, |w| d.rect.right() - w.rect.right() - 20.0 * s);
+        if free && info.is_none_or(|i| i.duty.is_none()) && let Some(t) = term && m.width(t, l.body_px, Weight::SemiBold) <= left && !on_line(t, Ink::Note) { bad.push(format!("solar term missing {at:?}")) }
+        if !agenda && lunar.is_none() && here.iter().any(|w| w.text.starts_with("음 ") && w.ink == Ink::Sub) { bad.push(format!("lunar date not asked for {at:?}")) }
         if free && l.lunar && term.is_none() && let Some(t) = lunar && !on_line(t, Ink::Sub) { bad.push(format!("lunar date missing {at:?}")) }
         if !agenda && !l.lunar && let Some(t) = lunar && on_line(t, Ink::Sub) { bad.push(format!("lunar date without room {at:?}")) }
         // As many entries drawn as counted, with their titles in order
@@ -156,8 +178,11 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
         let middle = d.rect.x + d.rect.w / 2.0;
         let drawn_bars = if agenda { 0 } else { bars.iter().filter(|b| b.x <= middle && b.right() >= middle && b.y >= d.rect.y && b.bottom() <= d.rect.bottom() + 0.6).count() };
         if signs.len() + drawn_bars != d.shown { bad.push(format!("entries drawn {at:?} {}+{drawn_bars} / {}", signs.len(), d.shown)) }
-        let titles: Vec<&str> = if agenda { spans.iter().map(|p| &*p.title).chain(items.iter().map(|e| &*e.title)).collect() } else { items.iter().map(|e| &*e.title).collect() };
-        for (sign, title) in signs.iter().zip(&titles) {
+        // What is done stands last
+        let done = |k: Kind| k == Kind::Todo { done: true };
+        let mut titles: Vec<(&str, Kind)> = if agenda { spans.iter().map(|p| (&*p.title, p.kind)).chain(items.iter().map(|e| (&*e.title, e.kind))).collect() } else { items.iter().map(|e| (&*e.title, e.kind)).collect() };
+        titles.sort_by_key(|t| done(t.1));
+        for (sign, (title, _)) in signs.iter().zip(&titles) {
             let y = sign.y + sign.h / 2.0;
             if !here.iter().any(|w| w.rect.x > sign.x && w.rect.y <= y && w.rect.bottom() >= y && shortened(w.text, title)) { bad.push(format!("title missing {at:?} {title:?}")) }
         }

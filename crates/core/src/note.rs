@@ -228,6 +228,9 @@ fn clock(s: &str, spoken: bool) -> Option<((u8, u8), &str)> {
     (hour < 24).then_some(((hour, minute), rest))
 }
 
+/// A time that stands alone.
+pub fn time(s: &str) -> Option<(u8, u8)> { clock(s, true).filter(|t| t.1.is_empty()).map(|t| t.0) }
+
 /// One or two digits.
 fn number(s: &str) -> Option<(u8, &str)> { let (n, len, rest) = digits(s)?; (len <= 2).then_some((n as u8, rest)) }
 /// Up to four digits: value, number of digits, rest.

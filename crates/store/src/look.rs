@@ -22,7 +22,7 @@ impl Store {
     pub(crate) fn series(&self) -> Result<HashMap<String, Row>> { Ok(self.rows("repeat IS NOT NULL AND deleted = 0", [])?.into_iter().map(|r| (r.id.clone(), r)).collect()) }
     /// Days of repeating entries that have a row of their own.
     fn replaced(&self) -> Result<HashSet<(String, i32)>> {
-        self.db.prepare_cached("SELECT series, origin FROM entry WHERE series IS NOT NULL AND deleted <> 1")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+        self.db.prepare_cached("SELECT series, origin FROM entry WHERE series IS NOT NULL AND deleted IN (0, 2)")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
     }
 
     /// Entries that are counted down to, and the days left: the nearest first, then those that have passed (below 0).

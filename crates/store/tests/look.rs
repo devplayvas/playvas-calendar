@@ -198,15 +198,65 @@ fn a_broken_copy_changes_nothing() {
     assert!(s.backups().is_empty() && !f.0.join("calendar.restore").exists());
 }
 
+/// Takes away what version 4 added.
+const OLDER: &str = "DROP TABLE todo; ALTER TABLE entry DROP COLUMN until; ALTER TABLE entry DROP COLUMN place; ALTER TABLE entry DROP COLUMN link;
+    ALTER TABLE entry DROP COLUMN memo; ALTER TABLE entry DROP COLUMN mark; ALTER TABLE entry DROP COLUMN off; PRAGMA user_version = 3";
+
 #[test]
 fn files_of_the_second_version_are_carried_over() {
     let f = Folder::new("version");
     { let mut s = f.open(); add(&mut s, 9, "매주 수 회의"); }
     let old = rusqlite::Connection::open(f.file()).unwrap();
+    old.execute_batch(OLDER).unwrap();
     old.execute_batch("DROP INDEX entry_dday; ALTER TABLE entry DROP COLUMN dday; PRAGMA user_version = 2").unwrap();
     drop(old);
     let s = f.open();
     assert_eq!((day(&s, 16)[0].line.title.as_str(), day(&s, 16)[0].line.dday, ddays(&s, 9)), ("회의", false, String::new()));
     let copy = rusqlite::Connection::open(f.0.join("backup/calendar-v2.db")).unwrap();
     assert_eq!(copy.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0)).unwrap(), 2);
+}
+
+/// Every row as text, without the columns that were added later.
+fn rows(file: &std::path::Path) -> Vec<String> {
+    let db = rusqlite::Connection::open(file).unwrap();
+    let mut q = db.prepare("SELECT id, day, minute, title, done, color, sort, deleted, last, repeat, remind, series, origin, dday, changed FROM entry ORDER BY id").unwrap();
+    let all = q.query_map([], |r| Ok((0..15).map(|i| format!("{:?}", r.get::<_, rusqlite::types::Value>(i).unwrap())).collect::<Vec<_>>().join("|"))).unwrap();
+    all.map(Result::unwrap).collect()
+}
+#[test]
+fn files_of_the_third_version_are_carried_over() {
+    let f = Folder::new("third");
+    {
+        let mut s = f.open();
+        for (k, t) in [(9, "매주 수 10:00 회의 30분 전 알림"), (10, "D-day 여행"), (11, "12/11~12/14 출장"), (12, "☑ 세탁")] { add(&mut s, k, t) }
+        s.set_done(&day(&s, 12)[1].clone(), false).unwrap();
+        let e = day(&s, 16)[0].clone();
+        s.move_by(&e, 1).unwrap();
+        let e = day(&s, 23)[0].clone();
+        s.remove(&e, Scope::This).unwrap();
+        s.set_setting("theme", "2").unwrap();
+    }
+    { rusqlite::Connection::open(f.file()).unwrap().execute_batch(OLDER).unwrap(); }
+    let before = rows(&f.file());
+    let s = f.open();
+    assert_eq!((rows(&f.file()), s.setting("theme").unwrap().as_deref()), (before.clone(), Some("2")));
+    assert_eq!(rows(&f.0.join("backup/calendar-v3.db")), before);
+    let e = &day(&s, 17)[0];
+    assert_eq!((e.line.title.as_str(), &e.more), ("회의", &Default::default()));
+    drop(s);
+
+    // Stopped on the way: the file is as it was, and the next start carries it over
+    let g = Folder::new("stopped");
+    std::fs::copy(f.0.join("backup/calendar-v3.db"), g.file()).unwrap();
+    { rusqlite::Connection::open(g.file()).unwrap().execute_batch("CREATE TABLE todo (x INTEGER)").unwrap(); }
+    assert!(Store::open(&g.file()).is_err());
+    {
+        let db = rusqlite::Connection::open(g.file()).unwrap();
+        assert_eq!(db.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0)).unwrap(), 3);
+        assert_eq!(db.query_row("SELECT count(*) FROM pragma_table_info('entry') WHERE name = 'until'", [], |r| r.get::<_, i32>(0)).unwrap(), 0);
+        db.execute_batch("DROP TABLE todo").unwrap();
+    }
+    assert_eq!(rows(&g.file()), before);
+    let s = g.open();
+    assert_eq!((rows(&g.file()), day(&s, 17).len()), (before, 1));
 }

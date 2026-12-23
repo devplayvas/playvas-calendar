@@ -33,8 +33,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         "icon" => {
             let canvas = Canvas::new()?;
-            for px in [16, 20, 24, 32, 48] { for day in [1, 23] {
-                canvas.save(&canvas.day_icon(px, day, &fonts)?, &PathBuf::from(&args[2]).join(format!("icon-{px}-{day}.png")))?;
+            for px in [16, 20, 24, 32, 48, 128] { for day in [Some(1), Some(23), None] {
+                canvas.save(&canvas.day_icon(px, day, &fonts)?, &PathBuf::from(&args[2]).join(format!("icon-{px}-{}.png", day.unwrap_or(0))))?;
             } }
         }
         "contrast" => {

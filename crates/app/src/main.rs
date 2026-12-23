@@ -3,6 +3,7 @@
 #[cfg(windows)] mod app;
 #[cfg(windows)] mod editor;
 #[cfg(windows)] mod system;
+#[cfg(windows)] mod toast;
 
 #[cfg(windows)]
 fn main() { app::main() }

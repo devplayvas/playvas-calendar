@@ -158,7 +158,7 @@ impl Canvas {
     } }
 
     /// Calendar sheet with a day number, for the notification area.
-    pub fn day_icon(&self, px: u32, day: u32, fonts: &Fonts) -> Result<Picture> { unsafe {
+    pub fn day_icon(&self, px: u32, day: Option<u32>, fonts: &Fonts) -> Result<Picture> { unsafe {
         let (bitmap, rt) = self.target(px, px)?;
         let s = px as f32;
         let brush = rt.CreateSolidColorBrush(&color(0xffffff, 1.0), None)?;
@@ -171,11 +171,21 @@ impl Canvas {
         brush.SetColor(&color(0xe0483a, 1.0));
         rt.FillRoundedRectangle(&sheet, &brush);
         rt.PopAxisAlignedClip();
-        let t = fonts.shape(&day.to_string(), (s * 0.72).round(), Weight::Bold)?;
-        let mut m = DWRITE_TEXT_METRICS::default();
-        t.GetMetrics(&mut m)?;
         brush.SetColor(&color(0x1c2430, 1.0));
-        rt.DrawTextLayout(Vector2 { X: (s - m.width) / 2.0, Y: band + (s - band - m.height) / 2.0 }, &t, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+        if let Some(day) = day {
+            let t = fonts.shape(&day.to_string(), (s * 0.72).round(), Weight::Bold)?;
+            let mut m = DWRITE_TEXT_METRICS::default();
+            t.GetMetrics(&mut m)?;
+            rt.DrawTextLayout(Vector2 { X: (s - m.width) / 2.0, Y: band + (s - band - m.height) / 2.0 }, &t, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+        } else {
+            // Two weeks of four days
+            let (k, step) = (s * 0.12, s * 0.2);
+            for i in 0..8 {
+                let (x, y) = (s * 0.14 + (i % 4) as f32 * step, band + s * 0.2 + (i / 4) as f32 * step * 1.35);
+                brush.SetColor(&color(if i == 5 { 0xe0483a } else { 0x1c2430 }, 1.0));
+                rt.FillRectangle(&D2D_RECT_F { left: x, top: y, right: x + k, bottom: y + k }, &brush);
+            }
+        }
         rt.EndDraw(None, None)?;
         Ok(Picture { w: px, h: px, bitmap })
     } }
@@ -217,10 +227,10 @@ impl Canvas {
                     let at = Vector2 { X: rect.x, Y: (rect.y + (rect.h - m.height) / 2.0).round() };
                     rt.DrawTextLayout(at, &t, paint(ink(*i), dim(*faded)), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
                 }
-                Shape::Check { rect, done, faded } => {
+                Shape::Check { rect, done, faded, on_bar } => {
                     let line = (1.3 * f.scale).max(1.0);
                     let r = Rect { x: rect.x + line / 2.0, y: rect.y + line / 2.0, w: rect.w - line, h: rect.h - line };
-                    let b = paint(theme.sub, dim(*faded));
+                    let b = paint(if *on_bar { 0xffffff } else { theme.sub }, dim(*faded));
                     rt.DrawRoundedRectangle(&round(&r, 2.0 * f.scale), b, line, None);
                     if *done {
                         let p = |x: f32, y: f32| Vector2 { X: rect.x + rect.w * x, Y: rect.y + rect.h * y };

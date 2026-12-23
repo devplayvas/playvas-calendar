@@ -24,6 +24,10 @@ public static class D {
   [DllImport("user32.dll")] public static extern int GetWindowLongW(IntPtr h, int i);
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
   [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
+  [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr m); [DllImport("user32.dll")] static extern uint GetMenuState(IntPtr m, uint i, uint f);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetMenuStringW(IntPtr m, uint i, StringBuilder s, int n, uint f);
+  [DllImport("user32.dll")] public static extern IntPtr GetSubMenu(IntPtr m, int i);
+  public static List<string> Items(IntPtr m) { var l = new List<string>(); for (uint i = 0; i < GetMenuItemCount(m); i++) { var s = new StringBuilder(90); GetMenuStringW(m, i, s, 90, 0x400); uint f = GetMenuState(m, i, 0x400); if ((f & 0x800) == 0) l.Add(((f & 8) != 0 ? "*" : "") + ((f & 3) != 0 ? "-" : "") + s.ToString().Split('\t')[0]); } return l; }
   public static string Class(IntPtr h) { var s = new StringBuilder(64); GetClassNameW(h, s, 64); return s.ToString(); }
   public static List<IntPtr> Of(uint pid) { var l = new List<IntPtr>(); EnumWindows((h, x) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid) l.Add(h); return true; }, IntPtr.Zero); return l; }
   public static List<IntPtr> All() { var l = new List<IntPtr>(); EnumWindows((h, x) => { l.Add(h); return true; }, IntPtr.Zero); return l; }
@@ -59,10 +63,23 @@ foreach ($s in $Steps -split ';') {
     'wheel' { [void][D]::PostMessageW($cal, 0x20a, [IntPtr]((([int]$a[1]) -shl 16) -bor [int]$a[2]), [IntPtr]0) }
     'size' { [void][D]::SetWindowPos($cal, [IntPtr]::Zero, 0, 0, [int]$a[1], [int]$a[2], 0x16) }
     'move' { [void][D]::SetWindowPos($cal, [IntPtr]::Zero, [int]$a[1], [int]$a[2], 0, 0, 0x15) }
-    'text' { $e = edit; [void][D]::SendText($e, 0xC, [IntPtr]0, ($s.Trim().Substring(5) -replace '\\n', "`r`n")) }
+    'text' { $e = edit; [void][D]::SendMessageW($e, 0xB1, [IntPtr]0, [IntPtr](-1)); [void][D]::SendText($e, 0xC2, [IntPtr]1, ($s.Trim().Substring(5) -replace '\\n', "`r`n")) }
     'type' { $e = edit; foreach ($c in $s.Trim().Substring(5).ToCharArray()) { [void][D]::SendMessageW($e, 0x102, [IntPtr][int]$c, [IntPtr]1) } }
     'read' { $e = edit; if ($e -ne [IntPtr]::Zero) { $b = New-Object Text.StringBuilder 4000; [void][D]::GetText($e, 0xD, [IntPtr]4000, $b); "text: $($b.ToString() -replace "`r`n", ' / ')" } else { 'no editor' } }
     'eclick' { $e = win 'PlayvasCalendarEditor'; [void][D]::PostMessageW($e, 0x201, [IntPtr]1, (xy ([int]$a[1]) ([int]$a[2]))) }
+    'pick' { # chooses from the open menu with keys sent to it: pick <e or hub> <name>[/<name of the submenu>], without a name it only lists
+      $o = if ($a[1] -eq 'e') { win 'PlayvasCalendarEditor' } else { win 'PlayvasCalendarHub' }; $m = [D]::SendMessageW((win '#32768'), 0x1E1, [IntPtr]0, [IntPtr]0)
+      function key($k) { [void][D]::PostMessageW($o, 0x100, [IntPtr]$k, [IntPtr]1); Start-Sleep -Milliseconds 30 }
+      $names = [D]::Items($m); "menu: $($names -join ' | ')"
+      if ($a.Count -lt 3) { key 0x1B; break }
+      $want = ($s.Trim().Substring(6 + $a[1].Length - 1)).Trim() -split '/~'; $n = 0; foreach ($i in $names) { if ($i.TrimStart('*','-') -eq $want[0]) { break }; $n++ }
+      if ($n -ge $names.Count) { "no item $($want[0])"; key 0x1B; break }
+      for ($i = 0; $i -le $n; $i++) { key 0x28 }
+      if ($want.Count -gt 1) { key 0x27; for ($k = 0; $k -lt 24; $k++) { $sub = [D]::GetSubMenu($m, $k); if ($sub -ne [IntPtr]::Zero) { $l = [D]::Items($sub); if (($l | ForEach-Object { $_.TrimStart('*','-') }) -contains $want[1]) { break } } }
+        "submenu: $($l -join ' | ')"; $n = 0; foreach ($i in $l) { if ($i.TrimStart('*','-') -eq $want[1]) { break }; $n++ }; for ($i = 0; $i -lt $n; $i++) { key 0x28 } }
+      key 0x0D; Start-Sleep -Milliseconds 200 }
+    'caret' { $e = edit; [void][D]::SendMessageW($e, 0xB1, [IntPtr]([int]$a[1]), [IntPtr]([int]$a[1])); [void][D]::SendMessageW($e, 0x101, [IntPtr]0x27, [IntPtr]1) }
+    'right' { [void][D]::PostMessageW($cal, 0x204, [IntPtr]2, (xy ([int]$a[1]) ([int]$a[2]))); [void][D]::PostMessageW($cal, 0x205, [IntPtr]0, (xy ([int]$a[1]) ([int]$a[2]))); Start-Sleep -Milliseconds 350 }
     'eclose' { [void][D]::PostMessageW((win 'PlayvasCalendarEditor'), 0x10, [IntPtr]0, [IntPtr]0) }
     'hub' { [void][D]::PostMessageW((win 'PlayvasCalendarHub'), [uint32]$a[1], [IntPtr]([int]$a[2]), [IntPtr]([int]$a[3])) }
     'post' { [void][D]::PostMessageW($cal, [uint32]$a[1], [IntPtr]([int]$a[2]), [IntPtr]([int]$a[3])) }

@@ -23,6 +23,41 @@ pub fn now() -> (Date, u32) {
     (today, 86_400_000u32.saturating_sub(passed))
 }
 
+/// Minutes since 1970 in local time, and the milliseconds of the current one that have passed.
+pub fn minute() -> (i64, u32) {
+    let (today, left) = now();
+    let passed = 86_400_000 - left;
+    (today.number() as i64 * 1440 + (passed / 60_000) as i64, passed % 60_000)
+}
+
+/// A menu that returns the number of the chosen item.
+pub struct Menu(HMENU);
+impl Menu {
+    pub fn new() -> Result<Menu> { Ok(Menu(unsafe { CreatePopupMenu()? })) }
+    pub fn add(&self, id: usize, name: &str, on: bool, checked: bool) {
+        let flags = MF_STRING | if on { MF_ENABLED } else { MF_GRAYED } | if checked { MF_CHECKED } else { MF_UNCHECKED };
+        unsafe { let _ = AppendMenuW(self.0, flags, id, &HSTRING::from(name)); }
+    }
+    pub fn line(&self) { unsafe { let _ = AppendMenuW(self.0, MF_SEPARATOR, 0, PCWSTR::null()); } }
+    pub fn sub(&self, name: &str, on: bool, fill: impl FnOnce(&Menu)) {
+        if let Ok(s) = Menu::new() {
+            fill(&s);
+            unsafe { let _ = AppendMenuW(self.0, MF_POPUP | if on { MF_ENABLED } else { MF_GRAYED }, s.0.0 as usize, &HSTRING::from(name)); }
+        }
+    }
+    /// Items `first`, `first + 1` and so on.
+    pub fn list(&self, name: &str, first: usize, names: &[String], chosen: Option<usize>) {
+        self.sub(name, true, |s| for (i, n) in names.iter().enumerate() { s.add(first + i, n, true, chosen == Some(i)) });
+    }
+    /// Waits for a choice, 0 = none. `up` = the menu ends at the point.
+    pub fn show(self, owner: HWND, at: POINT, up: bool) -> usize { unsafe {
+        let flags = TPM_RETURNCMD | TPM_RIGHTBUTTON | if up { TPM_BOTTOMALIGN } else { TPM_TOPALIGN };
+        let id = TrackPopupMenuEx(self.0, flags.0, at.x, at.y, owner, None).0 as usize;
+        let _ = DestroyMenu(self.0);
+        id
+    } }
+}
+
 pub fn area(r: &RECT) -> Area { Area { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top } }
 
 /// Work areas of all monitors, the primary one first.
@@ -58,7 +93,7 @@ impl Tray {
     /// Adds the icon, or updates it.
     pub fn show(&self, canvas: &Canvas, fonts: &Fonts, today: Date) -> Result<()> { unsafe {
         let px = GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()).max(16) as u32;
-        let color = bitmap(&canvas.day_icon(px, today.day(), fonts)?)?;
+        let color = bitmap(&canvas.day_icon(px, Some(today.day()), fonts)?)?;
         let mask = CreateBitmap(px as i32, px as i32, 1, 1, Some(vec![0u8; (px.div_ceil(16) * 2 * px) as usize].as_ptr().cast()));
         let icon = CreateIconIndirect(&ICONINFO { fIcon: true.into(), hbmColor: color, hbmMask: mask, ..Default::default() });
         let _ = DeleteObject(color.into());
@@ -76,11 +111,11 @@ impl Tray {
         Ok(())
     } }
     /// Short message next to the notification area.
-    pub fn notify(&self, text: &str) { unsafe {
+    pub fn notify(&self, title: &str, text: &str, warning: bool) { unsafe {
         let mut d = self.data();
         d.uFlags = NIF_INFO;
-        d.dwInfoFlags = NIIF_WARNING;
-        for (to, from) in d.szInfoTitle.iter_mut().zip(wide("Playvas Calendar")) { *to = from }
+        d.dwInfoFlags = if warning { NIIF_WARNING } else { NIIF_INFO };
+        for (to, from) in d.szInfoTitle.iter_mut().zip(wide(title).into_iter().take(63)) { *to = from }
         for (to, from) in d.szInfo.iter_mut().zip(wide(text).into_iter().take(255)) { *to = from }
         let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
     } }

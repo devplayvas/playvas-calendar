@@ -27,6 +27,7 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
     let mut words: Vec<Word> = Vec::new();
     let mut marks: Vec<Rect> = Vec::new();
     let mut red_fill: Vec<Rect> = Vec::new();
+    let mut boxes: Vec<Rect> = Vec::new(); // check boxes on bars
     for shape in &l.shapes {
         let rect = match shape {
             Shape::Panel { rect, .. } => {
@@ -50,7 +51,7 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
                 words.push(Word { rect: *rect, text, ink: *ink });
                 rect
             }
-            Shape::Check { rect, .. } => { solid.push((*rect, "check box")); marks.push(*rect); rect }
+            Shape::Check { rect, on_bar, .. } => { solid.push((*rect, "check box")); if *on_bar { boxes.push(*rect) } else { marks.push(*rect) } rect }
             Shape::Icon { rect, .. } => { solid.push((*rect, "icon")); rect }
             Shape::Outline { rect, .. } => rect,
         };
@@ -71,6 +72,13 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
         for b in &bars[i + 1..] { if overlap(a, b) { bad.push("bars overlap".into()) } }
         for (r, t) in &solid { if overlap(a, r) && !inside(r, a) { bad.push(format!("bar overlaps {t}")) } }
         if a.w > a.h * 3.0 && !words.iter().any(|w| w.ink == Ink::White && inside(&w.rect, a) && c.spans.iter().any(|p| shortened(w.text, &p.title))) { bad.push("bar without title".into()) }
+    }
+
+    for r in &boxes { if !bars.iter().any(|b| inside(r, b)) { bad.push("check box outside its bar".into()) } }
+    if l.detail != Detail::Dots {
+        // Every bar of a to-do has its check box
+        let todo = |w: &&Word| w.ink == Ink::White && c.spans.iter().any(|p| p.kind != Kind::Event && shortened(w.text, &p.title)) && !c.spans.iter().any(|p| p.kind == Kind::Event && shortened(w.text, &p.title));
+        for w in words.iter().filter(todo) { if !boxes.iter().any(|b| b.y >= w.rect.y - 1.0 && b.bottom() <= w.rect.bottom() + 1.0 && b.right() <= w.rect.x) { bad.push(format!("check box missing on a bar {}", w.text)) } }
     }
 
     // Header and weekdays

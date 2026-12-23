@@ -7,4 +7,6 @@ pub mod lunar;
 mod lunar_table;
 pub mod note;
 pub mod place;
+pub mod remind;
+pub mod repeat;
 pub mod sample;

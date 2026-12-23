@@ -167,7 +167,8 @@ fn unusual_entries_are_placed() {
 
 #[test]
 fn clicks_find_what_is_drawn() {
-    let c = sample::december();
+    let mut c = sample::december();
+    c.spans[1].kind = Kind::Todo { done: false };
     for (w, h) in [(960, 680), (620, 500), (320, 560), (180, 140), (420, 150)] {
         let o = Options { icons: &[Icon::Lock, Icon::More], ..Default::default() };
         let l = compose(Frame { w, h, scale: 1.0, text: 1.0 }, &c, &o, &Rough);
@@ -177,8 +178,18 @@ fn clicks_find_what_is_drawn() {
                 Shape::Icon { rect, icon } => { let (x, y) = mid(rect); assert_eq!(l.hit(x, y), Some(Hit::Icon(*icon))) }
                 Shape::Check { rect, done, .. } => {
                     let (x, y) = mid(rect);
-                    let Some(Hit::Check(d, n)) = l.hit(x, y) else { panic!("no check box at {x} {y}") };
-                    assert_eq!(c.items[&d][n].kind, Kind::Todo { done: *done });
+                    let kind = match l.hit(x, y) { Some(Hit::Check(d, n)) => c.items[&d][n].kind, Some(Hit::SpanCheck(d, n)) => { assert!(c.spans[n].covers(d)); c.spans[n].kind } h => panic!("no check box at {x} {y}: {h:?}") };
+                    assert_eq!(kind, Kind::Todo { done: *done });
+                }
+                Shape::Fill { rect, ink: Ink::Palette(k), .. } if rect.w > rect.h * 1.5 => {
+                    // Every day of a bar, and its ends
+                    for p in l.days.iter().filter(|p| p.rect.y < rect.y && p.rect.bottom() > rect.y && p.rect.x >= rect.x - 9.0 && p.rect.right() <= rect.right() + 9.0) {
+                        let Some(Hit::Span(d, n) | Hit::SpanCheck(d, n)) = l.hit(p.rect.x + p.rect.w / 2.0, rect.y + 2.0) else { panic!("no bar on {:?}", p.date) };
+                        assert!(d == p.date && c.spans[n].covers(d) && c.spans[n].color == *k);
+                    }
+                    let end = |x: f32| matches!(l.hit(x, rect.y + 2.0), Some(Hit::End(..)));
+                    let here = l.days.iter().any(|p| (p.rect.x - rect.x).abs() < 9.0 && p.rect.y < rect.y && p.rect.bottom() > rect.y && c.spans.iter().any(|s| s.color == *k && s.covers(p.date) && !s.covers(p.date.add(-1))));
+                    assert_eq!(end(rect.x + 1.0), here);
                 }
                 Shape::Text { rect, text, .. } if text == "오늘" => { let (x, y) = mid(rect); assert_eq!(l.hit(x, y), Some(Hit::Today)) }
                 Shape::Text { rect, text, .. } => {
@@ -228,7 +239,8 @@ fn a_dragged_entry_stays_inside_the_window() {
         for (x, y) in [(0, 0), (f.w / 2, f.h / 2), (f.w - 1, f.h - 1), (f.w - 1, 0), (-50, f.h + 80)] { for title in ["회의", "부서 전체 분기 실적 발표 및 다음 분기 계획 공유 회의", ""] {
             let mut l = l.clone();
             let n = l.shapes.len();
-            l.carry(f, &Rough, title, 3, (x as f32, y as f32), Some(day));
+            l.agenda.clear();
+            l.carry(f, &Rough, title, 3, (x as f32, y as f32), Some((l.days[5].date, l.days[5].date)));
             let [Shape::Outline { rect, .. }, Shape::Fill { rect: label, .. }, Shape::Text { rect: words, text, px, weight, .. }] = &l.shapes[n..] else { panic!("{:?}", &l.shapes[n..]) };
             assert_eq!(*rect, day);
             assert!(label.x >= 0.0 && label.y >= 0.0 && label.right() <= f.w as f32 && label.bottom() <= f.h as f32, "{f:?} {label:?}");

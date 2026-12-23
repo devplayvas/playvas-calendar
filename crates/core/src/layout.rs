@@ -40,7 +40,8 @@ pub enum Shape {
     Panel { rect: Rect, tone: Tone },
     Fill { rect: Rect, ink: Ink, radius: f32, faded: bool },
     Text { rect: Rect, text: String, px: f32, weight: Weight, ink: Ink, faded: bool, strike: bool },
-    Check { rect: Rect, done: bool, faded: bool },
+    /// `on_bar` = on the colour of an entry over several days.
+    Check { rect: Rect, done: bool, faded: bool, on_bar: bool },
     Icon { rect: Rect, icon: Icon },
     Outline { rect: Rect, ink: Ink },
 }
@@ -54,10 +55,10 @@ pub struct Item { pub title: String, /// (hour, minute)
     pub time: Option<(u8, u8)>, pub kind: Kind, pub color: u8 }
 /// An entry that covers several days.
 #[derive(Clone, Debug)]
-pub struct Span { pub title: String, pub(crate) from: Date, pub(crate) to: Date, pub color: u8 }
+pub struct Span { pub title: String, pub(crate) from: Date, pub(crate) to: Date, pub time: Option<(u8, u8)>, pub kind: Kind, pub color: u8 }
 impl Span {
     /// Start and end may be given in either order.
-    pub fn new(title: &str, a: Date, b: Date, color: u8) -> Span { Span { title: title.into(), from: a.min(b), to: a.max(b), color } }
+    pub fn new(title: &str, a: Date, b: Date, color: u8) -> Span { Span { title: title.into(), from: a.min(b), to: a.max(b), time: None, kind: Kind::Event, color } }
     pub fn covers(&self, d: Date) -> bool { self.from <= d && d <= self.to }
 }
 
@@ -117,6 +118,11 @@ pub enum Hit {
     /// Entry by its position in `Content::items` of that day.
     Item(Date, usize),
     Check(Date, usize),
+    /// Entry over several days by its position in `Content::spans`, and the day under the mouse.
+    Span(Date, usize),
+    SpanCheck(Date, usize),
+    /// First (`false`) or last (`true`) end of such an entry.
+    End(usize, bool),
 }
 #[derive(Clone, Debug)]
 pub struct Placed { pub date: Date, pub rect: Rect, pub shown: usize, pub hidden: usize }
@@ -140,10 +146,12 @@ impl Layout {
     pub fn day_at(&self, x: f32, y: f32, near: f32) -> Option<&Placed> {
         self.days.iter().chain(&self.agenda).find(|d| { let r = &d.rect; x >= r.x - near && x < r.right() + near && y >= r.y - near && y < r.bottom() + near })
     }
-    /// Adds an entry that is being dragged: a label next to the mouse and a frame around the day it would go to.
-    pub fn carry(&mut self, f: Frame, m: &dyn Measure, title: &str, color: u8, at: (f32, f32), to: Option<Rect>) {
+    /// Adds an entry that is being dragged: a label next to the mouse and a frame around the days it would cover.
+    pub fn carry(&mut self, f: Frame, m: &dyn Measure, title: &str, color: u8, at: (f32, f32), to: Option<(Date, Date)>) {
         let s = f.scale;
-        if let Some(rect) = to { self.shapes.push(Shape::Outline { rect, ink: Ink::Accent }) }
+        if let Some((from, to)) = to {
+            for d in self.days.iter().chain(&self.agenda).filter(|d| d.date >= from && d.date <= to) { self.shapes.push(Shape::Outline { rect: d.rect, ink: Ink::Accent }) }
+        }
         let (w, h) = ((f.w as f32).max(MIN_WIDTH * s), (f.h as f32).max(MIN_HEIGHT * s));
         let (px, inset, tall) = (self.body_px, (7.0 * s).round(), (self.body_px * 1.7).round());
         let Some((text, tw)) = fit(m, title, px, Weight::SemiBold, (px * 14.0).min(w * 0.8) - inset * 2.0) else { return };
@@ -392,8 +400,8 @@ fn week(pen: &mut Pen, c: &Content, o: &Options, start: Date, cells: &[Rect], ca
         let tone = if info(d).holiday.is_some() { Tone::Holiday } else if faded(d) { Tone::OtherMonth } else { Tone::Cell };
         pen.out.push(Shape::Panel { rect: *rect, tone });
     }
-    let mut spans: Vec<&Span> = c.spans.iter().filter(|p| p.from <= end && p.to >= start).collect();
-    spans.sort_by_key(|p| (p.from, -p.to.days_since(p.from)));
+    let mut spans: Vec<(usize, &Span)> = c.spans.iter().enumerate().filter(|(_, p)| p.from <= end && p.to >= start).collect();
+    spans.sort_by_key(|(_, p)| (p.from, -p.to.days_since(p.from)));
 
     if detail == Detail::Dots {
         for (i, r) in cells.iter().enumerate() {
@@ -411,7 +419,7 @@ fn week(pen: &mut Pen, c: &Content, o: &Options, start: Date, cells: &[Rect], ca
                 ink = on_today(ink);
             }
             pen.text(nx, ny, nh, &label, z.num, Weight::SemiBold, ink, faded(d));
-            let colors: Vec<u8> = spans.iter().filter(|p| p.covers(d)).map(|p| p.color)
+            let colors: Vec<u8> = spans.iter().filter(|p| p.1.covers(d)).map(|p| p.1.color)
                 .chain(c.items.get(&d).into_iter().flatten().map(|e| e.color)).collect();
             let dot = (5.0 * s).round();
             let step = dot + (2.0 * s).round();
@@ -428,7 +436,7 @@ fn week(pen: &mut Pen, c: &Content, o: &Options, start: Date, cells: &[Rect], ca
 
     let sep = 6.0 * s;
     let label_w = |pen: &Pen, d: Date| pen.m.width(&d.day().to_string(), z.num, Weight::SemiBold) + if d == c.today { 4.0 * s } else { 0.0 };
-    let total = |d: Date| c.items.get(&d).map_or(0, Vec::len) + spans.iter().filter(|p| p.covers(d)).count();
+    let total = |d: Date| c.items.get(&d).map_or(0, Vec::len) + spans.iter().filter(|p| p.1.covers(d)).count();
     // A holiday name that does not fit next to the date moves to the first line.
     let mut used: Vec<Vec<bool>> = vec![Vec::new(); 7];
     let mut inline = [false; 7];
@@ -437,7 +445,7 @@ fn week(pen: &mut Pen, c: &Content, o: &Options, start: Date, cells: &[Rect], ca
         let Some(name) = &info(d).holiday else { continue };
         let room = z.room - label_w(pen, d) - sep;
         // Multi-day entries can be pushed out of sight, so room for +n is kept.
-        let crossed = spans.iter().any(|p| p.covers(d));
+        let crossed = spans.iter().any(|p| p.1.covers(d));
         let spare = if crossed || total(d) >= cap { pen.m.width(&format!("+{}", total(d)), z.small, Weight::SemiBold) + sep } else { 0.0 };
         // With lines to spare the name also makes way for the solar term and the lunar date.
         let wide = |t: &Option<String>, on: bool, weight| t.as_ref().filter(|_| on).map_or(0.0, |t| pen.m.width(t, z.small, weight) + sep);
@@ -453,7 +461,7 @@ fn week(pen: &mut Pen, c: &Content, o: &Options, start: Date, cells: &[Rect], ca
     }
     let mut hidden = [0usize; 7];
     let mut shown = [0usize; 7];
-    for p in &spans {
+    for &(n, p) in &spans {
         let a = p.from.days_since(start).max(0) as usize;
         let b = p.to.days_since(start).min(6) as usize;
         let lane = (0..).find(|&l| (a..=b).all(|i| !used[i].get(l).copied().unwrap_or(false))).expect("there is always a free lane");
@@ -466,10 +474,26 @@ fn week(pen: &mut Pen, c: &Content, o: &Options, start: Date, cells: &[Rect], ca
         let edge = (3.0 * s).round();
         let x = cells[a].x + edge;
         let rect = Rect { x, y: cells[a].y + z.top + lane as f32 * z.line + s.round(), w: cells[b].right() - edge - x, h: z.line - (2.0 * s).round() };
-        pen.out.push(Shape::Fill { rect, ink: Ink::Palette(p.color), radius: 2.0 * s, faded: false });
+        let done = p.kind == Kind::Todo { done: true };
+        pen.out.push(Shape::Fill { rect, ink: Ink::Palette(p.color), radius: 2.0 * s, faded: done });
         let inset = z.pad - edge + 2.0 * s;
-        if let Some((text, w)) = fit(pen.m, &p.title, z.small, Weight::SemiBold, rect.w - inset * 2.0) {
-            pen.out.push(Shape::Text { rect: Rect { x: x + inset, y: rect.y, w, h: rect.h }, text, px: z.small, weight: Weight::SemiBold, ink: Ink::White, faded: false, strike: false });
+        // Every day of the bar can be taken, and the ends where it really begins and ends
+        for i in a..=b { pen.hits.push((Rect { x: cells[i].x, w: cells[i].w + z.gap, ..rect }, Hit::Span(start.add(i as i32), n))) }
+        let grip = (5.0 * s).round();
+        if p.from >= start { pen.hits.push((Rect { w: grip, ..rect }, Hit::End(n, false))) }
+        if p.to <= end { pen.hits.push((Rect { x: rect.right() - grip, w: grip, ..rect }, Hit::End(n, true))) }
+        let mut at = x + inset;
+        if let Kind::Todo { done } = p.kind {
+            let k = (z.small * 0.92).round();
+            pen.out.push(Shape::Check { rect: Rect { x: at.round(), y: rect.y + ((rect.h - k) / 2.0).round(), w: k, h: k }, done, faded: false, on_bar: true });
+            pen.hits.push((Rect { x: x + grip, w: at + k + 3.0 * s - x - grip, ..rect }, Hit::SpanCheck(start.add(a as i32), n)));
+            at = at.round() + k + (4.0 * s).round();
+        }
+        if let (Some((hour, minute)), true) = (p.time, detail == Detail::Full) {
+            at += pen.text(at, rect.y, rect.h, &format!("{hour:02}:{minute:02}"), z.small, Weight::Regular, Ink::White, false) + 5.0 * s;
+        }
+        if let Some((text, w)) = fit(pen.m, &p.title, z.small, Weight::SemiBold, rect.right() - inset - at) {
+            pen.out.push(Shape::Text { rect: Rect { x: at, y: rect.y, w, h: rect.h }, text, px: z.small, weight: Weight::SemiBold, ink: Ink::White, faded: false, strike: done });
         }
     }
     for i in 0..7 {
@@ -480,7 +504,7 @@ fn week(pen: &mut Pen, c: &Content, o: &Options, start: Date, cells: &[Rect], ca
             while used[i].get(lane).copied().unwrap_or(false) { lane += 1 }
             if lane >= cap { hidden[i] += 1; continue }
             let row = Rect { x: r.x + z.pad, y: r.y + z.top + lane as f32 * z.line, w: r.w - z.pad * 2.0, h: z.line };
-            item(pen, e, Some((d, n)), row, detail == Detail::Full, faded(d), z);
+            item(pen, e, (Hit::Item(d, n), Hit::Check(d, n)), row, detail == Detail::Full, faded(d), z);
             shown[i] += 1;
             lane += 1;
         }
@@ -521,14 +545,12 @@ fn week(pen: &mut Pen, c: &Content, o: &Options, start: Date, cells: &[Rect], ca
 
 /// One entry.
 #[allow(clippy::too_many_arguments)]
-fn item(pen: &mut Pen, e: &Item, at: Option<(Date, usize)>, row: Rect, time: bool, faded: bool, z: &Size) {
+fn item(pen: &mut Pen, e: &Item, (whole, check): (Hit, Hit), row: Rect, time: bool, faded: bool, z: &Size) {
     let s = z.s;
     let mut x = row.x;
     let mut strike = false;
-    if let Some((d, n)) = at {
-        pen.hits.push((row, Hit::Item(d, n)));
-        if let Kind::Todo { .. } = e.kind { pen.hits.push((Rect { w: (z.body * 0.92 + 5.0 * s).round().min(row.w), ..row }, Hit::Check(d, n))) }
-    }
+    pen.hits.push((row, whole));
+    if let Kind::Todo { .. } = e.kind { pen.hits.push((Rect { w: (z.body * 0.92 + 5.0 * s).round().min(row.w), ..row }, check)) }
     match e.kind {
         Kind::Event => {
             let (bw, bh) = ((3.0 * s).round(), (z.body * 1.05).round());
@@ -537,7 +559,7 @@ fn item(pen: &mut Pen, e: &Item, at: Option<(Date, usize)>, row: Rect, time: boo
         }
         Kind::Todo { done } => {
             let k = (z.body * 0.92).round();
-            pen.out.push(Shape::Check { rect: Rect { x, y: row.y + ((row.h - k) / 2.0).round(), w: k, h: k }, done, faded });
+            pen.out.push(Shape::Check { rect: Rect { x, y: row.y + ((row.h - k) / 2.0).round(), w: k, h: k }, done, faded, on_bar: false });
             x += k + (5.0 * s).round();
             strike = done;
         }
@@ -565,10 +587,9 @@ fn agenda(pen: &mut Pen, c: &Content, o: &Options, area: Rect, z: &Size) -> Vec<
     for n in 0..62 {
         let d = from.add(n);
         let holiday = c.info.get(&d).and_then(|i| i.holiday.clone());
-        let mut lines: Vec<Item> = c.spans.iter().filter(|p| p.covers(d))
-            .map(|p| Item { title: p.title.clone(), time: None, kind: Kind::Event, color: p.color }).collect();
-        let before = lines.len();
-        lines.extend(c.items.get(&d).into_iter().flatten().cloned());
+        let mut lines: Vec<(Item, (Hit, Hit))> = c.spans.iter().enumerate().filter(|(_, p)| p.covers(d))
+            .map(|(n, p)| (Item { title: p.title.clone(), time: p.time.filter(|_| p.from == d), kind: p.kind, color: p.color }, (Hit::Span(d, n), Hit::SpanCheck(d, n)))).collect();
+        lines.extend(c.items.get(&d).into_iter().flatten().cloned().enumerate().map(|(n, e)| (e, (Hit::Item(d, n), Hit::Check(d, n)))));
         let extra = usize::from(holiday.is_some());
         if lines.is_empty() && extra == 0 && d != c.today { continue }
         // A line with the month separates days of different months.
@@ -599,10 +620,10 @@ fn agenda(pen: &mut Pen, c: &Content, o: &Options, area: Rect, z: &Size) -> Vec<
                 pen.out.push(Shape::Text { rect: Rect { x, y, w, h: z.line }, text, px: z.body, weight: Weight::SemiBold, ink: Ink::Red, faded: false, strike: false });
         }
         let wide = max >= 8.0 * s + pen.m.width("00:00", z.small, Weight::Regular) + 5.0 * s + z.body * 4.6;
-        for (i, e) in lines.iter().take(shown).enumerate() {
+        for (i, (e, hits)) in lines.iter().take(shown).enumerate() {
             let last = i + extra + 1 == rows;
             let row = Rect { x, y: y + (i + extra) as f32 * z.line, w: max - if last { more_w } else { 0.0 }, h: z.line };
-            item(pen, e, i.checked_sub(before).map(|n| (d, n)), row, wide, false, z);
+            item(pen, e, *hits, row, wide, false, z);
         }
         let used = rows as f32 * z.line;
         if hidden > 0 {

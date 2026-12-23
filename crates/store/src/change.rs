@@ -1,0 +1,322 @@
+//! What the user does to entries.
+use crate::*;
+
+/// How much of a repeating entry a change is meant for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Scope {
+    /// Only the day in question.
+    #[default]
+    This,
+    /// That day and all later ones.
+    Later,
+    All,
+}
+impl Scope {
+    /// Whether edited lines change or remove a day of a repeating entry, so that a scope is needed.
+    /// `Some(true)` = only rules, which cannot be changed for one day only. Checking off does not count.
+    pub fn needed(old: &[Entry], lines: &[Line], marks: &[Mark]) -> Option<bool> {
+        let from = match_lines(old, lines, marks);
+        let changed = |k: usize| match from.iter().position(|f| *f == Some(k)) {
+            None => Some(false),
+            Some(i) => {
+                let (a, b) = (&old[k].line, &lines[i]);
+                let done = a.done.is_some() == b.done.is_some();
+                if a.repeat != b.repeat { Some(true) } else { (!done || Line { done: a.done, ..b.clone() } != *a).then_some(false) }
+            }
+        };
+        (0..old.len()).filter(|k| old[*k].origin.is_some()).filter_map(changed).min()
+    }
+}
+
+/// Rows that one action changes.
+struct Work<'a> { store: &'a Store, rows: Vec<(Option<Row>, Row)>, keys: Vec<(Key, Key)> }
+/// Ends a repeating entry before a day, unless it has ended already.
+fn end_before(r: &mut Row, d: Date) {
+    if let Some(rule) = &mut r.line.repeat { rule.until = Some(rule.until.map_or(d.add(-1), |u| u.min(d.add(-1)))) }
+}
+impl Work<'_> {
+    fn get(&self, id: &str) -> Result<Option<Row>> {
+        match self.rows.iter().find(|r| r.1.id == id) { Some(r) => Ok(Some(r.1.clone())), None => self.store.get(id) }
+    }
+    fn live(&self, id: &str) -> Result<Option<Row>> { Ok(self.get(id)?.filter(|r| r.state == State::Live)) }
+    fn put(&mut self, row: Row) -> Result<()> {
+        match self.rows.iter_mut().find(|r| r.1.id == row.id) { Some(r) => r.1 = row, None => { let before = self.store.get(&row.id)?; self.rows.push((before, row)) } }
+        Ok(())
+    }
+    /// The rows of single days of a repeating entry.
+    fn own(&self, series: &str) -> Result<Vec<Row>> {
+        let mut all = self.store.rows("series = ?1", [series])?;
+        for (_, r) in &self.rows { all.retain(|a| a.id != r.id); all.push(r.clone()) }
+        all.retain(|r| r.state != State::Deleted && r.of.as_ref().is_some_and(|o| o.0 == series));
+        Ok(all)
+    }
+    /// The row of the day `e`, made from the entry when it has none yet.
+    fn one(&self, series: &Row, origin: Date, shown: Date) -> Result<Row> {
+        if let Some(r) = self.own(&series.id)?.into_iter().find(|r| r.of.as_ref().is_some_and(|o| o.1 == origin)) { return Ok(r) }
+        let mut r = Row { id: self.store.new_id()?, of: Some((series.id.clone(), origin)), ..series.clone() };
+        r.line.repeat = None;
+        r.put(shown);
+        Ok(r)
+    }
+
+    /// Turns a row into a repeating entry that begins on its day or the next one that fits.
+    /// Returns the row when the rule never shows a day, so that nothing written disappears.
+    fn begin(&mut self, mut r: Row, rule: &Repeat) -> Result<Option<Row>> {
+        let Some(start) = rule.first(r.date).filter(|s| rule.shows(*s)) else { return Ok(Some(r)) };
+        r.put(start);
+        let done = r.line.done;
+        r.line.done = done.map(|_| false);
+        r.line.repeat = Some(rule.clone());
+        self.put(r.clone())?;
+        let first = rule.days(start, start, start.add(400)).first().copied().unwrap_or((start, start));
+        self.keys.push(((r.id.clone(), None), (r.id.clone(), Some(first.0))));
+        if done == Some(true) { let mut one = self.one(&r, first.0, first.1)?; one.line.done = done; self.put(one)? }
+        Ok(None)
+    }
+    /// Days that were moved from before `origin` become entries of their own, when the entry itself begins there.
+    fn release(&mut self, series: &str, origin: Date) -> Result<()> {
+        for mut r in self.own(series)? {
+            if r.of.as_ref().is_some_and(|o| o.1 < origin) { if r.state == State::Skipped { r.state = State::Deleted } else { r.of = None } self.put(r)? }
+        }
+        Ok(())
+    }
+
+    fn paint(&mut self, id: &str, color: u8) -> Result<()> {
+        let Some(r) = self.live(id)? else { return Ok(()) };
+        for mut r in self.own(id)?.into_iter().chain([r]) { r.color = color; self.put(r)? }
+        Ok(())
+    }
+
+    fn remove(&mut self, e: &Entry, scope: Scope) -> Result<()> {
+        let Some(mut r) = self.live(&e.id)? else { return Ok(()) };
+        let Some(origin) = e.origin else { r.state = State::Deleted; return self.put(r) };
+        if scope == Scope::This {
+            let mut one = self.one(&r, origin, e.date)?;
+            one.state = State::Skipped;
+            return self.put(one);
+        }
+        let all = scope == Scope::All || origin <= r.date;
+        if all && scope == Scope::Later { self.release(&r.id, origin)? }
+        for mut own in self.own(&r.id)? {
+            if all || own.of.as_ref().is_some_and(|o| o.1 >= origin) { own.state = State::Deleted; self.put(own)? }
+        }
+        if all { r.state = State::Deleted } else { end_before(&mut r, origin) }
+        self.put(r)
+    }
+
+    /// Applies an edited line to a day of a repeating entry. `day` = where the line was written.
+    fn edit(&mut self, series: Row, e: &Entry, origin: Date, line: &Line, scope: Scope, day: Date) -> Result<()> {
+        let (was, old) = (&e.line, series.line.clone());
+        let new_rule = was.repeat != line.repeat;
+        let checked = was.done.is_some() && line.done.is_some() && Line { done: was.done, ..line.clone() } == *was;
+        let scope = if checked { Scope::This } else { scope };
+        // What is the same in both stays as it is stored
+        let edit = |l: &mut Line, like: Option<&Line>| {
+            if line.title != was.title && like.is_none_or(|k| l.title == k.title) { l.title = line.title.clone() }
+            if line.time != was.time && like.is_none_or(|k| l.time == k.time) { l.time = line.time }
+            if line.remind != was.remind && like.is_none_or(|k| l.remind == k.remind) { l.remind = line.remind.clone() }
+        };
+        if scope == Scope::This && !new_rule {
+            let mut one = self.one(&series, origin, e.date)?;
+            edit(&mut one.line, None);
+            if line.done != was.done { one.line.done = line.done }
+            if line.span != was.span { one.line.span = line.span; one.date = line.span.map_or(day, |s| s.0) }
+            return self.put(one);
+        }
+        let length = |l: &Line| l.span.map(|(a, b)| b.days_since(a));
+        let stretch = |r: &mut Row| if length(line) != length(was) { r.line.span = length(line).map(|n| (r.date, r.date.add(n))) };
+
+        // From this day on it is an entry of its own
+        let split = scope != Scope::All && origin > series.date;
+        let mut target = series.clone();
+        let mut before = None;
+        if split {
+            if let Some(rule) = &old.repeat { before = Some(rule.days(series.date, origin.add(-400), origin.add(-1)).iter().map(|d| d.0).filter(|d| *d < origin).max().unwrap_or(series.date)) }
+            let mut ended = series.clone();
+            end_before(&mut ended, origin);
+            self.put(ended)?;
+            target.id = self.store.new_id()?;
+            // A rule that stays keeps its turn, also when it does not give this day
+            let next = old.repeat.as_ref().filter(|_| !new_rule).and_then(|r| (0..400 * r.every as i32).map(|n| origin.add(n)).find(|d| r.gives(series.date, *d)));
+            target.put(next.unwrap_or(origin));
+        }
+        edit(&mut target.line, None);
+        let kind = |d: &mut Option<bool>| if line.done.is_some() != was.done.is_some() { *d = line.done.map(|_| false) };
+        kind(&mut target.line.done);
+        stretch(&mut target);
+        if !split && scope != Scope::All { self.release(&series.id, origin)? }
+        let mut own = self.own(&series.id)?;
+        if split { own.retain(|r| r.of.as_ref().is_some_and(|o| o.1 >= origin)) }
+
+        let mut rule = line.repeat.clone();
+        if new_rule && let Some(r) = &rule {
+            match r.restart(target.date, before).filter(|s| r.shows(*s)) { Some(start) => target.put(start), None => rule = None }
+        }
+        let Some(rule) = rule else {
+            // It no longer repeats: this day stays as it is written
+            target.line = Line { repeat: None, ..line.clone() };
+            target.date = line.span.map_or(day, |s| s.0);
+            self.keys.push((e.key(), (target.id.clone(), None)));
+            for mut r in own { r.state = State::Deleted; self.put(r)? }
+            return self.put(target);
+        };
+        for mut r in own {
+            let Some(at) = r.of.as_ref().map(|o| o.1) else { continue };
+            r.of = Some((target.id.clone(), at));
+            self.keys.push(((series.id.clone(), Some(at)), (target.id.clone(), Some(at))));
+            let same = r.line.remind == old.remind && r.line.title == old.title && r.line.time == old.time && length(&r.line) == length(&old);
+            // Days the new rule does not give, unless something was written there
+            if new_rule && !rule.gives(target.date, at) && (r.state == State::Skipped || same) { r.state = State::Deleted }
+            let this = at == origin;
+            edit(&mut r.line, (!this).then_some(&old));
+            kind(&mut r.line.done);
+            if this || length(&r.line) == length(&old) { stretch(&mut r) }
+            self.put(r)?;
+        }
+        if new_rule { target.line.repeat = Some(rule.clone()) }
+        self.put(target.clone())?;
+        self.keys.push((e.key(), (target.id.clone(), Some(origin))));
+        // What is only for this day
+        let begin = line.span.map_or(day, |s| s.0);
+        let done = line.done.is_some() && line.done != was.done.or(Some(false));
+        let here = rule.gives(target.date, origin) || self.own(&target.id)?.iter().any(|r| r.of.as_ref().is_some_and(|o| o.1 == origin));
+        if here && (done || (begin != e.date && !new_rule)) {
+            let mut one = self.one(&target, origin, e.date)?;
+            if done { one.line.done = line.done }
+            if begin != e.date && !new_rule { one.line.span = line.span; one.date = begin }
+            self.put(one)?;
+        }
+        Ok(())
+    }
+}
+
+impl Store {
+    /// Runs one action. `days` = the day to look at after undo and after redo.
+    fn act(&mut self, days: (Date, Date), f: impl FnOnce(&mut Work) -> Result<()>) -> Result<bool> {
+        let mut work = Work { store: self, rows: Vec::new(), keys: Vec::new() };
+        f(&mut work)?;
+        let Work { mut rows, mut keys, .. } = work;
+        keys.retain(|(a, b)| a != b);
+        rows.retain(|(before, after)| before.as_ref() != Some(after) && !(before.is_none() && after.state == State::Deleted));
+        self.apply(Change { rows, days, keys })
+    }
+
+    /// Applies the edited text of a day. `base` = the entries as they were when editing began.
+    /// Only what the user changed is written, so changes made elsewhere in the meantime are kept.
+    /// Lines that stay keep their identity, and their colour unless `marks` has another one. `scope` is for the days of repeating entries.
+    pub fn set_day(&mut self, date: Date, base: &[Entry], lines: &[Line], marks: &[Mark], scope: Scope) -> Result<bool> {
+        let now = self.range(date, date)?;
+        let from = match_lines(base, lines, marks);
+        self.act((date, date), |w| {
+            // Single entries of the day in their order
+            let mut day: Vec<(bool, Row)> = Vec::new();
+            for (n, (line, k)) in lines.iter().zip(&from).enumerate() {
+                let was = k.map(|k| &base[k]);
+                let color = marks.get(n).and_then(|m| m.color);
+                let blank = |id| Row { id, date, line: Line::default(), color: color.unwrap_or(COLOR), sort: n as i64, state: State::Live, of: None };
+                let (new, mut r) = match was {
+                    Some(was) if was.origin.is_some() => {
+                        if let Some(c) = color { w.paint(&was.id, c)? }
+                        if *line == was.line { continue }
+                        match w.live(&was.id)?.zip(was.origin) {
+                            Some((series, origin)) if series.line.repeat.is_some() => { w.edit(series, was, origin, line, scope, date)?; continue }
+                            // The entry is gone, but the line was edited
+                            _ => (true, Row { color: color.unwrap_or(was.color), ..blank(w.store.new_id()?) }),
+                        }
+                    }
+                    Some(was) => match w.get(&was.id)? {
+                        Some(r) if r.state != State::Live && was.line == *line => continue, // removed elsewhere and not touched here
+                        // Became a repeating entry elsewhere
+                        Some(r) if r.state == State::Live && r.line.repeat.is_some() => { if was.line == *line { continue } (true, blank(w.store.new_id()?)) }
+                        Some(r) => (false, r),
+                        None => (true, blank(was.id.clone())),
+                    },
+                    None => (true, blank(w.store.new_id()?)),
+                };
+                let nothing = Line::default();
+                let old = if new { &nothing } else { was.map_or(&nothing, |w| &w.line) };
+                r.state = State::Live;
+                if let Some(c) = color { r.color = c }
+                if line.title != old.title { r.line.title = line.title.clone() }
+                if line.time != old.time { r.line.time = line.time }
+                if line.done != old.done { r.line.done = line.done }
+                if line.remind != old.remind { r.line.remind = line.remind.clone() }
+                if line.span != old.span { r.line.span = line.span; r.date = line.span.map_or(date, |s| s.0) }
+                if let Some(rule) = &line.repeat { match w.begin(r, rule)? { Some(left) => r = left, None => continue } }
+                if r.line.span.is_some() || r.date != date { w.put(r)?; continue }
+                day.push((new, r));
+            }
+            let plain = |e: &Entry| e.origin.is_none() && e.line.span.is_none();
+            for e in now.iter().filter(|e| plain(e) && !base.iter().any(|b| b.key() == e.key())) {
+                if let Some(r) = w.get(&e.id)? && !day.iter().any(|d| d.1.id == r.id) { day.push((false, r)) }
+            }
+            // Positions stay as they are while they are in order
+            let mut sort: Vec<i64> = Vec::new();
+            for (new, r) in &day {
+                let next = sort.last().map_or(0, |s| s + 1);
+                sort.push(if *new { next } else { r.sort });
+            }
+            if !sort.is_sorted_by(|a, b| a < b) { sort = (0..day.len() as i64).collect() }
+            for ((_, mut r), s) in day.into_iter().zip(sort) { r.sort = s; w.put(r)? }
+            for (k, e) in base.iter().enumerate() {
+                if !from.contains(&Some(k)) && now.iter().any(|n| n.key() == e.key()) { w.remove(e, scope)? }
+            }
+            Ok(())
+        })
+    }
+
+    pub fn set_done(&mut self, e: &Entry, done: bool) -> Result<bool> {
+        self.act((e.date, e.date), |w| {
+            let Some(mut r) = w.live(&e.id)? else { return Ok(()) };
+            if let Some(origin) = e.origin { r = w.one(&r, origin, e.date)? }
+            if r.line.done.is_none() || r.state != State::Live { return Ok(()) }
+            r.line.done = Some(done);
+            w.put(r)
+        })
+    }
+    /// All days of a repeating entry have one colour.
+    pub fn set_color(&mut self, e: &Entry, color: u8) -> Result<bool> {
+        self.act((e.date, e.date), |w| w.paint(&e.id, color))
+    }
+    pub fn remove(&mut self, e: &Entry, scope: Scope) -> Result<bool> { self.act((e.date, e.date), |w| w.remove(e, scope)) }
+
+    /// Moves an entry by a number of days: with a time before the first later one, otherwise to the end.
+    /// Of a repeating entry only the day in question is moved.
+    pub fn move_by(&mut self, e: &Entry, days: i32) -> Result<bool> {
+        let Some(now) = self.find(&e.key())?.filter(|_| days != 0) else { return Ok(false) };
+        let to = now.date.add(days);
+        let there = self.range(to, to)?;
+        self.act((now.date, to), |w| {
+            let Some(mut r) = w.live(&e.id)? else { return Ok(()) };
+            if let Some(origin) = e.origin { let mut one = w.one(&r, origin, now.date)?; one.put(to); return w.put(one) }
+            r.put(to);
+            if r.line.span.is_some() { return w.put(r) }
+            let there: Vec<Entry> = there.into_iter().filter(|o| o.origin.is_none() && o.line.span.is_none()).collect();
+            let at = place(&there, &now);
+            let mut last = at.checked_sub(1).map_or(0, |i| there[i].sort + 1);
+            r.sort = last;
+            w.put(r)?;
+            // Entries after it make room as far as needed
+            for o in &there[at..] {
+                if o.sort > last { break }
+                last += 1;
+                if let Some(mut o) = w.get(&o.id)? { o.sort = last; w.put(o)? }
+            }
+            Ok(())
+        })
+    }
+    /// Changes the days an entry covers. The same day twice makes it an entry of one day.
+    pub fn set_span(&mut self, e: &Entry, from: Date, to: Date) -> Result<bool> {
+        let (from, to) = (from.min(to), from.max(to));
+        if to.days_since(from) >= playvas_calendar_core::note::LONGEST { return Ok(false) }
+        let end = self.range(from, from)?.iter().filter(|o| o.origin.is_none() && o.line.span.is_none()).map(|o| o.sort + 1).max().unwrap_or(0);
+        self.act((e.date, from), |w| {
+            let Some(mut r) = w.live(&e.id)? else { return Ok(()) };
+            if let Some(origin) = e.origin { r = w.one(&r, origin, e.date)? }
+            if r.line.span.is_some() && from == to { r.sort = end }
+            r.line.span = (from != to).then_some((from, to));
+            r.date = from;
+            w.put(r)
+        })
+    }
+}

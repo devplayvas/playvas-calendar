@@ -16,9 +16,10 @@ impl Folder {
 impl Drop for Folder { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
 
 fn d(day: u32) -> Date { Date::new(2026, 12, day).unwrap() }
-fn lines(text: &str) -> Vec<note::Line> { text.lines().filter_map(note::parse).collect() }
-fn write(s: &mut Store, day: Date, to: &[note::Line]) -> Result<bool> { let now = s.range(day, day)?; s.set_day(day, &now, to) }
-fn text(s: &Store, day: u32) -> String { s.range(d(day), d(day)).unwrap().iter().map(|e| note::format(&e.line)).collect::<Vec<_>>().join("\n") }
+fn lines(text: &str) -> Vec<note::Line> { on(d(1), text) }
+fn on(day: Date, text: &str) -> Vec<note::Line> { text.lines().filter_map(|l| note::parse(l, day)).collect() }
+fn write(s: &mut Store, day: Date, to: &[note::Line]) -> Result<bool> { let now = s.range(day, day)?; s.set_day(day, &now, to, &[], Scope::This) }
+fn text(s: &Store, day: u32) -> String { s.range(d(day), d(day)).unwrap().iter().map(|e| note::format(&e.line, d(day))).collect::<Vec<_>>().join("\n") }
 
 #[test]
 fn entries_survive_a_restart() {
@@ -41,8 +42,9 @@ fn colours_stay_with_their_lines() {
     let f = Folder::new("colour");
     let mut s = f.open();
     write(&mut s, d(1), &lines("가\n나\n다")).unwrap();
-    let id = s.range(d(1), d(1)).unwrap()[1].id.clone();
-    s.set_color(&id, 0).unwrap();
+    let second = s.range(d(1), d(1)).unwrap()[1].clone();
+    let id = second.id.clone();
+    s.set_color(&second, 0).unwrap();
     let find = |s: &Store| s.range(d(1), d(1)).unwrap().into_iter().find(|e| e.id == id).map(|e| (e.line.title, e.color));
     // moved, given a time, and finally renamed in place
     for (text, title) in [("나\n새 줄\n가\n다", "나"), ("10:00 나\n가", "나"), ("10:00 나 바꿈\n가", "나 바꿈")] {
@@ -70,9 +72,10 @@ fn undo_and_redo() {
     for want in &states[1..] { s.redo().unwrap(); assert_eq!(&text(&s, 5), want) }
     assert!(!s.can_redo());
     s.undo().unwrap();
-    let id = s.range(d(5), d(5)).unwrap()[0].id.clone();
-    assert!(s.set_done(&id, true).unwrap() && !s.can_redo() && !s.set_done(&id, true).unwrap());
-    assert!(s.remove(&id).unwrap() && !s.remove(&id).unwrap() && !s.set_color("missing", 1).unwrap());
+    let e = s.range(d(5), d(5)).unwrap()[0].clone();
+    assert!(s.set_done(&e, true).unwrap() && !s.can_redo() && !s.set_done(&e, true).unwrap());
+    let missing = { let mut m = e.clone(); m.id = "missing".into(); m };
+    assert!(s.remove(&e, Scope::This).unwrap() && !s.remove(&e, Scope::This).unwrap() && !s.set_color(&missing, 1).unwrap());
     assert_eq!(text(&s, 5), "다\n라");
     s.undo().unwrap();
     assert_eq!(text(&s, 5), "☑ 나\n다\n라");
@@ -119,16 +122,16 @@ fn only_what_was_edited_is_written() {
     write(&mut s, d(3), &lines("☐ 가\n☐ 나\n다\n라")).unwrap();
     let base = s.range(d(3), d(3)).unwrap();
     // Meanwhile: one is done, one is removed, one gets a colour
-    s.set_done(&base[0].id, true).unwrap();
-    s.remove(&base[2].id).unwrap();
-    s.set_color(&base[1].id, 0).unwrap();
-    s.set_day(d(3), &base, &lines("☐ 10:00 가\n☐ 나 바꿈\n다\n라\n마")).unwrap();
+    s.set_done(&base[0], true).unwrap();
+    s.remove(&base[2], Scope::This).unwrap();
+    s.set_color(&base[1], 0).unwrap();
+    s.set_day(d(3), &base, &lines("☐ 10:00 가\n☐ 나 바꿈\n다\n라\n마"), &[], Scope::This).unwrap();
     assert_eq!(text(&s, 3), "☑ 10:00 가\n☐ 나 바꿈\n라\n마");
     assert_eq!(s.range(d(3), d(3)).unwrap()[1].color, 0);
     // An entry from elsewhere is kept, one that was edited here comes back
     let base = s.range(d(3), d(3)).unwrap();
     write(&mut s, d(3), &lines("☐ 나 바꿈\n라\n마\n바")).unwrap();
-    s.set_day(d(3), &base, &lines("☑ 10:00 가 바꿈\n☐ 나 바꿈\n라\n마")).unwrap();
+    s.set_day(d(3), &base, &lines("☑ 10:00 가 바꿈\n☐ 나 바꿈\n라\n마"), &[], Scope::This).unwrap();
     assert_eq!(text(&s, 3), "☑ 10:00 가 바꿈\n☐ 나 바꿈\n라\n마\n바");
 }
 
@@ -138,7 +141,7 @@ fn a_new_line_is_a_new_entry() {
     let mut s = f.open();
     write(&mut s, d(4), &lines("치과\n장보기")).unwrap();
     let old = s.range(d(4), d(4)).unwrap();
-    s.set_color(&old[0].id, 0).unwrap();
+    s.set_color(&old[0], 0).unwrap();
     write(&mut s, d(4), &lines("장보기\n회식")).unwrap();
     let now = s.range(d(4), d(4)).unwrap();
     assert_eq!((&now[0].id, now[1].color, now[1].id == old[0].id), (&old[1].id, COLOR, false));
@@ -148,12 +151,12 @@ fn a_new_line_is_a_new_entry() {
 fn opening_and_closing_a_day_changes_nothing() {
     let f = Folder::new("untouched");
     let mut s = f.open();
-    write(&mut s, d(6), &lines("가\n나\n다")).unwrap();
-    let id = s.range(d(6), d(6)).unwrap()[1].id.clone();
-    s.remove(&id).unwrap();
-    s.set_done(&s.range(d(6), d(6)).unwrap()[0].id.clone(), true).unwrap();
+    write(&mut s, d(6), &lines("☐ 가\n나\n다")).unwrap();
+    let e = s.range(d(6), d(6)).unwrap()[1].clone();
+    s.remove(&e, Scope::This).unwrap();
+    s.set_done(&s.range(d(6), d(6)).unwrap()[0].clone(), true).unwrap();
     s.undo().unwrap();
-    assert!(!write(&mut s, d(6), &lines("가\n다")).unwrap() && s.can_redo());
+    assert!(!write(&mut s, d(6), &lines("☐ 가\n다")).unwrap() && s.can_redo());
 }
 
 #[test]
@@ -173,18 +176,19 @@ fn entries_move_to_another_day() {
     let mut s = f.open();
     write(&mut s, d(1), &lines("12:00 점심\n☐ 우유\n07:00 운동")).unwrap();
     write(&mut s, d(2), &lines("09:00 회의\n메모\n18:00 저녁\n끝")).unwrap();
-    let id = |s: &Store, day: u32, title: &str| s.range(d(day), d(day)).unwrap().into_iter().find(|e| e.line.title == title).unwrap().id;
-    let (lunch, milk, run) = (id(&s, 1, "점심"), id(&s, 1, "우유"), id(&s, 1, "운동"));
+    let find = |s: &Store, day: u32, title: &str| s.range(d(day), d(day)).unwrap().into_iter().find(|e| e.line.title == title).unwrap();
+    let (lunch, milk, run) = (find(&s, 1, "점심"), find(&s, 1, "우유"), find(&s, 1, "운동"));
     s.set_color(&lunch, 2).unwrap();
     let (one, two) = (text(&s, 1), text(&s, 2));
-    assert!(!s.move_to(&lunch, d(1)).unwrap() && !s.move_to("none", d(2)).unwrap());
+    let none = { let mut n = lunch.clone(); n.id = "none".into(); n };
+    assert!(!s.move_by(&lunch, 0).unwrap() && !s.move_by(&none, 1).unwrap());
 
     // Between the times, at the start, at the end, and to an empty day
-    assert!(s.move_to(&lunch, d(2)).unwrap() && s.move_to(&run, d(2)).unwrap() && s.move_to(&milk, d(2)).unwrap());
+    assert!(s.move_by(&lunch, 1).unwrap() && s.move_by(&run, 1).unwrap() && s.move_by(&milk, 1).unwrap());
     assert_eq!((text(&s, 1).as_str(), text(&s, 2).as_str()), ("", "07:00 운동\n09:00 회의\n메모\n12:00 점심\n18:00 저녁\n끝\n☐ 우유"));
     let moved = s.range(d(2), d(2)).unwrap();
-    assert!(moved.iter().any(|e| e.id == lunch && e.color == 2), "identity and colour stay");
-    assert!(s.move_to(&lunch, d(5)).unwrap());
+    assert!(moved.iter().any(|e| e.id == lunch.id && e.color == 2), "identity and colour stay");
+    assert!(s.move_by(&find(&s, 2, "점심"), 3).unwrap());
     assert_eq!(text(&s, 5), "12:00 점심");
 
     // Undo shows the day the entry came back to, redo the day it went to
@@ -192,6 +196,6 @@ fn entries_move_to_another_day() {
     for _ in 0..3 { assert_eq!(s.undo().unwrap(), Some(d(1))) }
     assert_eq!((text(&s, 1), text(&s, 2)), (one, two));
     assert_eq!(s.redo().unwrap(), Some(d(2)));
-    s.remove(&milk).unwrap();
-    assert!(!s.move_to(&milk, d(9)).unwrap(), "a removed entry stays where it is");
+    s.remove(&milk, Scope::This).unwrap();
+    assert!(!s.move_by(&milk, 7).unwrap(), "a removed entry stays where it is");
 }

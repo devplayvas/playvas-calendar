@@ -50,7 +50,10 @@ pub fn crowded(year: i32, month: u32, today: Date) -> Content {
         if i % 15 == 0 { c.info.get_mut(&first.add(i)).unwrap().term = Some("입춘".into()) }
     }
     for (i, (a, len)) in [(-4, 9), (2, 1), (3, 14), (3, 3), (9, 2), (12, 20), (20, 4)].into_iter().enumerate() {
-        c.spans.push(Span::new(titles[i % titles.len()], first.add(a + len), first.add(a), i as u8 % 7));
+        let mut s = Span::new(titles[i % titles.len()], first.add(a + len), first.add(a), i as u8 % 7);
+        if i % 2 == 1 { s.kind = Kind::Todo { done: i % 4 == 1 } }
+        if i % 3 == 0 { s.time = Some((10, 30)) }
+        c.spans.push(s);
     }
     c.ddays = vec![("아주 긴 이름의 기념일 준비 기간".into(), 1234), ("시험".into(), 0), ("결혼".into(), -365)];
     c

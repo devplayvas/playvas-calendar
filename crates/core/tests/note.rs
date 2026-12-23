@@ -123,7 +123,7 @@ fn reminders() {
 /// Whatever is stored, the text of the entry window gives it back.
 #[test]
 fn every_entry_can_be_written_and_read_back() {
-    let titles = ["회의", "15:30", "매주 수", "매일 약", "30분 전 알림", "약 30분 전 알림", "12/28~12/31", "~12/31 휴가", "6/30까지 제출", "공휴일 제외", "다음 평일 확인", "☐ 네모", "[x]", "수 목", "월, 화", "알림", "우유,", "1일 전,", "음력 8/15", "말일", "🇰🇷 경기", "25일", "까지", "오후 3시", "2027/6/30까지 남기기"];
+    let titles = ["회의", "15:30", "D-day", "디데이 준비", "매주 수", "매일 약", "30분 전 알림", "약 30분 전 알림", "12/28~12/31", "~12/31 휴가", "6/30까지 제출", "공휴일 제외", "다음 평일 확인", "☐ 네모", "[x]", "수 목", "월, 화", "알림", "우유,", "1일 전,", "음력 8/15", "말일", "🇰🇷 경기", "25일", "까지", "오후 3시", "2027/6/30까지 남기기"];
     let mut seed = 7u64;
     let mut pick = |n: u64| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed % n };
     let mut guarded = 0;
@@ -140,6 +140,7 @@ fn every_entry_can_be_written_and_read_back() {
             span: (pick(3) == 0).then(|| (from, from.add(1 + pick(365) as i32))),
             repeat: (pick(2) == 0).then(|| Repeat { every: 1 + pick(4) as u16, on, until: (pick(3) == 0).then(|| day.add(pick(900) as i32 - 100)), holidays: [Holidays::Keep, Holidays::Skip, Holidays::Next][pick(3) as usize] }),
             remind,
+            dday: pick(3) == 0,
         };
         let text = note::format(&l, day);
         assert_eq!(note::parse(&text, day).as_ref(), Some(&l), "{text:?} on {:?}", day.ymd());
@@ -191,4 +192,17 @@ fn a_range_without_its_year() {
     assert_eq!(on(2026, 12, 23, "28일~3일 여행"), Some(((2026, 12, 28), (2027, 1, 3))));
     assert_eq!(on(2026, 12, 23, "12/20~2027/6/30 파견"), Some(((2026, 12, 20), (2027, 6, 30))));
     assert_eq!(on(2026, 3, 1, "2/29~3/5 가"), Some(((2028, 2, 29), (2028, 3, 5))));
+}
+
+#[test]
+fn days_can_be_counted_down_to() {
+    for (text, title) in [("D-day 제주 여행", "제주 여행"), ("디데이 시험", "시험"), ("☐ d-DAY 매년 1/1 신정", "신정"), ("매년 음력 8/15 D-Day 09:00 추석 1일 전 알림", "추석")] {
+        let l = parse(text).unwrap();
+        assert!(l.dday && l.title == title, "{text} {l:?}");
+        assert_eq!(parse(&format(&l)), Some(l.clone()));
+    }
+    for text in ["D-day", "디데이", "D-days 준비", "디데이트", "여행 D-day", "D-10 시험"] { assert!(!parse(text).unwrap().dday, "{text}") }
+    // A title that looks like it stays a title
+    let l = Line { title: "D-day 준비".into(), ..Default::default() };
+    assert_eq!(parse(&format(&l)), Some(l));
 }

@@ -1,5 +1,5 @@
 //! Entry window of one day: one line per entry, saved when it closes.
-use crate::{app::{App, SCOPE_NAMES, SCOPES, app}, system::Menu};
+use crate::{app::{App, SCOPE_NAMES, SCOPES, app}, sheet::finish_syllable, system::{Menu, load_font}};
 use playvas_calendar_core::{date::{Date, days_in_month}, note::{self, Line}, place::{self, Area}, repeat::{Holidays, On, Repeat, WORKDAYS}};
 use playvas_calendar_render::{FONT_BOLD, FONT_REGULAR, PALETTE};
 use playvas_calendar_store::{COLOR, Entry, Key, Mark, Scope, match_lines};
@@ -8,7 +8,7 @@ use std::rc::Rc;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::{Dwm::*, Gdi::*};
 use windows::Win32::System::{LibraryLoader::GetModuleHandleW, SystemInformation::GetTickCount64};
-use windows::Win32::UI::{Controls::*, Input::Ime::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
+use windows::Win32::UI::{Controls::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
 use windows::core::*;
 
 const CLASS: PCWSTR = w!("PlayvasCalendarEditor");
@@ -51,7 +51,7 @@ thread_local! { static OPEN: RefCell<Option<Rc<Editor>>> = const { RefCell::new(
 fn current() -> Option<Rc<Editor>> { OPEN.with(|o| o.borrow().clone()) }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Part { Close, Todo, Span, Repeat, Remind, Remove, Color(u8), Chip(usize), Scope(usize) }
+enum Part { Close, Todo, Dday, Span, Repeat, Remind, Remove, Color(u8), Chip(usize), Scope(usize) }
 
 pub fn register(instance: HINSTANCE) { unsafe {
     RegisterClassExW(&WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(editor_proc), hInstance: instance, hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), lpszClassName: CLASS, ..Default::default() });
@@ -81,13 +81,8 @@ pub fn open(app: &App, date: Date, at: Option<&Key>, draft: Option<String>, cell
     let text = CreateWindowExW(Default::default(), w!("EDIT"), None, style, px(11.0), px(HEAD + 8.0), px(SIZE.0 - 11.0 - SIDE - 14.0), px(SIZE.1 - HEAD - FOOT - 14.0), Some(hwnd), None, Some(instance), None)
         .and_then(|t| SetWindowTextW(t, &HSTRING::from(lines.join("\r\n"))).map(|_| t))
         .inspect_err(|_| { let _ = DestroyWindow(hwnd); })?;
-    let load = |data: &[u8]| { let n = 0u32; AddFontMemResourceEx(data.as_ptr().cast(), data.len() as u32, None, &n) };
-    let loaded = [load(FONT_REGULAR), load(FONT_BOLD)];
-    let font = |name: &str, size: f32, weight: i32| {
-        let mut f = LOGFONTW { lfHeight: -px(size), lfWeight: weight, lfCharSet: DEFAULT_CHARSET, lfQuality: CLEARTYPE_QUALITY, ..Default::default() };
-        for (to, from) in f.lfFaceName.iter_mut().zip(name.encode_utf16()) { *to = from }
-        CreateFontIndirectW(&f)
-    };
+    let loaded = [load_font(FONT_REGULAR), load_font(FONT_BOLD)];
+    let font = |name: &str, size: f32, weight: i32| crate::system::font(name, px(size), weight);
     let before = std::mem::transmute::<isize, WNDPROC>(SetWindowLongPtrW(text, GWLP_WNDPROC, text_proc as *const () as isize));
     let marks = (0..lines.len()).map(|n| Mark { color: None, was: Some(n).filter(|n| *n < saved.len()) }).collect();
     let e = Rc::new(Editor {
@@ -116,6 +111,7 @@ pub fn close() -> bool {
     if !e.save() { e.closing.set(false); return false }
     OPEN.with(|o| o.borrow_mut().take());
     unsafe {
+        SetWindowLongPtrW(e.text, GWLP_WNDPROC, std::mem::transmute::<WNDPROC, isize>(e.before));
         let _ = DestroyWindow(e.hwnd);
         for f in [e.font, e.bold, e.small, e.symbols, e.cross] { let _ = DeleteObject(f.into()); }
         for f in e.loaded { let _ = RemoveFontMemResourceEx(f); }
@@ -159,10 +155,11 @@ impl Editor {
     fn marks(&self, numbers: &[usize]) -> Vec<Mark> { let l = self.lines.borrow(); numbers.iter().map(|n| l.1.get(*n).copied().unwrap_or_default()).collect() }
     fn color(&self) -> u8 {
         let Some((n, ..)) = self.line() else { return COLOR };
+        let usual = app().map_or(COLOR, |a| a.store.borrow().color);
         if let Some(c) = self.lines.borrow().1.get(n).and_then(|m| m.color) { return c }
         let (numbers, lines): (Vec<usize>, Vec<Line>) = self.parsed().into_iter().unzip();
         let entry = numbers.iter().position(|k| *k == n).and_then(|i| match_lines(&self.saved, &lines, &self.marks(&numbers))[i]);
-        entry.map_or(COLOR, |k| self.saved[k].color)
+        entry.map_or(usual, |k| self.saved[k].color)
     }
     /// The scope for the lines as they are now, and whether a rule was changed. `None` = there is nothing to ask.
     fn scope(&self) -> Option<(Scope, bool)> {
@@ -188,10 +185,7 @@ impl Editor {
     }
 
     /// A Korean syllable may still be in composition.
-    fn finish_syllable(&self) { unsafe {
-        let ime = ImmGetContext(self.text);
-        if !ime.is_invalid() { let _ = ImmNotifyIME(ime, NI_COMPOSITIONSTR, CPS_COMPLETE, 0); let _ = ImmReleaseContext(self.text, ime); }
-    } }
+    fn finish_syllable(&self) { finish_syllable(self.text) }
     fn save(&self) -> bool {
         self.finish_syllable();
         if self.content().is_empty() && unsafe { GetWindowTextLengthW(self.text) } > 0 { return false }
@@ -215,7 +209,7 @@ impl Editor {
         let head = self.px(HEAD);
         let foot = self.px(FOOT);
         let mut all = vec![(Part::Close, RECT { left: w - self.px(34.0), top: 0, right: w, bottom: head })];
-        for (i, p) in [Part::Todo, Part::Span, Part::Repeat, Part::Remind, Part::Remove].into_iter().enumerate() {
+        for (i, p) in [Part::Todo, Part::Dday, Part::Span, Part::Repeat, Part::Remind, Part::Remove].into_iter().enumerate() {
             let left = self.px(6.0 + 29.0 * i as f32);
             all.push((p, RECT { left, top: h - foot, right: left + self.px(29.0), bottom: h }));
         }
@@ -238,8 +232,9 @@ impl Editor {
         match p {
             Part::Close => { close(); }
             Part::Todo => if let Some((_, at, text)) = self.line() { self.rewrite(at, &text, &note::toggle_box(&text)) },
+            Part::Dday => if let Some((_, at, text)) = self.line() { self.apply(at, &text, |l| l.dday = !l.dday) },
             Part::Chip(n) => if let Some((at, text)) = self.lines().into_iter().nth(n) && let Some(l) = self.read(&text) {
-                let box_only = l.time.is_none() && l.span.is_none() && l.repeat.is_none() && l.remind.is_empty();
+                let box_only = l.time.is_none() && l.span.is_none() && l.repeat.is_none() && l.remind.is_empty() && !l.dday;
                 self.rewrite(at, &text, &if box_only { note::toggle_box(&text) } else { note::as_text(&text) });
             },
             Part::Remove => if let Some((_, at, text)) = self.line() {
@@ -330,10 +325,14 @@ impl Editor {
         // The window may be closed while the menu is open, for example when Windows shuts down
         let Some(f) = m.show(self.hwnd, corner, true).checked_sub(1).and_then(|n| does.get(n)) else { return };
         if self.closing.get() { return }
+        self.apply(at, &text, f);
+    }
+    /// Changes what a line says besides its title.
+    fn apply(&self, at: usize, text: &str, f: impl Fn(&mut Line)) {
         let mut draft = false;
-        let (new, end) = note::edit(&text, self.date, |l| { f(l); draft = l.title.is_empty() && l.time.is_none() });
+        let (new, end) = note::edit(text, self.date, |l| { f(l); draft = l.title.is_empty() && l.time.is_none() });
         if draft { self.drafts.borrow_mut().push(note::unmarked(&new).into()) }
-        self.rewrite(at, &text, &new);
+        self.rewrite(at, text, &new);
         let end = at + new[..end].encode_utf16().count();
         self.send(EM_SETSEL, end, end as isize);
     }
@@ -383,6 +382,7 @@ impl Editor {
             match p {
                 Part::Close => { write("\u{E8BB}", r, self.cross, SUB, DT_CENTER); }
                 Part::Todo => { write("\u{E73A}", r, self.symbols, SUB, DT_CENTER); }
+                Part::Dday => { write("\u{E7C1}", r, self.symbols, SUB, DT_CENTER); }
                 Part::Span => { write("\u{E787}", r, self.symbols, SUB, DT_CENTER); }
                 Part::Repeat => { write("\u{E8EE}", r, self.symbols, SUB, DT_CENTER); }
                 Part::Remind => { write("\u{EA8F}", r, self.symbols, SUB, DT_CENTER); }
@@ -413,6 +413,7 @@ impl Editor {
             if let Some((a, b)) = l.span { let d = |d: Date| { let (_, m, k) = d.ymd(); format!("{m}/{k}") }; all.push(("\u{E787}", format!("{}~{}", d(a), d(b)))) }
             if let Some((h, m)) = l.time { all.push(("\u{E823}", format!("{h:02}:{m:02}"))) }
             if let Some(m) = l.remind.first() { all.push(("\u{EA8F}", note::before(*m, if l.time.is_some() { "정각" } else { "당일" }))) }
+            if l.dday { all.push(("\u{E7C1}", "D-day".into())) }
             if all.is_empty() && l.done.is_some() { all.push(("\u{E73A}", "할 일".into())) }
             let Some((_, name)) = all.first().cloned() else { continue };
             let y = (self.send(EM_POSFROMCHAR, at, 0) >> 16) as i16 as i32 + self.px(HEAD + 8.0) + self.px(1.0);

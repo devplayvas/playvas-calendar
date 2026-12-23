@@ -40,7 +40,7 @@ public static class D {
 [void][D]::SetProcessDpiAwarenessContext([IntPtr](-4))
 $id = (Get-Content "$Folder\pid.txt") -as [uint32]
 function win($c) { foreach ($h in [D]::Of($id)) { if ([D]::Class($h) -eq $c) { return $h } }; [IntPtr]::Zero }
-function edit() { $e = win 'PlayvasCalendarEditor'; if ($e -eq [IntPtr]::Zero) { return $e }; [D]::FindWindowExW($e, [IntPtr]::Zero, 'EDIT', $null) }
+function edit() { $e = win 'PlayvasCalendarEditor'; if ($e -eq [IntPtr]::Zero) { return $e }; [D]::FindWindowExW($e, [IntPtr]::Zero, 'EDIT', [NullString]::Value) }
 function xy($x, $y) { [IntPtr](($y -shl 16) -bor ($x -band 0xffff)) }
 $cal = win 'PlayvasCalendar'
 function rect($h) { $r = New-Object D+R; [void][D]::GetWindowRect($h, [ref]$r); $r }
@@ -50,6 +50,19 @@ foreach ($s in $Steps -split ';') {
   switch ($a[0]) {
     'shot' { [D]::Shot($cal, "$Folder\$($a[1]).png") }
     'eshot' { $e = win 'PlayvasCalendarEditor'; if ($e -ne [IntPtr]::Zero) { [D]::Shot($e, "$Folder\$($a[1]).png") } else { 'no editor' } }
+    'on' { # on <s or g for search or settings> shot <name> | click <x> <y> | text <text> | key <code> | wheel <by>
+      $h = win $(if ($a[1] -eq 's') { 'PlayvasCalendarSearch' } else { 'PlayvasCalendarSettings' }); $b = $s.Trim() -split ' ', 5
+      if ($h -eq [IntPtr]::Zero) { "no window $($a[1])"; break }
+      $f = [D]::FindWindowExW($h, [IntPtr]::Zero, 'EDIT', [NullString]::Value)
+      switch ($b[2]) {
+        'shot' { [D]::Shot($h, "$Folder\$($b[3]).png") }
+        'click' { [void][D]::PostMessageW($h, 0x201, [IntPtr]1, (xy ([int]$b[3]) ([int]$b[4]))) }
+        'text' { [void][D]::SendMessageW($f, 0xB1, [IntPtr]0, [IntPtr](-1)); [void][D]::SendText($f, 0xC2, [IntPtr]1, (($s.Trim() -split ' ', 4)[3])) }
+        'read' { $t = New-Object Text.StringBuilder 600; [void][D]::GetText($f, 0xD, [IntPtr]600, $t); "field: $t" }
+        'key' { [void][D]::PostMessageW($f, 0x100, [IntPtr]([int]$b[3]), [IntPtr]1) }
+        'wheel' { [void][D]::PostMessageW($h, 0x20a, [IntPtr]((([int]$b[3]) -shl 16)), [IntPtr]0) }
+        'rect' { $r = rect $h; "window $($r.L),$($r.T) $($r.Rr-$r.L)x$($r.B-$r.T)" } }
+      Start-Sleep -Milliseconds 200 }
     'info' { $r = rect $cal; "calendar $($r.L),$($r.T) $($r.Rr-$r.L)x$($r.B-$r.T) dpi $([D]::GetDpiForWindow($cal)) visible $([D]::IsWindowVisible($cal)) ex 0x$('{0:x}' -f [D]::GetWindowLongW($cal,-20))"; order }
     'click' { [void][D]::PostMessageW($cal, 0x201, [IntPtr]1, (xy ([int]$a[1]) ([int]$a[2]))); [void][D]::PostMessageW($cal, 0x202, [IntPtr]0, (xy ([int]$a[1]) ([int]$a[2]))) }
     'down' { [void][D]::SendMessageW($cal, 0x201, [IntPtr]1, (xy ([int]$a[1]) ([int]$a[2]))) }

@@ -35,7 +35,8 @@ fn sweep(contents: &[Content], scales: &[f32], texts: &[f32], step: usize) {
 
 #[test]
 fn no_overlap_or_cut_text_at_any_size() {
-    let contents = [sample::december(), sample::crowded(2026, 5, d(2026, 5, 24)), sample::crowded(2026, 2, d(2026, 2, 28)), sample::crowded(2027, 10, d(2027, 1, 1)), sample::empty(2027, 5, d(2027, 5, 1))];
+    let contents = [sample::december(), sample::crowded(2026, 5, d(2026, 5, 24)), sample::crowded(2026, 2, d(2026, 2, 28)), sample::crowded(2027, 10, d(2027, 1, 1)), sample::empty(2027, 5, d(2027, 5, 1)),
+        sample::on_duty(sample::december(), "주간 주간 야간 야간 비번 휴무"), sample::on_duty(sample::crowded(2026, 5, d(2026, 5, 24)), "D E N O"), sample::on_duty(sample::crowded(2026, 2, d(2026, 2, 28)), "야간당직근무조 오전 오후 휴")];
     sweep(&contents, &[1.0, 1.25, 1.5, 1.75, 2.0, 2.5], &[0.85, 1.0, 1.2, 1.4], 29);
 }
 
@@ -92,7 +93,7 @@ fn rank(d: Detail) -> u8 { match d { Detail::Dots => 0, Detail::Titles => 1, Det
 #[test]
 fn a_larger_window_never_shows_less() {
     std::thread::scope(|s| for text in [0.85, 1.0, 1.1, 1.2, 1.3, 1.4] { for scale in [1.0, 1.5] {
-        s.spawn(move || for c in [sample::december(), sample::empty(2026, 5, d(2026, 5, 3))] {
+        s.spawn(move || for c in [sample::december(), sample::empty(2026, 5, d(2026, 5, 3)), sample::on_duty(sample::december(), "주간 야간 휴무")] {
             let o = Options::default();
             let at = |w: i32, h: i32| { let l = compose(Frame { w, h, scale, text }, &c, &o, &Rough); (rank(l.detail), l.weeks, l.lunar) };
             let px = |v: i32| (v as f32 * scale) as i32;
@@ -175,7 +176,7 @@ fn clicks_find_what_is_drawn() {
         let mid = |r: &Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
         for s in &l.shapes {
             match s {
-                Shape::Icon { rect, icon } => { let (x, y) = mid(rect); assert_eq!(l.hit(x, y), Some(Hit::Icon(*icon))) }
+                Shape::Icon { rect, icon, .. } => { let (x, y) = mid(rect); assert_eq!(l.hit(x, y), Some(Hit::Icon(*icon))) }
                 Shape::Check { rect, done, .. } => {
                     let (x, y) = mid(rect);
                     let kind = match l.hit(x, y) { Some(Hit::Check(d, n)) => c.items[&d][n].kind, Some(Hit::SpanCheck(d, n)) => { assert!(c.spans[n].covers(d)); c.spans[n].kind } h => panic!("no check box at {x} {y}: {h:?}") };
@@ -259,21 +260,50 @@ fn a_point_between_two_days_belongs_to_one_of_them() {
     assert!(l.day_at(300.0, 5.0, 2.0).is_none() && l.day_at(-9.0, a.y + 5.0, 2.0).is_none());
 }
 
+#[test]
+fn duties_are_written_as_far_as_there_is_room() {
+    let c = sample::on_duty(sample::december(), "주간 야간 휴무");
+    // Name, first letter, or only the colour of tomorrow
+    for (w, h, name) in [(1040, 740, true), (620, 500, true), (460, 420, false)] {
+        let l = compose(Frame { w, h, scale: 1.0, text: 1.0 }, &c, &Options::default(), &Rough);
+        let grid = l.days.last().unwrap().rect.bottom();
+        let has = |t: &str| l.shapes.iter().any(|s| matches!(s, Shape::Text { text, rect, ink: Ink::White, .. } if text == t && rect.bottom() <= grid));
+        assert!(has("야간") == name && (name || has("야")), "{w}x{h}");
+    }
+    let marks = |l: &Layout| l.shapes.iter().filter(|s| matches!(s, Shape::Fill { ink: Ink::Duty(_), .. })).count();
+    let l = compose(Frame { w: 180, h: 200, scale: 1.0, text: 1.0 }, &c, &Options::default(), &Rough);
+    assert_eq!((l.detail, marks(&l)), (Detail::Dots, l.days.len()));
+    // The list below a small calendar names those of today and tomorrow
+    let l = compose(Frame { w: 320, h: 640, scale: 1.0, text: 1.0 }, &c, &Options::default(), &Rough);
+    assert!(l.agenda.iter().take(2).map(|p| p.date).eq([d(2026, 12, 22), d(2026, 12, 23)]));
+}
+
+#[test]
+fn days_left_can_be_clicked() {
+    let c = sample::december();
+    let l = compose(Frame { w: 1040, h: 740, scale: 1.0, text: 1.0 }, &c, &Options::default(), &Rough);
+    for (n, text) in ["D-10", "D-45"].iter().enumerate() {
+        let r = l.shapes.iter().find_map(|s| match s { Shape::Text { text: t, rect, .. } if t == text => Some(rect), _ => None }).expect(text);
+        assert_eq!(l.hit(r.x + 2.0, r.y + 2.0), Some(Hit::Dday(n)));
+    }
+}
+
 /// Growing the window by one pixel takes nothing away from any single day.
 #[test]
 fn a_wider_window_keeps_every_day_as_it_was() {
-    let months = [sample::december(), sample::empty(2026, 5, d(2026, 5, 3)), sample::empty(2026, 6, d(2026, 6, 3)), sample::empty(2025, 10, d(2025, 10, 3))];
+    let months = [sample::december(), sample::empty(2026, 5, d(2026, 5, 3)), sample::empty(2026, 6, d(2026, 6, 3)), sample::empty(2025, 10, d(2025, 10, 3)), sample::on_duty(sample::december(), "주간 야간 비번 휴무"), sample::on_duty(sample::empty(2026, 6, d(2026, 6, 3)), "D N O")];
     let lost = std::sync::Mutex::new(Vec::new());
     std::thread::scope(|s| for c in &months { for (scale, text) in [(1.0, 1.0), (1.0, 1.3), (1.25, 1.2), (1.25, 1.3), (1.5, 1.0), (1.75, 1.1), (2.0, 1.25)] {
         let lost = &lost;
         s.spawn(move || for h in [300, 420, 500, 740] {
-            let mut last: Vec<(bool, bool, usize)> = Vec::new();
+            let mut last: Vec<(bool, bool, usize, usize, usize)> = Vec::new();
             let mut px = 0.0;
             for w in (300.0 * scale) as i32..(1300.0 * scale) as i32 {
                 let l = compose(Frame { w, h: (h as f32 * scale) as i32, scale, text }, c, &Options::default(), &Rough);
-                let has = |p: &Placed, t: &Option<String>| t.as_ref().is_some_and(|t| l.shapes.iter().any(|s| matches!(s, Shape::Text { text, rect, .. } if text == t && rect.x >= p.rect.x && rect.x < p.rect.right() && rect.y == p.rect.y)));
-                let now: Vec<_> = l.days.iter().map(|p| { let i = &c.info[&p.date]; (has(p, &i.lunar), has(p, &i.term), if l.detail == Detail::Dots { 0 } else { p.shown }) }).collect();
+                let has = |p: &Placed, t: &Option<String>| t.as_ref().is_some_and(|t| l.shapes.iter().any(|s| matches!(s, Shape::Text { text, rect, .. } if text == t && rect.x >= p.rect.x && rect.x < p.rect.right() && rect.y >= p.rect.y && rect.y < p.rect.y + 12.0 * scale)));
+                let now: Vec<_> = l.days.iter().map(|p| { let i = &c.info[&p.date]; (has(p, &i.lunar), has(p, &i.term), if l.detail == Detail::Dots { 0 } else { p.shown }, i.duty.as_ref().map_or(0, |k| if has(p, &Some(k.name.clone())) { 2 } else if has(p, &Some(k.short.clone())) { 1 } else { 0 }), p.hidden) }).collect();
                 for (k, (a, b)) in last.iter().zip(&now).enumerate() {
+                    if a.4 == b.4 && a.3 > b.3 { lost.lock().unwrap().push(format!("duty {:?} width {w} height {h} scale {scale} text {text}: {a:?} → {b:?}", l.days[k].date.ymd())) }
                     // A title that comes into view may take the place of the lunar date. From five lines on, larger text may cost one.
                     // Text that grows by a step may push the lunar date aside next to a solar term.
                     let pushed = l.body_px > px && a.1 && b.1;
@@ -285,4 +315,39 @@ fn a_wider_window_keeps_every_day_as_it_was() {
     } });
     let lost = lost.into_inner().unwrap();
     assert!(lost.is_empty(), "{}\n{}", lost.len(), lost[..lost.len().min(25)].join("\n"));
+}
+
+#[test]
+fn chosen_weeks_fill_the_window_with_their_days() {
+    let c = sample::december();
+    for n in [1, 2, 3, 4, 6] { for (w, h) in [(980, 700), (620, 500), (2560, 1400), (1040, 740)] {
+        let f = Frame { w, h, scale: 1.0, text: 1.0 };
+        let o = Options { weeks: Some(n), ..Default::default() };
+        let l = compose(f, &c, &o, &Rough);
+        assert_eq!(audit(&l, f, &c, &o, &Rough), Vec::<String>::new(), "{n} weeks at {w}x{h}");
+        assert!(l.weeks == n && !l.list, "{n} weeks at {w}x{h}");
+    } }
+}
+
+#[test]
+fn a_higher_window_keeps_every_day_as_it_was() {
+    let months = [sample::december(), sample::crowded(2026, 5, d(2026, 5, 24)), sample::on_duty(sample::december(), "주간 야간 비번 휴무")];
+    let lost = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| for c in &months { for (scale, text) in [(1.0, 1.0), (1.0, 1.3), (1.25, 1.2), (1.5, 1.0), (2.0, 1.25)] {
+        let lost = &lost;
+        s.spawn(move || for w in [320, 470, 520, 740, 980, 1300] {
+            let mut last: Vec<(Date, usize)> = Vec::new();
+            for h in (200.0 * scale) as i32..(1100.0 * scale) as i32 {
+                let l = compose(Frame { w: (w as f32 * scale) as i32, h, scale, text }, c, &Options::default(), &Rough);
+                let now: Vec<_> = l.days.iter().map(|p| (p.date, if l.detail == Detail::Dots { 0 } else { p.shown })).collect();
+                for (day, a) in &last {
+                    let Some((_, b)) = now.iter().find(|n| n.0 == *day) else { continue };
+                    if a.min(&4) > b.min(&4) { lost.lock().unwrap().push(format!("{:?} width {w} height {h} scale {scale} text {text} body {} list {}: {a} → {b}", day.ymd(), l.body_px, l.list)) }
+                }
+                last = now;
+            }
+        });
+    } });
+    let lost = lost.into_inner().unwrap();
+    assert!(lost.is_empty(), "{}\n{}", lost.len(), lost[..lost.len().min(40)].join("\n"));
 }

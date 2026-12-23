@@ -5,8 +5,8 @@
 //! - When space runs out the least important detail goes first: lunar date, solar term, time, title (colour dots).
 //! - Red dates (Saturdays, Sundays, holidays) stay at the smallest size.
 //! - Text is measured and only placed where it fits. No line is cut in half.
-use crate::date::{Date, weeks_in_month};
-use std::collections::HashMap;
+use crate::{date::{Date, weeks_in_month}, duty::Duty};
+use std::collections::{HashMap, HashSet};
 use unicode_segmentation::UnicodeSegmentation;
 
 pub const MIN_WIDTH: f32 = 180.0;
@@ -29,11 +29,13 @@ impl Rect {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Ink { Normal, Sub, Red, Blue, Accent, OnAccent, OnRed, White, Palette(u8) }
+pub enum Ink { Normal, Sub, Red, Blue, Accent, OnAccent, OnRed, White, Palette(u8), /// Mark of a duty, in a colour of the palette.
+    Duty(u8), /// The same in every theme.
+    Rgb(u32) }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tone { Header, Cell, OtherMonth, Holiday }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Icon { Prev, Next, Search, Sync, Lock, Unlock, Settings, More }
+pub enum Icon { Prev, Next, Search, Sync, Lock, Unlock, Settings, More, Close }
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Shape {
@@ -42,12 +44,13 @@ pub enum Shape {
     Text { rect: Rect, text: String, px: f32, weight: Weight, ink: Ink, faded: bool, strike: bool },
     /// `on_bar` = on the colour of an entry over several days.
     Check { rect: Rect, done: bool, faded: bool, on_bar: bool },
-    Icon { rect: Rect, icon: Icon },
-    Outline { rect: Rect, ink: Ink },
+    Icon { rect: Rect, icon: Icon, ink: Ink },
+    /// `radius` = `None` for the corners of a day.
+    Outline { rect: Rect, ink: Ink, line: f32, radius: Option<f32> },
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct DayInfo { pub holiday: Option<String>, pub term: Option<String>, pub lunar: Option<String> }
+pub struct DayInfo { pub holiday: Option<String>, pub term: Option<String>, pub lunar: Option<String>, pub duty: Option<Duty> }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind { Event, Todo { done: bool } }
 #[derive(Clone, Debug)]
@@ -70,6 +73,7 @@ pub struct Content {
     pub info: HashMap<Date, DayInfo>,
     pub items: HashMap<Date, Vec<Item>>,
     pub spans: Vec<Span>,
+    /// Names and days left, in the order they are shown.
     pub ddays: Vec<(String, i32)>,
 }
 
@@ -114,6 +118,8 @@ pub enum Detail {
 pub enum Hit {
     Icon(Icon),
     Today,
+    /// Position in `Content::ddays`
+    Dday(usize),
     Day(Date),
     /// Entry by its position in `Content::items` of that day.
     Item(Date, usize),
@@ -146,11 +152,15 @@ impl Layout {
     pub fn day_at(&self, x: f32, y: f32, near: f32) -> Option<&Placed> {
         self.days.iter().chain(&self.agenda).find(|d| { let r = &d.rect; x >= r.x - near && x < r.right() + near && y >= r.y - near && y < r.bottom() + near })
     }
+    /// Frames a day.
+    pub fn mark(&mut self, d: Date, scale: f32) {
+        for p in self.days.iter().chain(&self.agenda).filter(|p| p.date == d) { self.shapes.push(outline(p.rect, scale)) }
+    }
     /// Adds an entry that is being dragged: a label next to the mouse and a frame around the days it would cover.
     pub fn carry(&mut self, f: Frame, m: &dyn Measure, title: &str, color: u8, at: (f32, f32), to: Option<(Date, Date)>) {
         let s = f.scale;
         if let Some((from, to)) = to {
-            for d in self.days.iter().chain(&self.agenda).filter(|d| d.date >= from && d.date <= to) { self.shapes.push(Shape::Outline { rect: d.rect, ink: Ink::Accent }) }
+            for d in self.days.iter().chain(&self.agenda).filter(|d| d.date >= from && d.date <= to) { self.shapes.push(outline(d.rect, s)) }
         }
         let (w, h) = ((f.w as f32).max(MIN_WIDTH * s), (f.h as f32).max(MIN_HEIGHT * s));
         let (px, inset, tall) = (self.body_px, (7.0 * s).round(), (self.body_px * 1.7).round());
@@ -165,6 +175,10 @@ impl Layout {
     }
 }
 
+fn outline(rect: Rect, s: f32) -> Shape { Shape::Outline { rect, ink: Ink::Accent, line: (2.0 * s).round(), radius: None } }
+
+/// `D-10`, `D-DAY`, `D+3`
+pub fn days_left(n: i32) -> String { match n { 0 => "D-DAY".into(), n if n > 0 => format!("D-{n}"), n => format!("D+{}", -n) } }
 /// One line: line breaks and tabs become spaces, an empty title gets a name.
 pub(crate) fn one_line(text: &str) -> String {
     let t = text.split(|c: char| c.is_control() || c.is_whitespace()).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ");
@@ -172,7 +186,7 @@ pub(crate) fn one_line(text: &str) -> String {
 }
 
 /// Text shortened to a width. `None` when not even one character and … fit.
-fn fit(m: &dyn Measure, text: &str, px: f32, weight: Weight, max: f32) -> Option<(String, f32)> {
+pub(crate) fn fit(m: &dyn Measure, text: &str, px: f32, weight: Weight, max: f32) -> Option<(String, f32)> {
     let text = &one_line(text);
     let whole = m.width(text, px, weight);
     if whole <= max { return Some((text.to_string(), whole)); }
@@ -210,6 +224,10 @@ fn day_ink(date: Date, holiday: bool, o: &Options) -> Ink {
 fn today_fill(ink: Ink) -> Ink { if ink == Ink::Normal { Ink::Accent } else { ink } }
 fn on_today(ink: Ink) -> Ink { if ink == Ink::Normal { Ink::OnAccent } else { Ink::OnRed } }
 pub const WEEKDAYS: [&str; 7] = ["일", "월", "화", "수", "목", "금", "토"];
+
+/// Room around the name of a duty.
+const EDGE: f32 = 4.0;
+fn chip(m: &dyn Measure, name: &str, z: &Size) -> f32 { m.width(name, z.small, Weight::SemiBold) + EDGE * 2.0 * z.s }
 
 /// Sizes used in one window, in physical pixels.
 struct Size { s: f32, body: f32, small: f32, num: f32, line: f32, top: f32, pad: f32, gap: f32,
@@ -269,28 +287,47 @@ pub fn compose(f: Frame, c: &Content, o: &Options, m: &dyn Measure) -> Layout {
     let full = |g: &Grid| g.z.room >= bar + m.width("00:00", g.z.small, Weight::Regular) + 5.0 * s + g.z.body * 4.6;
     let detail = if cw < 60.0 * s * t || !titled(&least) { Detail::Dots } else if full(&least) { Detail::Full } else { Detail::Titles };
     // Lunar dates are shown when the widest one fits next to the date, so that a month never has them only here and there.
-    let moon = |g: &Grid| g.z.room >= m.width("30", g.z.num, Weight::SemiBold) + 10.0 * s + m.width("윤12.30", g.z.small, Weight::Regular);
+    // Duties stand before them: a stripe, one letter, the whole name. This is the same for the whole month too.
+    let widest = |short: bool, z: &Size| c.info.values().filter_map(|i| i.duty.as_ref()).map(|d| if short { &d.short } else { &d.name }).collect::<HashSet<_>>().into_iter().map(|n| chip(m, n, z)).fold(0.0, f32::max);
+    let on_duty = c.info.values().any(|i| i.duty.is_some());
+    let duty_w = |g: &Grid| if on_duty { widest(false, &g.z) + 6.0 * s } else { 0.0 };
+    let duty = |g: &Grid| {
+        let left = g.z.room - m.width("30", g.z.num, Weight::SemiBold) - 10.0 * s;
+        if !on_duty { 0 } else if left >= widest(false, &g.z) { 2 } else if left >= widest(true, &g.z) { 1 } else { 0u8 }
+    };
+    let moon = |g: &Grid| g.z.room >= m.width("30", g.z.num, Weight::SemiBold) + 10.0 * s + duty_w(g) + m.width("윤12.30", g.z.small, Weight::Regular);
     let lunar = o.lunar && detail != Detail::Dots && moon(&least);
+    // Next to a duty the name of a holiday has less room. It goes below the date only in a smaller window, never because the text grew.
+    let named = |g: &Grid| !on_duty || c.info.iter().filter(|(d, _)| d.month() == c.month).all(|(d, i)| {
+        let Some(name) = &i.holiday else { return true };
+        let beside = |g: &Grid, more: Option<(&str, Weight)>| {
+            let day = m.width(&d.day().to_string(), g.z.num, Weight::SemiBold) + if *d == c.today { 10.0 } else { 6.0 } * s;
+            g.z.room - day - duty_w(g) >= m.width(name, g.z.small, Weight::SemiBold) + more.map_or(0.0, |(t, w)| m.width(t, g.z.small, w) + 6.0 * s)
+        };
+        [None, Some(("+9", Weight::SemiBold)), i.lunar.as_deref().map(|l| (l, Weight::Regular))].into_iter().all(|k| beside(g, k) || !beside(&least, k))
+    });
     // The first four lines of a day matter more than larger text
     let lines = |g: &Grid| ((g.cell.floor() - g.z.top - 2.0 * s) / g.z.line).floor().max(0.0) as usize;
     let keep = lines(&least).min(4);
-    let fits = |g: &Grid| match detail { Detail::Dots => g.rows == shown, Detail::Titles => titled(g), Detail::Full => titled(g) && full(g) } && (!lunar || moon(g)) && (detail == Detail::Dots || lines(g) >= keep);
+    let fits = |g: &Grid| match detail { Detail::Dots => g.rows == shown, Detail::Titles => titled(g), Detail::Full => titled(g) && full(g) } && (!lunar || moon(g)) && (detail == Detail::Dots || (duty(g) >= duty(&least) && named(g))) && (detail == Detail::Dots || lines(g) >= keep);
     let mut size = base;
     let g = loop {
         let g = grid(size, t, s, w, h, shown);
         if size <= LEAST || fits(&g) { break g }
         size -= 0.5;
     };
+    let duties = Duties { stage: duty(&g), room: duty_w(&g) };
     let Grid { z, head, wd_h, grid_y, avail, min_cell, rows, mut cell, .. } = g;
     let body = z.body;
     let body_y = head + z.gap;
     let mut pen = Pen { m, out: Vec::new(), hits: Vec::new() };
     header(&mut pen, c, o, w, head, &z);
 
-    // Spare height becomes a list of entries below the grid.
-    let most = if detail == Detail::Dots { cw.max(min_cell) } else { (cw * 1.05).max(z.top + z.line * 4.0) }.round();
+    // Spare height becomes a list of entries below the grid. The days keep four lines and the name of a holiday.
+    let most = if detail == Detail::Dots { cw.max(min_cell) } else { (cw * 1.05).max(z.top + z.line * 5.0 + 2.0 * s) }.ceil();
     let rest = avail - rows as f32 * (most + z.gap);
-    let list = rest >= z.line * 4.0 + z.pad;
+    // A chosen number of weeks asks for larger days instead.
+    let list = rest >= z.line * 4.0 + z.pad && (o.weeks.is_none() || detail == Detail::Dots);
     if list {
         // Height the list does not need goes to the cells.
         let enough = (z.line * 14.0).max(h * 0.3);
@@ -325,7 +362,7 @@ pub fn compose(f: Frame, c: &Content, o: &Options, m: &dyn Measure) -> Layout {
         let y = row(r);
         let bottom = if r + 1 == rows && !list { h } else { row(r + 1) - z.gap };
         let cells: Vec<Rect> = (0..7).map(|i| Rect { x: col(i), y, w: col(i + 1) - z.gap - col(i), h: bottom - y }).collect();
-        week(&mut pen, c, o, start.add(r as i32 * 7), &cells, lines, detail, lunar, &z, &mut days);
+        week(&mut pen, c, o, start.add(r as i32 * 7), &cells, lines, detail, lunar, &duties, &z, &mut days);
     }
     let below = if list {
         let y = row(rows);
@@ -333,6 +370,11 @@ pub fn compose(f: Frame, c: &Content, o: &Options, m: &dyn Measure) -> Layout {
     } else { Vec::new() };
     Layout { shapes: pen.out, detail, weeks: rows, list, days, agenda: below, body_px: body, skip, last_skip, lunar, head, hits: pen.hits }
 }
+
+/// How duties are shown in this window.
+struct Duties { /// 0 = a stripe, 1 = one letter, 2 = the name
+    stage: u8, /// Room kept for the widest name
+    room: f32 }
 
 /// Header. The most important parts are placed first, as far as there is room.
 fn header(pen: &mut Pen, c: &Content, o: &Options, w: f32, h: f32, z: &Size) {
@@ -360,24 +402,29 @@ fn header(pen: &mut Pen, c: &Content, o: &Options, w: f32, h: f32, z: &Size) {
     let by = ((h - button) / 2.0).round();
     let icon = |pen: &mut Pen, x: f32, icon| {
         let rect = Rect { x: x.round(), y: by, w: button, h: button };
-        pen.out.push(Shape::Icon { rect, icon });
+        pen.out.push(Shape::Icon { rect, icon, ink: Ink::Normal });
         pen.hits.push((rect, Hit::Icon(icon)));
     };
     if arrows { icon(pen, x, Icon::Prev); x += button; }
     if today { pen.text(x + 6.0 * s, 0.0, h, "오늘", z.body, Weight::Regular, Ink::Normal, false); pen.hits.push((Rect { x, y: by, w: today_w, h: button }, Hit::Today)); x += today_w; }
     if arrows { icon(pen, x, Icon::Next); x += button; }
     if icons {
+        // Some of the header stays free to move the window with
+        let mut room = left - 70.0 * s;
         for (i, (name, n)) in c.ddays.iter().enumerate() {
-            let name = &one_line(name);
-            let tail = match n { 0 => "D-DAY".into(), n if *n > 0 => format!("D-{n}"), n => format!("D+{}", -n) };
-            let (nw, tw) = (pen.m.width(name, z.small, Weight::Regular), pen.m.width(&tail, z.small, Weight::Bold));
-            let lead = if i == 0 { 10.0 } else { 14.0 } * s;
-            if !take(lead + nw + 5.0 * s + tw + 6.0 * s) { break }
-            x += lead;
-            pen.text(x, 0.0, h, name, z.small, Weight::Regular, Ink::Normal, false);
-            x += nw + 5.0 * s;
-            pen.text(x, 0.0, h, &tail, z.small, Weight::Bold, Ink::Accent, false);
-            x += tw;
+            let Some((name, _)) = fit(pen.m, name, z.small, Weight::Regular, z.small * 11.0) else { continue };
+            let tail = days_left(*n);
+            let (nw, tw) = (pen.m.width(&name, z.small, Weight::Regular), pen.m.width(&tail, z.small, Weight::Bold));
+            let (lead, inset, tall) = ((if i == 0 { 8.0 } else { 6.0 } * s).round(), 7.0 * s, (z.small * 1.8).round());
+            let wide = (inset * 2.0 + nw + 5.0 * s + tw).ceil();
+            if room < lead + wide { break }
+            room -= lead + wide;
+            let rect = Rect { x: x.round() + lead, y: ((h - tall) / 2.0).round(), w: wide, h: tall };
+            pen.out.push(Shape::Outline { rect, ink: Ink::Sub, line: s.round().max(1.0), radius: Some(4.0 * s) });
+            pen.hits.push((rect, Hit::Dday(i)));
+            pen.text(rect.x + inset, rect.y, tall, &name, z.small, Weight::Regular, Ink::Normal, false);
+            pen.text(rect.x + inset + nw + 5.0 * s, rect.y, tall, &tail, z.small, Weight::Bold, Ink::Accent, false);
+            x = rect.right();
         }
         for (i, k) in o.icons.iter().enumerate() {
             icon(pen, w - pad / 2.0 - button * (count - i) as f32, *k);
@@ -388,7 +435,7 @@ fn header(pen: &mut Pen, c: &Content, o: &Options, w: f32, h: f32, z: &Size) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn week(pen: &mut Pen, c: &Content, o: &Options, start: Date, cells: &[Rect], cap: usize, detail: Detail, lunar: bool, z: &Size, days: &mut Vec<Placed>) {
+fn week(pen: &mut Pen, c: &Content, o: &Options, start: Date, cells: &[Rect], cap: usize, detail: Detail, lunar: bool, duties: &Duties, z: &Size, days: &mut Vec<Placed>) {
     let s = z.s;
     let end = start.add(6);
     let none = DayInfo::default();
@@ -423,6 +470,10 @@ fn week(pen: &mut Pen, c: &Content, o: &Options, start: Date, cells: &[Rect], ca
                 .chain(c.items.get(&d).into_iter().flatten().map(|e| e.color)).collect();
             let dot = (5.0 * s).round();
             let step = dot + (2.0 * s).round();
+            if let Some(k) = &info(d).duty {
+                let room = (r.bottom() - (ny + nh + 1.0 * s + dot)).floor();
+                stripe(pen, r, (3.0 * s).round().min(room - 1.0).max(1.0), k.color, faded(d));
+            }
             let shown = colors.len().min(3).min((r.w / step) as usize);
             let mut x = (r.x + (r.w - (shown as f32 * step - (step - dot))) / 2.0).round();
             for k in &colors[..shown] {
@@ -443,7 +494,7 @@ fn week(pen: &mut Pen, c: &Content, o: &Options, start: Date, cells: &[Rect], ca
     for i in 0..7 {
         let d = start.add(i as i32);
         let Some(name) = &info(d).holiday else { continue };
-        let room = z.room - label_w(pen, d) - sep;
+        let room = z.room - label_w(pen, d) - sep - duties.room;
         // Multi-day entries can be pushed out of sight, so room for +n is kept.
         let crossed = spans.iter().any(|p| p.1.covers(d));
         let spare = if crossed || total(d) >= cap { pen.m.width(&format!("+{}", total(d)), z.small, Weight::SemiBold) + sep } else { 0.0 };
@@ -522,6 +573,24 @@ fn week(pen: &mut Pen, c: &Content, o: &Options, start: Date, cells: &[Rect], ca
         x += label_w(pen, d) + sep;
         let mut right = r.right() - z.pad;
         let mut left = z.room - label_w(pen, d) - sep;
+        if let Some(k) = &info(d).duty {
+            let more = if hidden[i] > 0 { pen.m.width(&format!("+{}", hidden[i]), z.small, Weight::SemiBold) + sep } else { 0.0 };
+            // Closer to +n before it becomes a stripe
+            let tight = if inline[i] { 0.0 } else { left - more + sep / 2.0 };
+            let names = [(2, &k.name), (1, &k.short)].map(|(stage, n)| (stage, n, chip(pen.m, n, z)));
+            match names.into_iter().find(|(stage, _, w)| duties.stage >= *stage && *w <= (left - more).max(tight)) {
+                Some((_, name, w)) => {
+                    let tall = (z.small * 1.5).round();
+                    let rect = Rect { x, y: r.y + ((z.top - tall) / 2.0).round(), w, h: tall };
+                    pen.out.push(Shape::Fill { rect, ink: Ink::Duty(k.color), radius: 3.0 * s, faded: faded(d) });
+                    pen.text(x + EDGE * s, rect.y, tall, name, z.small, Weight::SemiBold, Ink::White, faded(d));
+                    x += w + sep;
+                }
+                None => stripe(pen, &r, (2.0 * s).floor().max(1.0), k.color, faded(d)),
+            }
+        }
+        // As if the widest name was there, so that nothing goes when the window grows and the name comes
+        left -= duties.room;
         if let (Some(name), true) = (&info(d).holiday, inline[i]) {
             let w = pen.text(x, r.y, z.top, name, z.small, Weight::SemiBold, Ink::Red, faded(d)) + sep;
             (x, left) = (x + w, left - w);
@@ -541,6 +610,13 @@ fn week(pen: &mut Pen, c: &Content, o: &Options, start: Date, cells: &[Rect], ca
         }
         days.push(Placed { date: d, rect: r, shown: shown[i], hidden: hidden[i] });
     }
+}
+
+/// Colour of a duty along the lower edge of a day.
+fn stripe(pen: &mut Pen, r: &Rect, h: f32, color: u8, faded: bool) {
+    // Clear of the round corners
+    let side = (r.w * 0.08).round();
+    pen.out.push(Shape::Fill { rect: Rect { x: r.x + side, y: r.bottom() - h, w: r.w - side * 2.0, h }, ink: Ink::Duty(color), radius: 0.0, faded });
 }
 
 /// One entry.
@@ -580,6 +656,13 @@ fn agenda(pen: &mut Pen, c: &Content, o: &Options, area: Rect, z: &Size) -> Vec<
     let col = pen.m.width("30", z.num, Weight::SemiBold) + 4.0 * s + pen.m.width("일", z.small, Weight::Regular) + 10.0 * s;
     let first = Date::new(c.year, c.month, 1).expect("the 1st exists");
     let from = if c.today.ymd().0 == c.year && c.today.month() == c.month { c.today } else { first };
+    // A column for duties, at most a quarter of the width
+    let names: HashSet<&Duty> = c.info.values().filter_map(|i| i.duty.as_ref()).collect();
+    let most = (area.w * 0.25).round();
+    let duty_w = names.iter().map(|d| chip(pen.m, &d.name, z)).filter(|w| *w <= most).chain(names.iter().map(|d| chip(pen.m, &d.short, z))).fold(0.0, f32::max);
+    let col_with = col + duty_w + 7.0 * s;
+    let show = !names.is_empty() && area.w - pad * 2.0 - col_with >= z.body * 7.0;
+    let col = if show { col_with } else { col };
     let mut y = area.y + (5.0 * s).round();
     let bottom = area.bottom() - (3.0 * s).round();
     let mut days = Vec::new();
@@ -591,7 +674,9 @@ fn agenda(pen: &mut Pen, c: &Content, o: &Options, area: Rect, z: &Size) -> Vec<
             .map(|(n, p)| (Item { title: p.title.clone(), time: p.time.filter(|_| p.from == d), kind: p.kind, color: p.color }, (Hit::Span(d, n), Hit::SpanCheck(d, n)))).collect();
         lines.extend(c.items.get(&d).into_iter().flatten().cloned().enumerate().map(|(n, e)| (e, (Hit::Item(d, n), Hit::Check(d, n)))));
         let extra = usize::from(holiday.is_some());
-        if lines.is_empty() && extra == 0 && d != c.today { continue }
+        let duty = c.info.get(&d).and_then(|i| i.duty.as_ref());
+        // Today always, and the duty of tomorrow
+        if lines.is_empty() && extra == 0 && d != c.today && !(show && duty.is_some() && d == c.today.add(1)) { continue }
         // A line with the month separates days of different months.
         let turned = d.month() != month;
         let room = (((bottom - y) / z.line).floor().max(0.0) as usize).saturating_sub(usize::from(turned));
@@ -610,6 +695,13 @@ fn agenda(pen: &mut Pen, c: &Content, o: &Options, area: Rect, z: &Size) -> Vec<
             pen.out.push(Shape::Fill { rect: Rect { x: area.x, y, w: (3.0 * s).round(), h: rows as f32 * z.line }, ink: Ink::Accent, radius: 0.0, faded: false });
         }
         let x = area.x + pad + col;
+        if let Some(k) = duty.filter(|_| show) {
+            let name = if chip(pen.m, &k.name, z) <= duty_w { &k.name } else { &k.short };
+            let tall = (z.small * 1.5).round().min(z.line);
+            let rect = Rect { x: x - duty_w - 7.0 * s, y: y + ((z.line - tall) / 2.0).round(), w: chip(pen.m, name, z), h: tall };
+            pen.out.push(Shape::Fill { rect, ink: Ink::Duty(k.color), radius: 3.0 * s, faded: false });
+            pen.text(rect.x + EDGE * s, rect.y, tall, name, z.small, Weight::SemiBold, Ink::White, false);
+        }
         let max = area.right() - pad - x;
         let shown = rows.saturating_sub(extra).min(lines.len());
         let hidden = lines.len() - shown;
@@ -619,11 +711,11 @@ fn agenda(pen: &mut Pen, c: &Content, o: &Options, area: Rect, z: &Size) -> Vec<
             && let Some((text, w)) = fit(pen.m, name, z.body, Weight::SemiBold, max - if rows == 1 { more_w } else { 0.0 }) {
                 pen.out.push(Shape::Text { rect: Rect { x, y, w, h: z.line }, text, px: z.body, weight: Weight::SemiBold, ink: Ink::Red, faded: false, strike: false });
         }
-        let wide = max >= 8.0 * s + pen.m.width("00:00", z.small, Weight::Regular) + 5.0 * s + z.body * 4.6;
+        let wide = 8.0 * s + pen.m.width("00:00", z.small, Weight::Regular) + 5.0 * s + z.body * 4.6;
         for (i, (e, hits)) in lines.iter().take(shown).enumerate() {
             let last = i + extra + 1 == rows;
             let row = Rect { x, y: y + (i + extra) as f32 * z.line, w: max - if last { more_w } else { 0.0 }, h: z.line };
-            item(pen, e, *hits, row, wide, false, z);
+            item(pen, e, *hits, row, row.w >= wide, false, z);
         }
         let used = rows as f32 * z.line;
         if hidden > 0 {

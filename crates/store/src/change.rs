@@ -115,6 +115,7 @@ impl Work<'_> {
             if line.title != was.title && like.is_none_or(|k| l.title == k.title) { l.title = line.title.clone() }
             if line.time != was.time && like.is_none_or(|k| l.time == k.time) { l.time = line.time }
             if line.remind != was.remind && like.is_none_or(|k| l.remind == k.remind) { l.remind = line.remind.clone() }
+            if line.dday != was.dday && like.is_none_or(|k| l.dday == k.dday) { l.dday = line.dday }
         };
         if scope == Scope::This && !new_rule {
             let mut one = self.one(&series, origin, e.date)?;
@@ -164,7 +165,7 @@ impl Work<'_> {
             let Some(at) = r.of.as_ref().map(|o| o.1) else { continue };
             r.of = Some((target.id.clone(), at));
             self.keys.push(((series.id.clone(), Some(at)), (target.id.clone(), Some(at))));
-            let same = r.line.remind == old.remind && r.line.title == old.title && r.line.time == old.time && length(&r.line) == length(&old);
+            let same = r.line.remind == old.remind && r.line.dday == old.dday && r.line.title == old.title && r.line.time == old.time && length(&r.line) == length(&old);
             // Days the new rule does not give, unless something was written there
             if new_rule && !rule.gives(target.date, at) && (r.state == State::Skipped || same) { r.state = State::Deleted }
             let this = at == origin;
@@ -213,7 +214,7 @@ impl Store {
             for (n, (line, k)) in lines.iter().zip(&from).enumerate() {
                 let was = k.map(|k| &base[k]);
                 let color = marks.get(n).and_then(|m| m.color);
-                let blank = |id| Row { id, date, line: Line::default(), color: color.unwrap_or(COLOR), sort: n as i64, state: State::Live, of: None };
+                let blank = |id| Row { id, date, line: Line::default(), color: color.unwrap_or(w.store.color), sort: n as i64, state: State::Live, of: None };
                 let (new, mut r) = match was {
                     Some(was) if was.origin.is_some() => {
                         if let Some(c) = color { w.paint(&was.id, c)? }
@@ -241,6 +242,7 @@ impl Store {
                 if line.time != old.time { r.line.time = line.time }
                 if line.done != old.done { r.line.done = line.done }
                 if line.remind != old.remind { r.line.remind = line.remind.clone() }
+                if line.dday != old.dday { r.line.dday = line.dday }
                 if line.span != old.span { r.line.span = line.span; r.date = line.span.map_or(date, |s| s.0) }
                 if let Some(rule) = &line.repeat { match w.begin(r, rule)? { Some(left) => r = left, None => continue } }
                 if r.line.span.is_some() || r.date != date { w.put(r)?; continue }
@@ -277,6 +279,14 @@ impl Store {
     /// All days of a repeating entry have one colour.
     pub fn set_color(&mut self, e: &Entry, color: u8) -> Result<bool> {
         self.act((e.date, e.date), |w| w.paint(&e.id, color))
+    }
+    /// Counts down to an entry, or no longer. This is for all days of a repeating entry.
+    pub fn set_dday(&mut self, e: &Entry, on: bool) -> Result<bool> {
+        self.act((e.date, e.date), |w| {
+            let Some(r) = w.live(&e.id)? else { return Ok(()) };
+            for mut r in w.own(&e.id)?.into_iter().chain([r]) { r.line.dday = on; w.put(r)? }
+            Ok(())
+        })
     }
     pub fn remove(&mut self, e: &Entry, scope: Scope) -> Result<bool> { self.act((e.date, e.date), |w| w.remove(e, scope)) }
 

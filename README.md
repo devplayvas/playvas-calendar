@@ -23,11 +23,14 @@ A free and open-source desktop calendar for Windows 10 and 11.
 | **Repeating entries** | `매주 수 21:00 기타` repeats every Wednesday. Daily, weekly, monthly, yearly and lunar rules, with public holidays kept, left out or moved to the next working day. A change applies to one day, to all later days, or to all |
 | **Several days** | `12/28~12/31 휴가` is drawn as one bar across the days. Dragging over empty days creates one, dragging its ends changes the days |
 | **Reminders** | `30분 전 알림` shows a Windows notification with buttons to be reminded again or to check off a to-do. Reminders missed while the computer was off are shown together afterwards |
+| **Days left** | `D-day 제주 여행` shows the days that are left next to the month. A click on it goes to the day |
+| **Shift work** | An order such as `주간 주간 야간 야간 비번 휴무` or `DDEENNOO` is repeated over all days, with a colour for each shift. A new order can apply from today on and leaves the past as it was |
+| **Search** | Finds entries by any part of the title and by initial consonants (`ㅎㅅ` finds `헬스`), separately for appointments, to-dos and counted days. The chosen one is shown in the calendar |
 | **Red days** | Saturdays, Sundays and Korean public holidays in red at every size, including lunar holidays and substitute holidays from 2025 to 2040 |
 | **Lunar dates and solar terms** | Korean lunar dates from 1912 and the 24 solar terms from 1962, both to 2050. Computed from the JPL ephemeris DE440 and tested against the dates published by the Korea Astronomy and Space Science Institute |
 | **Light on memory** | Drawn directly with Direct2D on the CPU, without a browser engine or a graphics device. Nothing runs while nothing changes |
-| **Local data** | Entries are kept in one SQLite file on the computer, with a daily copy of the last seven days. No account and no network access |
-| **Themes** | Glass, Hanji and Ink, each checked for readable contrast |
+| **Local data** | Entries are kept in one SQLite file on the computer, with a daily copy of the last seven days that can be restored in the settings. No account and no network access |
+| **Settings** | Three themes (Glass, Hanji and Ink) checked for readable contrast, opacity, text size, number of weeks, first day of the week, colour of Saturdays, reminders and backups. Every change is shown at once |
 
 The calendar is in Korean.
 
@@ -63,10 +66,10 @@ The program is a single file, `PlayvasCalendar.exe`. `--data <folder>` keeps the
 
 | Folder | Contents |
 |---|---|
-| `crates/core` | Dates, holidays, lunar dates, rules for repeating entries, the text of an entry, layout, and the audit that checks layouts for overlaps, cut text and missing entries |
-| `crates/store` | Entries and settings, undo, backups |
+| `crates/core` | Dates, holidays, lunar dates, rules for repeating entries and shifts, the text of an entry, matching for the search, layout of the calendar, the search and the settings, and the audit that checks layouts for overlaps, cut text and missing entries |
+| `crates/store` | Entries and settings, search, undo, backups |
 | `crates/render` | Direct2D drawing and themes |
-| `crates/app` | The desktop window, the entry window, notifications and the notification area icon |
+| `crates/app` | The desktop window, the windows for entries, search and settings, notifications and the notification area icon |
 | `crates/preview` | Command-line tool that renders and checks sizes |
 
 ## License

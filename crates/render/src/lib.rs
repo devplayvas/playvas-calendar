@@ -190,14 +190,16 @@ impl Canvas {
         Ok(Picture { w: px, h: px, bitmap })
     } }
 
-    pub fn draw(&self, l: &Layout, fonts: &Fonts, theme: &Theme, f: Frame) -> Result<Picture> { unsafe {
-        let (w, h) = (f.w.max((MIN_WIDTH * f.scale).round() as i32) as u32, f.h.max((MIN_HEIGHT * f.scale).round() as i32) as u32);
+    pub fn draw(&self, l: &Layout, fonts: &Fonts, theme: &Theme, f: Frame) -> Result<Picture> {
+        self.shapes(&l.shapes, fonts, theme, f.w.max((MIN_WIDTH * f.scale).round() as i32) as u32, f.h.max((MIN_HEIGHT * f.scale).round() as i32) as u32, f.scale)
+    }
+    pub fn shapes(&self, shapes: &[Shape], fonts: &Fonts, theme: &Theme, w: u32, h: u32, scale: f32) -> Result<Picture> { unsafe {
         let (bitmap, rt) = self.target(w, h)?;
         let brush = rt.CreateSolidColorBrush(&color(0, 1.0), None)?;
         let paint = |rgb: u32, a: f32| { brush.SetColor(&color(rgb, a)); &brush };
         let ink = |i: Ink| match i {
             Ink::Normal => theme.ink, Ink::Sub => theme.sub, Ink::Red => theme.red, Ink::Blue => theme.blue,
-            Ink::Accent => theme.accent, Ink::OnAccent => theme.on_accent, Ink::OnRed => theme.on_red, Ink::White => 0xffffff, Ink::Palette(k) => PALETTE[k as usize % PALETTE.len()],
+            Ink::Accent => theme.accent, Ink::OnAccent => theme.on_accent, Ink::OnRed => theme.on_red, Ink::White => 0xffffff, Ink::Palette(k) | Ink::Duty(k) => PALETTE[k as usize % PALETTE.len()], Ink::Rgb(c) => c,
         };
         let rect = |r: &Rect| D2D_RECT_F { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() };
         let round = |r: &Rect, radius: f32| D2D1_ROUNDED_RECT { rect: rect(r), radiusX: radius, radiusY: radius };
@@ -207,15 +209,15 @@ impl Canvas {
         };
         rt.BeginDraw();
         rt.Clear(Some(&color(0, 0.0)));
-        for shape in &l.shapes {
+        for shape in shapes {
             match shape {
                 Shape::Panel { rect, tone } => {
                     let (rgb, a) = match tone { Tone::Header => theme.header, Tone::Cell => theme.cell, Tone::OtherMonth => theme.other, Tone::Holiday => theme.holiday };
-                    fill(rect, theme.radius * f.scale, paint(rgb, a));
+                    fill(rect, theme.radius * scale, paint(rgb, a));
                 }
                 Shape::Fill { rect, ink: i, radius, faded } => {
                     // Small marks are lightened on dark themes. Bars carry white text and keep their colour.
-                    let small = matches!(i, Ink::Palette(_)) && rect.w <= rect.h * 1.5;
+                    let small = (matches!(i, Ink::Palette(_)) && rect.w <= rect.h * 1.5) || (matches!(i, Ink::Duty(_)) && rect.h <= 4.0 * scale);
                     let rgb = if small && theme.dark() { lighten(ink(*i), 0.38) } else { ink(*i) };
                     fill(rect, *radius, paint(rgb, dim(*faded)));
                 }
@@ -228,28 +230,28 @@ impl Canvas {
                     rt.DrawTextLayout(at, &t, paint(ink(*i), dim(*faded)), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
                 }
                 Shape::Check { rect, done, faded, on_bar } => {
-                    let line = (1.3 * f.scale).max(1.0);
+                    let line = (1.3 * scale).max(1.0);
                     let r = Rect { x: rect.x + line / 2.0, y: rect.y + line / 2.0, w: rect.w - line, h: rect.h - line };
                     let b = paint(if *on_bar { 0xffffff } else { theme.sub }, dim(*faded));
-                    rt.DrawRoundedRectangle(&round(&r, 2.0 * f.scale), b, line, None);
+                    rt.DrawRoundedRectangle(&round(&r, 2.0 * scale), b, line, None);
                     if *done {
                         let p = |x: f32, y: f32| Vector2 { X: rect.x + rect.w * x, Y: rect.y + rect.h * y };
                         rt.DrawLine(p(0.25, 0.52), p(0.44, 0.70), b, line * 1.2, None);
                         rt.DrawLine(p(0.44, 0.70), p(0.76, 0.32), b, line * 1.2, None);
                     }
                 }
-                Shape::Outline { rect, ink: i } => {
-                    let line = (2.0 * f.scale).round();
+                Shape::Outline { rect, ink: i, line, radius } => {
+                    let line = *line;
                     let r = Rect { x: rect.x + line / 2.0, y: rect.y + line / 2.0, w: rect.w - line, h: rect.h - line };
-                    rt.DrawRoundedRectangle(&round(&r, theme.radius * f.scale), paint(ink(*i), 1.0), line, None);
+                    rt.DrawRoundedRectangle(&round(&r, radius.unwrap_or(theme.radius * scale)), paint(ink(*i), 1.0), line, None);
                 }
-                Shape::Icon { rect: r, icon } => {
-                    let glyph = match icon { Icon::Prev => 0xE76B, Icon::Next => 0xE76C, Icon::Search => 0xE721, Icon::Sync => 0xE753, Icon::Lock => 0xE72E, Icon::Unlock => 0xE785, Icon::Settings => 0xE713, Icon::More => 0xE712u16 };
-                    let px = match icon { Icon::Prev | Icon::Next => r.h * 0.42, _ => r.h * 0.52 };
+                Shape::Icon { rect: r, icon, ink: i } => {
+                    let glyph = match icon { Icon::Prev => 0xE76B, Icon::Next => 0xE76C, Icon::Search => 0xE721, Icon::Sync => 0xE753, Icon::Lock => 0xE72E, Icon::Unlock => 0xE785, Icon::Settings => 0xE713, Icon::More => 0xE712, Icon::Close => 0xE8BBu16 };
+                    let px = match icon { Icon::Prev | Icon::Next => r.h * 0.42, Icon::Close => r.h * 0.32, _ => r.h * 0.52 };
                     let t = fonts.dw.CreateTextFormat(&fonts.symbols, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px.round(), w!("ko-kr"))?;
                     t.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
                     t.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-                    rt.DrawText(&[glyph], &t, &rect(r), paint(theme.ink, 0.88), D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                    rt.DrawText(&[glyph], &t, &rect(r), paint(ink(*i), 0.88), D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                 }
             }
         }

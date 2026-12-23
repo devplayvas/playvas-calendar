@@ -294,7 +294,7 @@ fn random_actions_stay_within_their_days() {
             let scope = [Scope::This, Scope::Later, Scope::All][pick(3)];
             let what = pick(9);
             let changed = if here.is_empty() || what == 0 {
-                let new = format!("{}{} {}{step}", ["", "☐ ", "☑ "][pick(3)], ["", rules[pick(9)], "12/20~12/24", rules[pick(9)]][pick(4)], ["", "10:00 "][pick(2)]);
+                let new = format!("{}{}{} {}{step}", ["", "☐ ", "☑ "][pick(3)], ["", "D-day "][pick(2)], ["", rules[pick(9)], "12/20~12/24", rules[pick(9)]][pick(4)], ["", "10:00 "][pick(2)]);
                 let all = format!("{}\n{new}", text(&s, k));
                 let done = write(&mut s, k, &all, scope);
                 let after = state(&s);

@@ -95,6 +95,25 @@ impl Repeat {
         }
         out
     }
+    /// First day shown from `from` on whose own day is accepted, as (day given by the rule, day shown).
+    pub fn next(&self, start: Date, from: Date, ok: impl Fn(Date) -> bool) -> Option<(Date, Date)> {
+        // Two turns, in case a holiday takes the first one
+        let years = if matches!(self.on, On::Year(..) | On::Lunar(..)) { self.every as i32 * 2 + 2 } else { 10 };
+        (0..years.max(10)).map(|n| from.max(start.add(-SHIFT)).add(n * 400)).take_while(|a| self.until.is_none_or(|u| *a <= u.add(SHIFT)))
+            .find_map(|a| self.days(start, a, a.add(399)).into_iter().find(|d| ok(d.0)))
+    }
+    /// The latest days shown before `to`, at most `most` of them from the five years before, or the last ones when there are none.
+    pub fn past(&self, start: Date, to: Date, most: usize, ok: impl Fn(Date) -> bool) -> Vec<(Date, Date)> {
+        let mut out = Vec::new();
+        let to = self.until.map_or(to, |u| to.min(u.add(SHIFT + 1)));
+        for n in 0.. {
+            let end = to.add(-1 - n * 366);
+            if end < start || out.len() >= most || (n >= 5 && !out.is_empty()) { break }
+            out.extend(self.days(start, end.add(-365), end).into_iter().rev().filter(|d| ok(d.0)));
+        }
+        out.truncate(most);
+        out
+    }
     /// First day from `day` on that fits the pattern.
     pub fn first(&self, day: Date) -> Option<Date> { (0..400).map(|n| day.add(n)).find(|d| self.matches(*d)) }
     /// New first day of an entry whose rule was changed: the day itself if it fits, otherwise the first one

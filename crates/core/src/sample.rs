@@ -1,5 +1,5 @@
 //! Made-up entries for tests and previews.
-use crate::{date::Date, holiday, layout::*, lunar};
+use crate::{date::Date, duty::{self, Duties}, holiday, layout::*, lunar};
 use std::collections::HashMap;
 
 pub fn empty(year: i32, month: u32, today: Date) -> Content {
@@ -7,7 +7,7 @@ pub fn empty(year: i32, month: u32, today: Date) -> Content {
     let mut info = HashMap::new();
     for i in -7..70 {
         let d = first.add(i);
-        info.insert(d, DayInfo { holiday: holiday::name_of(d), term: lunar::term(d).map(Into::into), lunar: lunar::of(d).map(|l| l.to_string()) });
+        info.insert(d, DayInfo { holiday: holiday::name_of(d), term: lunar::term(d).map(Into::into), lunar: lunar::of(d).map(|l| l.to_string()), duty: None });
     }
     Content { year, month, today, info, items: HashMap::new(), spans: Vec::new(), ddays: Vec::new() }
 }
@@ -29,6 +29,14 @@ pub fn december() -> Content {
         (29, vec![ev("10:00", "팀 회의", 4)]), (30, vec![todo("여권 갱신", false)]), (31, vec![ev("23:00", "해돋이 출발", 1)]),
     ] { c.items.insert(day(d), list); }
     c.spans = vec![Span::new("부산 여행", day(4), day(6), 3), Span::new("연말 휴가", day(28), day(31), 4)];
+    c
+}
+
+/// The same content with duties.
+pub fn on_duty(mut c: Content, order: &str) -> Content {
+    let mut duties = Duties::default();
+    duties.set(duty::read(order), Date::new(2026, 12, 21).unwrap(), None);
+    for (d, i) in &mut c.info { i.duty = duties.shown(*d) }
     c
 }
 

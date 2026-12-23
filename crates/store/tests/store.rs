@@ -85,13 +85,13 @@ fn undo_and_redo() {
 fn backups_keep_seven_days() {
     let f = Folder::new("backup");
     let mut s = f.open();
-    assert!(!s.backup(d(1)).unwrap(), "nothing to copy yet");
+    assert!(!s.backup(d(1), false).unwrap(), "nothing to copy yet");
     write(&mut s, d(1), &lines("가")).unwrap();
     let folder = f.0.join("backup");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("note.txt"), "mine").unwrap();
     std::fs::write(folder.join("calendar-20261201.part"), "cut off").unwrap();
-    for day in 1..=10 { assert!(s.backup(d(day)).unwrap() && !s.backup(d(day)).unwrap()) }
+    for day in 1..=10 { assert!(s.backup(d(day), false).unwrap() && !s.backup(d(day), false).unwrap()) }
     let mut names: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
     names.sort();
     assert_eq!(names.len(), 8);
@@ -164,8 +164,8 @@ fn backups_survive_a_wrong_clock() {
     let f = Folder::new("clock");
     let mut s = f.open();
     write(&mut s, d(1), &lines("가")).unwrap();
-    for day in 20..=28 { s.backup(d(day)).unwrap(); }
-    for day in 1..=9 { s.backup(d(day)).unwrap(); assert!(f.0.join(format!("backup/calendar-2026120{day}.db")).exists()) }
+    for day in 20..=28 { s.backup(d(day), false).unwrap(); }
+    for day in 1..=9 { s.backup(d(day), false).unwrap(); assert!(f.0.join(format!("backup/calendar-2026120{day}.db")).exists()) }
     let names: Vec<_> = std::fs::read_dir(f.0.join("backup")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
     assert!(names.len() == 7 && names.iter().all(|n| n.as_str() < "calendar-20261210.db"), "{names:?}");
 }

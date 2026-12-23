@@ -15,6 +15,8 @@ pub struct Line {
     pub repeat: Option<Repeat>,
     /// Reminders in minutes before the entry, the shortest first. Without a time they count from `MORNING`.
     pub remind: Vec<u16>,
+    /// Counted down to in the header.
+    pub dday: bool,
 }
 /// Minute of the day that reminders of entries without a time count from.
 pub const MORNING: u16 = 9 * 60;
@@ -34,7 +36,7 @@ pub fn parse(line: &str, day: Date) -> Option<Line> {
     let clean = tidy(line);
     let read = read(&clean, day);
     if !read.title.is_empty() { return Some(read) }
-    if let Some((h, m)) = read.time && (read.span.is_some() || read.repeat.is_some() || !read.remind.is_empty()) { return Some(Line { title: format!("{h:02}:{m:02}"), ..read }) }
+    if let Some((h, m)) = read.time && (read.dday || read.span.is_some() || read.repeat.is_some() || !read.remind.is_empty()) { return Some(Line { title: format!("{h:02}:{m:02}"), ..read }) }
     // A time without a title is a title
     let title = check_box(&clean).1.replace(GUARD, "").trim().to_string();
     (!title.is_empty()).then_some(Line { done: read.done, title, ..Default::default() })
@@ -94,6 +96,7 @@ fn write(l: &Line, day: Date) -> (String, usize) {
     for (years, guard) in [(false, false), (true, false), (false, true), (true, true)] {
         let name = |d: Date| { let (y, m, d) = d.ymd(); if years { format!("{y}/{m}/{d}") } else { format!("{m}/{d}") } };
         let mut out = mark(l.done);
+        if l.dday { out += "D-day " }
         if let Some((a, b)) = l.span { out += &format!("{}~{} ", name(a), name(b)) }
         if let Some(r) = &l.repeat {
             out += &format!("{r} ");
@@ -134,6 +137,7 @@ fn read(clean: &str, day: Date) -> Line {
     let mut open = None;
     loop {
         s = s.trim_start();
+        if !l.dday && let Some(rest) = dday(s) { l.dday = true; s = rest; continue }
         if l.span.is_none() && let Some((span, rest)) = range(s, day, l.repeat.is_none() && open.is_none()) { l.span = Some(span); s = rest; continue }
         if l.repeat.is_none() && open.is_none() && let Some((rule, unit, rest)) = rule(s, day) { (l.repeat, open, s) = (rule, unit, rest); continue }
         if l.time.is_none() && let Some((time, rest)) = clock(s) { l.time = Some(time); s = rest; continue }
@@ -158,6 +162,11 @@ fn check_box(s: &str) -> (Option<bool>, &str) {
 /// The rest after a word, which has to end here.
 fn after(s: &str) -> Option<&str> { (s.is_empty() || s.starts_with(' ')).then(|| s.trim_start()) }
 
+/// The rest after `D-day` or `디데이`.
+fn dday(s: &str) -> Option<&str> {
+    let rest = s.strip_prefix("디데이").or_else(|| s.get(..5).filter(|w| w.eq_ignore_ascii_case("d-day")).map(|_| &s[5..]))?;
+    after(rest)
+}
 /// Leading time and the text after it.
 fn clock(s: &str) -> Option<((u8, u8), &str)> {
     let half = ["오전", "새벽", "아침", "오후", "저녁", "밤"].iter().find_map(|w| Some((*w, s.strip_prefix(w)?.trim_start())));

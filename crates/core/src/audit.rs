@@ -26,6 +26,7 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
     let mut panels: Vec<Rect> = Vec::new();
     let mut words: Vec<Word> = Vec::new();
     let mut marks: Vec<Rect> = Vec::new();
+    let mut duties: Vec<(Rect, u8)> = Vec::new();
     let mut red_fill: Vec<Rect> = Vec::new();
     let mut boxes: Vec<Rect> = Vec::new(); // check boxes on bars
     for shape in &l.shapes {
@@ -39,6 +40,7 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
                 if matches!(ink, Ink::Palette(_)) {
                     if is_bar(rect) { bars.push(*rect) } else { solid.push((*rect, "mark")); marks.push(*rect) }
                 }
+                if let Ink::Duty(k) = ink { duties.push((*rect, *k)) }
                 if *ink == Ink::Red { red_fill.push(*rect) }
                 rect
             }
@@ -72,6 +74,13 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
         for b in &bars[i + 1..] { if overlap(a, b) { bad.push("bars overlap".into()) } }
         for (r, t) in &solid { if overlap(a, r) && !inside(r, a) { bad.push(format!("bar overlaps {t}")) } }
         if a.w > a.h * 3.0 && !words.iter().any(|w| w.ink == Ink::White && inside(&w.rect, a) && c.spans.iter().any(|p| shortened(w.text, &p.title))) { bad.push("bar without title".into()) }
+    }
+
+    // Marks of duties hold their own name and touch nothing else
+    for (i, (a, _)) in duties.iter().enumerate() {
+        if duties[i + 1..].iter().any(|(b, _)| overlap(a, b)) { bad.push("duties overlap".into()) }
+        for (r, t) in &solid { if overlap(a, r) && !(inside(r, a) && c.info.values().filter_map(|i| i.duty.as_ref()).any(|d| d.name == *t || d.short == *t)) { bad.push(format!("duty overlaps {t}")) } }
+        if bars.iter().any(|b| overlap(a, b)) { bad.push("duty overlaps a bar".into()) }
     }
 
     for r in &boxes { if !bars.iter().any(|b| inside(r, b)) { bad.push("check box outside its bar".into()) } }
@@ -116,6 +125,15 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
             Some(w) if red_day(d.date, holiday.is_some()) != (w.ink == Ink::Red || today_red) => bad.push(format!("wrong red day {at:?} {:?}", w.ink)),
             _ => {}
         }
+        // The duty, by its colour and as far as there is room by its name
+        let mark: Vec<_> = duties.iter().filter(|(r, _)| inside(r, &d.rect)).collect();
+        match (c.info.get(&d.date).and_then(|i| i.duty.as_ref()), &mark[..]) {
+            (None, []) => {}
+            // No room next to the titles
+            (Some(_), []) if agenda && d.rect.w < 300.0 * s * f.text.max(1.0) => {}
+            (Some(k), [(r, color)]) if *color == k.color && (r.h <= 4.0 * s || here.iter().any(|w| inside(&w.rect, r) && (w.text == k.name || w.text == k.short))) => {}
+            (k, m) => bad.push(format!("wrong duty {at:?} {k:?} {m:?}")),
+        }
         let dots = !agenda && l.detail == Detail::Dots;
         if let Some(name) = holiday && !dots && !here.iter().any(|w| w.ink == Ink::Red && w.text != label && shortened(w.text, name)) {
             bad.push(format!("holiday name missing {at:?}"));
@@ -130,7 +148,7 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
         let free = !agenda && holiday.is_none() && d.hidden == 0;
         let on_line = |t: &str, ink| here.iter().any(|w| w.text == t && w.ink == ink);
         let left = here.iter().find(|w| w.text == label).map_or(0.0, |w| d.rect.right() - w.rect.right() - 17.0 * s);
-        if free && let Some(t) = term && m.width(t, l.body_px, Weight::SemiBold) <= left && !on_line(t, Ink::Accent) { bad.push(format!("solar term missing {at:?}")) }
+        if free && info.is_none_or(|i| i.duty.is_none()) && let Some(t) = term && m.width(t, l.body_px, Weight::SemiBold) <= left && !on_line(t, Ink::Accent) { bad.push(format!("solar term missing {at:?}")) }
         if free && l.lunar && term.is_none() && let Some(t) = lunar && !on_line(t, Ink::Sub) { bad.push(format!("lunar date missing {at:?}")) }
         if !agenda && !l.lunar && let Some(t) = lunar && on_line(t, Ink::Sub) { bad.push(format!("lunar date without room {at:?}")) }
         // As many entries drawn as counted, with their titles in order

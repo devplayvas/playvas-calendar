@@ -60,6 +60,16 @@ impl Menu {
 
 pub fn area(r: &RECT) -> Area { Area { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top } }
 
+pub fn load_font(data: &[u8]) -> HANDLE { unsafe { let n = 0u32; AddFontMemResourceEx(data.as_ptr().cast(), data.len() as u32, None, &n) } }
+/// `px` = height of the letters.
+pub fn font(name: &str, px: i32, weight: i32) -> HFONT {
+    let mut f = LOGFONTW { lfHeight: -px, lfWeight: weight, lfCharSet: DEFAULT_CHARSET, lfQuality: CLEARTYPE_QUALITY, ..Default::default() };
+    for (to, from) in f.lfFaceName.iter_mut().zip(name.encode_utf16()) { *to = from }
+    unsafe { CreateFontIndirectW(&f) }
+}
+/// Opens a folder or a page with the program that Windows has for it.
+pub fn show(what: &str) -> bool { unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(what), None, None, SW_SHOWNORMAL).0 as usize > 32 } }
+
 /// Work areas of all monitors, the primary one first.
 pub fn work_areas() -> Vec<Area> {
     unsafe extern "system" fn add(m: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) -> BOOL { unsafe {
@@ -90,6 +100,7 @@ pub struct Tray { hwnd: HWND, icon: std::cell::Cell<HICON> }
 impl Tray {
     pub fn new(hwnd: HWND) -> Tray { Tray { hwnd, icon: Default::default() } }
     fn data(&self) -> NOTIFYICONDATAW { NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: self.hwnd, uID: 1, ..Default::default() } }
+    pub fn icon(&self) -> HICON { self.icon.get() }
     /// Adds the icon, or updates it.
     pub fn show(&self, canvas: &Canvas, fonts: &Fonts, today: Date) -> Result<()> { unsafe {
         let px = GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()).max(16) as u32;

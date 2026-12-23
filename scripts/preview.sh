@@ -6,4 +6,4 @@ cd "$(dirname "$0")/.."
 XWIN_ACCEPT_LICENSE=1 cargo xwin build -q --release --target x86_64-pc-windows-msvc -p playvas-calendar-preview
 exe=target/x86_64-pc-windows-msvc/release/playvas-calendar-preview.exe
 mode="$1"; shift
-if [ "$mode" = shot ] || [ "$mode" = icon ]; then out="$1"; shift; mkdir -p "$out"; "$exe" "$mode" "$(wslpath -w "$out")" "$@"; else "$exe" "$mode"; fi
+if [ "$mode" = shot ] || [ "$mode" = icon ] || [ "$mode" = panel ]; then out="$1"; shift; mkdir -p "$out"; "$exe" "$mode" "$(wslpath -w "$out")" "$@"; else "$exe" "$mode"; fi

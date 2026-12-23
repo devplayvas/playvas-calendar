@@ -12,14 +12,18 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod change;
+mod look;
 pub use change::Scope;
+pub use look::{Kind, Match};
 pub use rusqlite::Error;
 pub type Result<T> = std::result::Result<T, Error>;
 
-const VERSION: i32 = 2;
+const VERSION: i32 = 3;
 const UNDO_LIMIT: usize = 100;
 const BACKUPS: usize = 7;
-/// Colour of new entries.
+/// Copies kept of what was there before a restore.
+const BEFORE: usize = 5;
+/// Colour of new entries, unless another one is chosen.
 pub const COLOR: u8 = 4;
 /// How far a holiday can move a day, and more.
 const SHIFT: i32 = 20;
@@ -89,9 +93,10 @@ struct Change { rows: Vec<(Option<Row>, Row)>, /// The day to look at after undo
     days: (Date, Date), /// Entries that are found under another key afterwards.
     keys: Vec<(Key, Key)> }
 
-pub struct Store { db: Connection, path: PathBuf, undo: Vec<Change>, redo: Vec<Change> }
+pub struct Store { /// Colour of new entries.
+    pub color: u8, db: Connection, path: PathBuf, undo: Vec<Change>, redo: Vec<Change> }
 
-const COLUMNS: &str = "id, day, minute, title, done, color, sort, deleted, last, repeat, remind, series, origin";
+const COLUMNS: &str = "id, day, minute, title, done, color, sort, deleted, last, repeat, remind, series, origin, dday";
 fn row(r: &Found) -> Result<Row> {
     let wrong = |column, what: &str| Error::FromSqlConversionFailure(column, Type::Text, what.into());
     let date = |column| Ok::<_, Error>(r.get::<_, Option<i32>>(column)?.map(Date::from_number));
@@ -106,6 +111,7 @@ fn row(r: &Found) -> Result<Row> {
             time: minute.map(|m| ((m / 60 % 24) as u8, (m % 60) as u8)), title: r.get(3)?, done: r.get(4)?,
             span: date(8)?.map(|last| (day, last)), repeat,
             remind: remind.split(',').filter(|m| !m.is_empty()).map(|m| m.parse().map_err(|_| wrong(10, "unknown reminder"))).collect::<Result<_>>()?,
+            dday: r.get(13)?,
         },
         color: r.get(5)?, sort: r.get(6)?,
         state: match r.get(7)? { 0 => State::Live, 2 => State::Skipped, _ => State::Deleted },
@@ -116,10 +122,10 @@ fn write(t: &Transaction, r: &Row) -> Result<()> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
     let l = &r.line;
     let remind = l.remind.iter().map(u16::to_string).collect::<Vec<_>>().join(",");
-    t.prepare_cached("INSERT INTO entry (id, day, minute, title, done, color, sort, deleted, last, repeat, remind, series, origin, changed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
-        ON CONFLICT (id) DO UPDATE SET day = ?2, minute = ?3, title = ?4, done = ?5, color = ?6, sort = ?7, deleted = ?8, last = ?9, repeat = ?10, remind = ?11, series = ?12, origin = ?13, changed = ?14")?
+    t.prepare_cached("INSERT INTO entry (id, day, minute, title, done, color, sort, deleted, last, repeat, remind, series, origin, changed, dday) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+        ON CONFLICT (id) DO UPDATE SET day = ?2, minute = ?3, title = ?4, done = ?5, color = ?6, sort = ?7, deleted = ?8, last = ?9, repeat = ?10, remind = ?11, series = ?12, origin = ?13, changed = ?14, dday = ?15")?
         .execute(params![r.id, r.date.number(), l.time.map(|(h, m)| h as u16 * 60 + m as u16), l.title, l.done, r.color, r.sort, r.state as i32, l.span.map(|s| s.1.number()),
-            l.repeat.as_ref().map(Repeat::code), remind, r.of.as_ref().map(|o| &o.0), r.of.as_ref().map(|o| o.1.number()), now])?;
+            l.repeat.as_ref().map(Repeat::code), remind, r.of.as_ref().map(|o| &o.0), r.of.as_ref().map(|o| o.1.number()), now, l.dday])?;
     Ok(())
 }
 
@@ -203,19 +209,24 @@ impl Store {
                     CREATE INDEX entry_day ON entry (day);
                     CREATE TABLE setting (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;")?;
             }
+            if version < 2 {
+                t.execute_batch("
+                    ALTER TABLE entry ADD COLUMN last INTEGER;
+                    ALTER TABLE entry ADD COLUMN repeat TEXT;
+                    ALTER TABLE entry ADD COLUMN remind TEXT NOT NULL DEFAULT '';
+                    ALTER TABLE entry ADD COLUMN series TEXT;
+                    ALTER TABLE entry ADD COLUMN origin INTEGER;
+                    CREATE INDEX entry_repeat ON entry (id) WHERE repeat IS NOT NULL;
+                    CREATE INDEX entry_series ON entry (series, origin) WHERE series IS NOT NULL;
+                    CREATE TABLE snooze (id TEXT NOT NULL, origin INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (id, origin)) STRICT;")?;
+            }
             t.execute_batch("
-                ALTER TABLE entry ADD COLUMN last INTEGER;
-                ALTER TABLE entry ADD COLUMN repeat TEXT;
-                ALTER TABLE entry ADD COLUMN remind TEXT NOT NULL DEFAULT '';
-                ALTER TABLE entry ADD COLUMN series TEXT;
-                ALTER TABLE entry ADD COLUMN origin INTEGER;
-                CREATE INDEX entry_repeat ON entry (id) WHERE repeat IS NOT NULL;
-                CREATE INDEX entry_series ON entry (series, origin) WHERE series IS NOT NULL;
-                CREATE TABLE snooze (id TEXT NOT NULL, origin INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (id, origin)) STRICT;")?;
+                ALTER TABLE entry ADD COLUMN dday INTEGER NOT NULL DEFAULT 0;
+                CREATE INDEX entry_dday ON entry (id) WHERE dday = 1;")?;
             t.pragma_update(None, "user_version", VERSION)?;
             t.commit()?;
         }
-        Ok(Store { db, path: path.into(), undo: Vec::new(), redo: Vec::new() })
+        Ok(Store { color: COLOR, db, path: path.into(), undo: Vec::new(), redo: Vec::new() })
     }
 
     fn rows(&self, which: &str, values: impl rusqlite::Params) -> Result<Vec<Row>> {
@@ -225,7 +236,7 @@ impl Store {
     /// An entry that covers several days is returned once.
     pub fn range(&self, from: Date, to: Date) -> Result<Vec<Entry>> {
         let early = from.add(-playvas_calendar_core::note::LONGEST);
-        let series: HashMap<String, Row> = self.rows("repeat IS NOT NULL AND deleted = 0", [])?.into_iter().map(|r| (r.id.clone(), r)).collect();
+        let series = self.series()?;
         let mut out = Vec::new();
         for r in self.rows("day BETWEEN ?1 AND ?2 AND repeat IS NULL AND deleted = 0", [early.number(), to.number()])? {
             if r.line.span.map_or(r.date, |s| s.1) >= from { out.push(shown(r, &series)) }
@@ -328,12 +339,13 @@ impl Store {
     }
 
     /// One copy per day next to the file, the newest seven are kept. Nothing is copied while there are no entries.
-    pub fn backup(&self, today: Date) -> std::result::Result<bool, Box<dyn std::error::Error>> {
+    /// `again` = also when there is one of today, which is replaced.
+    pub fn backup(&self, today: Date, again: bool) -> std::result::Result<bool, Box<dyn std::error::Error>> {
         let folder = self.path.with_file_name("backup");
         let (y, m, d) = today.ymd();
         let file = folder.join(format!("calendar-{y:04}{m:02}{d:02}.db"));
         let empty: bool = self.db.query_row("SELECT NOT EXISTS (SELECT 1 FROM entry)", [], |r| r.get(0))?;
-        if empty || file.exists() { return Ok(false) }
+        if empty || (!again && file.exists()) { return Ok(false) }
         copy(&self.db, &file)?;
         let mut all: Vec<PathBuf> = std::fs::read_dir(&folder)?.filter_map(|f| Some(f.ok()?.path()))
             .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("calendar-") && n.ends_with(".db") && n.len() == 20)).collect();
@@ -343,6 +355,95 @@ impl Store {
         for old in all.iter().rev().skip(BACKUPS) { std::fs::remove_file(old)? }
         Ok(true)
     }
+    pub fn backup_folder(&self) -> PathBuf { self.path.with_file_name("backup") }
+    /// Copies that can be restored, the newest first. Those made before a restore come last.
+    pub fn backups(&self) -> Vec<Backup> {
+        let read = |file: PathBuf| {
+            let n = file.file_name()?.to_str()?.strip_prefix("calendar-")?.strip_suffix(".db")?;
+            let (n, before) = n.strip_prefix("before-").map_or((n, false), |n| (n, true));
+            if n.len() != if before { 12 } else { 8 } || !n.bytes().all(|b| b.is_ascii_digit()) { return None }
+            let part = |a: usize, b: usize| n[a..b].parse::<u32>().ok();
+            let day = Date::new(part(0, 4)? as i32, part(4, 6)?, part(6, 8)?)?;
+            let before = if before { Some((part(8, 10)?, part(10, 12)?)) } else { None };
+            Some(Backup { day, before, file })
+        };
+        let files = std::fs::read_dir(self.backup_folder()).into_iter().flatten().filter_map(|f| Some(f.ok()?.path()));
+        let mut all: Vec<_> = files.filter_map(read).collect();
+        all.sort_by_key(|c| (c.before.is_some(), std::cmp::Reverse((c.day, c.before))));
+        all
+    }
+    /// Copies the entries of now before others take their place, unless a copy that stays has the same ones:
+    /// trying one copy after another must not push out what was there at first. The copy of today can still be replaced.
+    fn keep_before(&self, minute: i64, keep: &impl Fn(&str) -> bool) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let (today, now) = (Date::from_number(minute.div_euclid(1440) as i32), contents(&self.db, keep)?);
+        let same = |c: &Backup| Connection::open_with_flags(&c.file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).and_then(|db| contents(&db, keep)).is_ok_and(|c| c == now);
+        if self.backups().iter().filter(|c| c.before.is_some() || c.day != today).any(same) { return Ok(()) }
+        let name = |minute: i64| {
+            let ((y, m, d), t) = (Date::from_number(minute.div_euclid(1440) as i32).ymd(), minute.rem_euclid(1440));
+            self.backup_folder().join(format!("calendar-before-{y:04}{m:02}{d:02}{:02}{:02}.db", t / 60, t % 60))
+        };
+        let file = (minute..).map(name).find(|f| !f.exists()).ok_or("no name is left")?;
+        copy(&self.db, &file)?;
+        // The new one stays, also when the clock was wrong before
+        for old in self.backups().iter().filter(|c| c.before.is_some() && c.file != file).skip(BEFORE - 1) { std::fs::remove_file(&old.file)? }
+        Ok(())
+    }
+    /// The file could not be opened again after a restore. It is complete, but only a new start reads it.
+    pub fn lost(&self) -> bool { self.db.path().is_none_or(str::is_empty) }
+    /// Takes the entries of a copy. Those of now are copied first, and settings that `keep` accepts stay as they are.
+    /// `minute` = now, counted from 1970 in local time.
+    pub fn restore(&mut self, file: &Path, minute: i64, keep: impl Fn(&str) -> bool) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        // A copy of the copy, so that it stays as it is, brought to the current version and checked before anything is replaced
+        let new = self.path.with_extension("restore");
+        if new.exists() { std::fs::remove_file(&new)? }
+        std::fs::copy(file, &new)?;
+        let check = || -> std::result::Result<(), Box<dyn std::error::Error>> {
+            let db = Connection::open(&new)?;
+            let state: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+            let version: i32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+            if state != "ok" || version < 1 { return Err("not a calendar file".into()) }
+            drop(db);
+            let store = Store::open(&new)?;
+            store.db.execute("DELETE FROM snooze", [])?;
+            for (key, _) in store.settings()?.iter().filter(|s| keep(&s.0)) { store.db.execute("DELETE FROM setting WHERE key = ?1", [key])?; }
+            for (key, value) in self.settings()?.iter().filter(|s| keep(&s.0)) { store.set_setting(key, value)? }
+            store.range(Date::from_number(0), Date::from_number(0))?;
+            store.db.close().map_err(|e| e.1)?;
+            Ok(())
+        };
+        let done = check().and_then(|_| self.keep_before(minute, &keep));
+        if let Err(e) = done { let _ = std::fs::remove_file(&new); return Err(e) }
+        let color = self.color;
+        // The file can only be replaced while it is closed
+        self.db = Connection::open_in_memory()?;
+        let replaced = again(|| std::fs::rename(&new, &self.path));
+        *self = Store { color, ..again(|| Store::open(&self.path))? };
+        if replaced.is_err() { let _ = std::fs::remove_file(&new); }
+        Ok(replaced?)
+    }
+    fn settings(&self) -> Result<Vec<(String, String)>> { self.db.prepare("SELECT key, value FROM setting")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect() }
+}
+
+/// A copy in the folder for backups.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Backup { pub day: Date, /// Hour and minute, when it was made before a restore.
+    pub before: Option<(u32, u32)>, pub file: PathBuf }
+
+/// Tries for up to two seconds. Other programs may hold a file for a moment.
+fn again<T, E>(f: impl Fn() -> std::result::Result<T, E>) -> std::result::Result<T, E> {
+    for _ in 0..20 { if let Ok(t) = f() { return Ok(t) } std::thread::sleep(std::time::Duration::from_millis(100)) }
+    f()
+}
+/// Everything a restore replaces.
+fn contents(db: &Connection, keep: &impl Fn(&str) -> bool) -> Result<Vec<Vec<rusqlite::types::Value>>> {
+    let all = |sql: &str| -> Result<Vec<Vec<rusqlite::types::Value>>> {
+        let mut q = db.prepare(sql)?;
+        let n = q.column_count();
+        q.query_map([], |r| (0..n).map(|i| r.get(i)).collect())?.collect()
+    };
+    let mut out = all("SELECT * FROM entry ORDER BY id")?;
+    out.extend(all("SELECT key, value FROM setting ORDER BY key")?.into_iter().filter(|r| !matches!(&r[0], rusqlite::types::Value::Text(k) if keep(k))));
+    Ok(out)
 }
 
 /// Stands for "does not repeat" in the table of snoozed reminders.

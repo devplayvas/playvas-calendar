@@ -8,7 +8,7 @@ use windows::Win32::UI::Shell::{Common::COMDLG_FILTERSPEC, *};
 use windows::core::*;
 
 /// Larger files are no calendars.
-const LARGEST: u64 = 50 << 20;
+const LARGEST: u64 = 20 << 20;
 
 fn chosen(d: &IFileDialog, owner: HWND) -> Result<Option<PathBuf>> { unsafe {
     match d.Show(Some(owner)) {

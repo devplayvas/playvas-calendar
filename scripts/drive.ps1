@@ -100,9 +100,11 @@ foreach ($s in $Steps -split ';') {
       "drag: $([math]::Round($t.Elapsed.TotalMilliseconds / $n, 1)) ms on average, $([math]::Round($worst, 1)) ms at most" }
     'double' { [void][D]::PostMessageW($cal, 0x203, [IntPtr]1, (xy ([int]$a[1]) ([int]$a[2]))) }
     'wheel' { [void][D]::PostMessageW($cal, 0x20a, [IntPtr]((([int]$a[1]) -shl 16) -bor [int]$a[2]), [IntPtr]0) }
+    'roll' { $r = New-Object D+R; [void][D]::GetWindowRect($cal, [ref]$r); [void][D]::SendMessageW($cal, 0x20a, [IntPtr](([int]$a[1]) -shl 16), (xy ($r.L + [int]$a[2]) ($r.T + [int]$a[3]))) } # turns the wheel over a point: roll <n> <x> <y>
     'size' { [void][D]::SetWindowPos($cal, [IntPtr]::Zero, 0, 0, [int]$a[1], [int]$a[2], 0x16) }
     'move' { [void][D]::SetWindowPos($cal, [IntPtr]::Zero, [int]$a[1], [int]$a[2], 0, 0, 0x15) }
     'text' { $e = edit; [void][D]::SendMessageW($e, 0xB1, [IntPtr]0, [IntPtr](-1)); [void][D]::SendText($e, 0xC2, [IntPtr]1, ($s.Trim().Substring(5) -replace '\\n', "`r`n")) }
+    'go' { [void][D]::PostMessageW((win 'PlayvasCalendarEditor'), 0x201, [IntPtr]1, (xy ([int]$a[1]) ([int]$a[2]))); Start-Sleep -Milliseconds 600 } # a button of the entry window that opens another one
     'type' { $e = edit; foreach ($c in $s.Trim().Substring(5).ToCharArray()) { [void][D]::SendMessageW($e, 0x102, [IntPtr][int]$c, [IntPtr]1) } }
     'read' { $e = edit; if ($e -ne [IntPtr]::Zero) { $b = New-Object Text.StringBuilder 4000; [void][D]::GetText($e, 0xD, [IntPtr]4000, $b); "text: $($b.ToString() -replace "`r`n", ' / ')" } else { 'no editor' } }
     'eclick' { $e = win 'PlayvasCalendarEditor'; [void][D]::PostMessageW($e, 0x201, [IntPtr]1, (xy ([int]$a[1]) ([int]$a[2]))) }

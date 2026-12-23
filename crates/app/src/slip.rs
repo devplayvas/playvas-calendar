@@ -77,7 +77,8 @@ unsafe extern "system" fn slip_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
         WM_SETFOCUS => { let _ = SetFocus(Some(s.field.hwnd)); }
         WM_ACTIVATE if w.0 & 0xffff == 0 && !s.closing.get() => { let _ = PostMessageW(Some(hwnd), DONE, WPARAM(0), LPARAM(0)); }
         DONE => { close(); }
-        WM_CLOSE => { finish(false); }
+        // Nothing brings back a memo, so it is never left
+        WM_CLOSE => { finish(s.what == What::Memo); }
         _ => return other(),
     }
     LRESULT(0)

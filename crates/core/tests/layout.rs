@@ -569,3 +569,27 @@ fn long_text_is_broken_between_words() {
     assert_eq!(all("a\n\nb\n\n", 100.0), ["a", "", "b"]);
     assert_eq!((all("", 50.0).len(), all("가나", 1.0).len(), all("   가", 5.0).len()), (0, 2, 2));
 }
+
+/// The name of a holiday moves up when the window grows, and the free lines are then no longer next to each other.
+/// Not with entries over several days that overlap: the lines they leave free may be apart whatever is done.
+#[test]
+fn a_wider_window_keeps_the_notes() {
+    let item = || vec![Item { title: "치과".into(), note: "미소치과 3층".into(), ..Item::default() }];
+    for (a, la) in (20..26).flat_map(|a| (1..6).map(move |l| (a, l))) { for (b, lb) in (20..27).flat_map(|b| (1..5).map(move |l| (b, l))).filter(|b| b.0 > a + la) {
+        let mut c = sample::empty(2026, 5, d(2026, 5, 15));
+        let day = |k: i32| d(2026, 5, 1).add(k - 1);
+        c.spans = vec![Span::new("여행", day(a), day(a + la), 2), Span::new("출장", day(b), day(b + lb), 3)];
+        for k in [24, 25, 26] { c.items.insert(day(k), item()); }
+        for h in [600, 760] {
+            let mut last: Vec<(u32, usize, f32)> = Vec::new();
+            for w in (700..1000).step_by(3) {
+                let f = Frame { w, h, scale: 1.0, text: 1.0 };
+                let l = compose(f, &c, &Options::default(), &Rough);
+                let now: Vec<_> = l.days.iter().filter(|p| (24..=26).contains(&p.date.day()) && p.date.month() == 5).map(|p| (p.date.day(), p.shown + p.notes, l.body_px)).collect();
+                for (x, y) in last.iter().zip(&now) { assert!(x.1 <= y.1 || x.2 < y.2, "{a}+{la} {b}+{lb} {w}x{h}: {x:?} → {y:?}") }
+                if w % 60 == 40 { assert_eq!(audit(&l, f, &c, &Options::default(), &Rough), Vec::<String>::new()) }
+                last = now;
+            }
+        }
+    } }
+}

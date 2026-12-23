@@ -93,3 +93,25 @@ fn a_weekend_stays_together() {
     let r = Repeat { every: 2, ..Repeat::new(On::Week(WEEKEND)) };
     assert_eq!(r.days(saturday, saturday, saturday.add(30)).iter().map(|d| d.1.day()).collect::<Vec<_>>(), [5, 6, 19, 20, 2, 3]);
 }
+
+#[test]
+fn a_rule_goes_along_to_another_day() {
+    let (from, to) = (d(2026, 12, 23), d(2026, 12, 25)); // a Wednesday and a Friday
+    let along = |on| Repeat::new(on).along(from, to).on;
+    assert_eq!(along(On::Week(1 << 3)), On::Week(1 << 5));
+    assert_eq!(along(On::Month(23)), On::Month(25));
+    assert_eq!(along(On::Weekday(4, 3)), On::Weekday(4, 5));
+    assert_eq!(along(On::Year(12, 23)), On::Year(12, 25));
+    assert_eq!(along(On::Lunar(11, 15)), On::Lunar(11, 17));
+    // Not made for the day
+    for on in [On::Day, On::Week(WORKDAYS), On::Week(1 << 1), On::Month(5)] { assert_eq!(along(on), on) }
+    // The rest stays as it is
+    let r = Repeat { every: 2, until: Some(d(2027, 3, 1)), holidays: Holidays::Next, on: On::Week(1 << 3) };
+    assert_eq!(r.along(from, to), Repeat { on: On::Week(1 << 5), ..r });
+    // The last Thursday of a month becomes the third one, and there is no leap month
+    assert_eq!(Repeat::new(On::Weekday(5, 4)).along(d(2026, 12, 31), d(2026, 12, 17)).on, On::Weekday(3, 4));
+    for n in 0..3000 {
+        let (a, b) = (from.add(n), from.add(n * 7 % 3000));
+        for r in Repeat::choices(a) { let t = r.along(a, b); assert!(t.matches(b) || t.on == r.on, "{r} from {a:?} to {b:?}"); }
+    }
+}

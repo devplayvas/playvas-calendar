@@ -22,7 +22,8 @@ struct Detail {
     date: Cell<Date>, line: RefCell<Line>, more: RefCell<More>, color: Cell<u8>,
     chosen: Cell<Option<Scope>>,
     panel: RefCell<Option<Panel<Part>>>,
-    closing: Cell<bool>,
+    /// A message of this window is shown.
+    tells: Cell<bool>, closing: Cell<bool>,
 }
 thread_local! { static OPEN: RefCell<Option<Rc<Detail>>> = const { RefCell::new(None) }; }
 fn current() -> Option<Rc<Detail>> { OPEN.with(|o| o.borrow().clone()) }
@@ -44,7 +45,7 @@ pub fn open(app: &App, entry: Entry, next: Area, scale: f32) -> Result<()> { uns
         fields.push(Field::with(hwnd, "", px, weight, n == MEMO, limit, scale, field_proc).inspect_err(|_| { let _ = DestroyWindow(hwnd); })?);
     }
     let today = app.count().today;
-    let d = Rc::new(Detail { hwnd, scale, fields, today, date: Cell::new(entry.date), line: RefCell::new(entry.line.clone()), more: RefCell::new(entry.more.clone()), color: Cell::new(entry.color), entry, chosen: Default::default(), panel: Default::default(), closing: Cell::new(true) });
+    let d = Rc::new(Detail { hwnd, scale, fields, today, date: Cell::new(entry.date), line: RefCell::new(entry.line.clone()), more: RefCell::new(entry.more.clone()), color: Cell::new(entry.color), entry, chosen: Default::default(), panel: Default::default(), tells: Cell::new(false), closing: Cell::new(true) });
     // Not listened to until it is filled in
     OPEN.with(|o| *o.borrow_mut() = Some(d.clone()));
     d.fields[TITLE].set(&d.entry.line.title);
@@ -93,11 +94,16 @@ impl Detail {
                 // It covers as many days as before
                 if let Some((a, b)) = l.span { let n = d.days_since(was); l.span = Some((a.add(n), b.add(n))) }
                 // A rule cannot change together with one of its days
+                // One that was just chosen is for the new day
+                l.repeat = if self.entry.origin.is_some() { self.entry.line.repeat.clone() } else { l.repeat.take().map(|r| r.along(was, d)) };
+            } else if let Some((a, b)) = l.span && let Some(d) = more::day(&text(LAST), b, self.today) && d != b && d > a && d.days_since(a) < note::LONGEST {
+                l.span = Some((a, d));
                 if self.entry.origin.is_some() { l.repeat = self.entry.line.repeat.clone() }
-            } else if let Some((a, b)) = l.span && let Some(d) = more::day(&text(LAST), b, self.today) && d > a && d.days_since(a) < note::LONGEST { l.span = Some((a, d)) }
+            }
             if let Some(t) = more::clock(&text(FROM)) && t != l.time { *m = m.moved(l.time, t); l.time = t }
             // The end that was typed goes before the one that moved along
-            else if let Some(t) = more::clock(&text(UNTIL)) && l.time.is_some() { m.until = t }
+            // Without a beginning it waits for one
+            else if let Some(t) = more::clock(&text(UNTIL)) { m.until = t }
         }
         self.write();
     }
@@ -153,6 +159,7 @@ impl Detail {
         self.settle();
         self.take();
         let Some(app) = app() else { return false };
+        if self.line.borrow().time.is_none() { self.more.borrow_mut().until = None }
         let (l, m) = (self.line.borrow().clone(), self.more.borrow().clone());
         let e = &self.entry;
         if l == e.line && m == e.more && self.date.get() == e.date && self.color.get() == e.color { return true }
@@ -190,7 +197,7 @@ impl Detail {
             }
             Part::Open => {
                 let page = more::web(&self.more.borrow().link);
-                if let Some(page) = page && !show(&page) { message(Some(self.hwnd), "링크를 열 수 없음") }
+                if let Some(page) = page && !show(&page) { self.tells.set(true); message(Some(self.hwnd), "링크를 열 수 없음"); self.tells.set(false) }
             }
             Part::Sign(s) => { let mut m = self.more.borrow_mut(); m.sign = if m.sign == Some(s) { None } else { Some(s) } }
             Part::Color(c) => self.color.set(c),
@@ -227,7 +234,7 @@ unsafe extern "system" fn detail_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         WM_LBUTTONDOWN => if let Some(p) = d.hit(((l.0 as i16) as f32 + 0.5, ((l.0 >> 16) as i16) as f32 + 0.5)) { d.press(&app, p) },
         WM_SETCURSOR if HWND(w.0 as *mut _) == hwnd => { SetCursor(LoadCursorW(None, if d.hit(sheet::mouse(hwnd)).is_some() { IDC_HAND } else { IDC_ARROW }).ok()); return LRESULT(1) }
         WM_SETFOCUS => d.focus(TITLE, false),
-        WM_ACTIVATE if w.0 & 0xffff == 0 && !d.closing.get() => { let _ = PostMessageW(Some(hwnd), DONE, WPARAM(0), LPARAM(0)); }
+        WM_ACTIVATE if w.0 & 0xffff == 0 && !d.closing.get() && !d.tells.get() => { let _ = PostMessageW(Some(hwnd), DONE, WPARAM(0), LPARAM(0)); }
         DONE => if close() { editor::follow(&app) },
         WM_CLOSE => if close() { editor::again(&app) },
         _ => return other(),

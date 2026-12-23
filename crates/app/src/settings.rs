@@ -60,6 +60,8 @@ pub fn close() {
 fn size(scale: f32, work: Area) -> (i32, i32) { ((SETTINGS.0 * scale).round() as i32, ((SETTINGS.1 * scale).round() as i32).min(work.h)) }
 /// Shows what was changed elsewhere, for example in the menu.
 pub fn refresh(app: &App) { if let Some(s) = current() { s.arrange(app) } }
+/// The entries were changed: a question about the trash was about another list.
+pub fn changed(app: &App) { if let Some(s) = current() { s.ask.borrow_mut().take_if(|a| *a == Act::EmptyTrash); s.arrange(app) } }
 /// Leaves this window out of pictures of the screen as well, or not.
 pub fn guard(on: bool) { if let Some(s) = current() && let Err(e) = shield(s.hwnd, on) { eprintln!("window not kept out of pictures: {e}") } }
 
@@ -100,7 +102,8 @@ impl Settings {
             Act::Order { all } => { app.use_order(duty::read(&self.field.text()), all); self.field.set(&app.order()) }
             Act::Import => {
                 let read = match files::ask_open(self.hwnd) {
-                    Ok(None) => return,
+                    // What was asked before is gone also then
+                    Ok(None) => return if current().is_some() { self.arrange(app) },
                     Ok(Some(path)) => files::read(&path).and_then(|r| {
                         let n = app.store.borrow().count_new(&r.entries, &r.loose).map_err(|e| format!("일정을 읽을 수 없음\n{e}"))?;
                         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();

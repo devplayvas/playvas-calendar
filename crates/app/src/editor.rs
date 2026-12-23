@@ -156,7 +156,8 @@ fn details(app: &App) {
     let Ok(day) = app.store.borrow().range(date, date) else { return };
     let same = |f: &dyn Fn(&Entry) -> bool| day.iter().filter(|e| f(e)).nth(before).cloned();
     // A rule may have moved the entry to its first day
-    let Some(entry) = same(&|e| e.line == line).or_else(|| same(&|e| e.line.title == line.title)) else { return app.go(line.repeat.and_then(|r| r.first(date)).unwrap_or(date)) };
+    let other = |e: &Entry| lines.iter().enumerate().any(|(n, l)| n != at && l.1 == e.line);
+    let Some(entry) = same(&|e| e.line == line).or_else(|| day.iter().find(|e| e.line.title == line.title && !other(e)).cloned()) else { return app.go(line.repeat.and_then(|r| r.first(date)).unwrap_or(date)) };
     if let Err(e) = open(app, date, Some(&entry.key()), None, cell, scale) { return eprintln!("entry window not opened again: {e}") }
     let Some(e) = current() else { return };
     let mut r = RECT::default();
@@ -451,6 +452,12 @@ unsafe extern "system" fn editor_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         WM_COMMAND if matches!((w.0 >> 16) as u32, EN_CHANGE) => e.changed(),
         WM_COMMAND if (w.0 >> 16) as u32 == EN_VSCROLL => e.refresh(),
         // The left button must not take the focus from the text
+        // The lines may have changed in the details: they are read again before a button is used
+        WM_LBUTTONDOWN if detail::is_open() => {
+            let closes = e.part(point.0, point.1) == Some(Part::Close);
+            drop(e);
+            if detail::close() { if closes { close(); } else if let Some(app) = app() { again(&app) } }
+        }
         WM_LBUTTONDOWN => match e.part(point.0, point.1) {
             // It closes this window and opens it again
             Some(Part::Detail) => { drop(e); if let Some(app) = app() { details(&app) } }

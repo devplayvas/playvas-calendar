@@ -17,6 +17,8 @@ pub struct Found {
     pub color: Option<u8>,
     /// Days of a repeating entry that differ from its rule, by the day the rule gives. `None` = left out.
     pub days: Vec<(Date, Option<Own>)>,
+    /// Written by this program, so that the order in the file is the one the user gave the day.
+    pub ours: bool,
 }
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Own { pub date: Date, pub line: Line, pub more: More }
@@ -56,6 +58,7 @@ pub type Local<'a> = &'a dyn Fn(i64) -> i64;
 const NAME: &str = "@playvas-calendar";
 const UNTITLED: &str = "제목 없음";
 const PLACE: usize = 200;
+pub(crate) const LINK: usize = 2000;
 
 /// 32 hexadecimal digits that stand for a text (FNV-1a).
 pub fn id(parts: &[&str]) -> String {
@@ -69,17 +72,19 @@ pub(crate) fn titled(s: &str) -> String { let t = words(s, 500); if t.is_empty()
 /// A memo, and whether it had to be shortened.
 pub(crate) fn memo(s: &str) -> (String, bool) {
     let s: String = s.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
-    let s = s.trim();
+    let s = s.trim_start_matches('\n').trim_end();
     (s.chars().take(more::MEMO).collect::<String>().trim_end().into(), s.chars().nth(more::MEMO).is_some())
 }
 pub(crate) fn in_range(d: Date) -> bool { (1900..=2100).contains(&d.ymd().0) }
 pub(crate) fn split(minutes: i64) -> (Date, Clock) { let m = minutes.rem_euclid(1440); (Date::from_number(minutes.div_euclid(1440) as i32), ((m / 60) as u8, (m % 60) as u8)) }
 pub(crate) fn joined(d: Date, t: Clock) -> i64 { d.number() as i64 * 1440 + t.0 as i64 * 60 + t.1 as i64 }
 
-/// Days and times of an entry from its beginning and end. An end that is not later than the beginning, less than a day after it, stays on one day.
-pub(crate) fn between(date: Date, time: Option<Clock>, end: Option<(Date, Option<Clock>)>) -> Result<(Option<(Date, Date)>, Option<Clock>), Why> {
-    let Some((last, until)) = end.filter(|e| (e.0, e.1) > (date, time)) else { return Ok((None, None)) };
-    let night = last == date.add(1) && time.zip(until).is_some_and(|(a, b)| b <= a);
+/// Days and times of an entry from its beginning and end. An end that is not later than the beginning, less than a day after it, stays on one day,
+/// and one at midnight does not touch the day that begins then. `exact` = the last day counts as it is written.
+pub(crate) fn between(date: Date, time: Option<Clock>, end: Option<(Date, Option<Clock>)>, exact: bool) -> Result<(Option<(Date, Date)>, Option<Clock>), Why> {
+    let Some((mut last, mut until)) = end.filter(|e| (e.0, e.1) > (date, time)) else { return Ok((None, None)) };
+    let night = !exact && last == date.add(1) && time.zip(until).is_some_and(|(a, b)| b <= a);
+    if !exact && !night && last > date && until == Some((0, 0)) { (last, until) = (last.add(-1), None) }
     if last.days_since(date) >= LONGEST { return Err(Why::Long) }
     Ok(((last != date && !night).then_some((date, last)), until.filter(|_| time.is_some())))
 }
@@ -117,18 +122,25 @@ fn plain(s: &str) -> String {
     }
     out
 }
+/// Parts within parts. A reminder of an entry of a calendar is the third.
+const DEEPEST: usize = 8;
+/// What is read. The rest is not kept.
+const READ: [&str; 23] = ["BEGIN", "END", "UID", "DTSTART", "DTEND", "DUE", "DURATION", "SUMMARY", "LOCATION", "DESCRIPTION", "URL", "STATUS", "COMPLETED", "RRULE", "RDATE", "EXRULE", "EXDATE", "RECURRENCE-ID", "ACTION", "TRIGGER", "TZID", "TZOFFSETFROM", "TZOFFSETTO"];
+const WHOLE: &str = "X-MICROSOFT-CDO-ALLDAYEVENT";
 fn parts(text: &str) -> Vec<Part> {
     // Long lines are folded: the next one begins with a space
-    let mut lines: Vec<String> = Vec::new();
-    for l in text.trim_start_matches('\u{feff}').split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)) {
-        match (l.strip_prefix([' ', '\t']), lines.last_mut()) { (Some(rest), Some(last)) => last.push_str(rest), _ => lines.push(l.into()) }
-    }
+    let mut lines = text.trim_start_matches('\u{feff}').split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).peekable();
+    let props = std::iter::from_fn(|| {
+        let mut l = lines.next()?.to_string();
+        while let Some(rest) = lines.peek().and_then(|l| l.strip_prefix([' ', '\t'])) { l.push_str(rest); lines.next(); }
+        Some(Prop::read(&l))
+    });
     let mut open = vec![Part::default()];
     let close = |open: &mut Vec<Part>, broken: bool| if open.len() > 1 && let Some(mut p) = open.pop() { p.open = broken; open.last_mut().expect("the file itself").parts.push(p) };
-    for p in lines.iter().filter_map(|l| Prop::read(l)) {
+    for p in props.flatten().filter(|p| READ.contains(&p.name.as_str()) || p.name == WHOLE || p.name.starts_with("X-PLAYVAS-")) {
         let kind = p.value.trim().to_ascii_uppercase();
         match p.name.as_str() {
-            "BEGIN" => open.push(Part { kind, ..Part::default() }),
+            "BEGIN" => if open.len() < DEEPEST { open.push(Part { kind, ..Part::default() }) },
             "END" => if let Some(at) = open.iter().rposition(|o| o.kind == kind).filter(|at| *at > 0) {
                 while open.len() > at + 1 { close(&mut open, true) }
                 close(&mut open, false);
@@ -173,11 +185,14 @@ struct Turn { from: i64, before: i64, to: i64, yearly: Option<(u32, i32, u32)>, 
 struct Zone(Vec<Turn>);
 impl Zone {
     fn read(p: &Part) -> Option<Zone> {
-        let turns = p.parts.iter().filter(|p| matches!(p.kind.as_str(), "STANDARD" | "DAYLIGHT")).map(|p| {
-            let (d, t) = p.value("DTSTART").split_once('T')?;
+        // Some list every change instead of a rule
+        let listed = |p: &Part| p.props.iter().filter(|r| r.name == "RDATE").flat_map(|r| r.value.split(',').map(str::to_string)).collect::<Vec<_>>();
+        let all = p.parts.iter().filter(|p| matches!(p.kind.as_str(), "STANDARD" | "DAYLIGHT")).flat_map(|p| listed(p).into_iter().map(move |d| (p, Some(d))).chain([(p, None)]));
+        let turns = all.map(|(p, also)| {
+            let (d, t) = also.as_deref().unwrap_or(p.value("DTSTART")).trim().split_once('T')?;
             // Some begin in 1601
             let d = Date::new(d.get(..4)?.parse().ok()?, d.get(4..6)?.parse().ok()?, d.get(6..8)?.parse().ok()?)?;
-            let rule: HashMap<&str, &str> = p.value("RRULE").split(';').filter_map(|r| r.split_once('=')).collect();
+            let rule: HashMap<&str, &str> = if also.is_some() { "" } else { p.value("RRULE") }.split(';').filter_map(|r| r.split_once('=')).collect();
             let yearly = match rule.get("FREQ") {
                 None => None,
                 Some(&"YEARLY") => { let by = rule.get("BYDAY")?; let (n, w) = by.split_at_checked(by.len().checked_sub(2)?)?; Some((rule.get("BYMONTH").map_or(Some(d.month()), |m| m.parse().ok())?, n.parse().ok()?, weekday(w)?)) }
@@ -305,16 +320,22 @@ impl File<'_> {
     /// What an entry says without its rule. `begin` = `DTSTART`, or `DUE` of something to do.
     fn entry(&self, p: &Part, altered: &mut Vec<Left>) -> Result<(At, Line, More), Why> {
         let begin = p.prop("DTSTART").or_else(|| p.prop("DUE")).ok_or(Why::Day)?;
-        let at = self.prop(begin)?;
+        let mut at = self.prop(begin)?;
         let title = p.title();
+        let ours = named(p.value("UID")).is_some();
         let end = match (p.prop("DTEND").or_else(|| p.prop("DUE").filter(|_| p.kind == "VTODO")), p.prop("DURATION").and_then(|d| duration(&d.value))) {
             (Some(e), _) => { let e = self.prop(e)?; Some((e.date, e.time)) }
             (None, Some(n)) => Some(match at.time { Some(t) => { let (d, t) = split(joined(at.date, t) + n); (d, Some(t)) } None => (at.date.add((n / 1440) as i32), None) }),
             _ => None,
         };
+        // Some write whole days from midnight to midnight
+        let midnight = |t: Option<Clock>| t == Some((0, 0));
+        let whole = p.value(WHOLE).eq_ignore_ascii_case("TRUE") && midnight(at.time) && end.is_none_or(|e| midnight(e.1));
+        let end = if whole { at.time = None; end.map(|e| (e.0, None)) } else { end };
         // Without times the end is the day after the last one
         let end = match (at.time, end) { (None, Some((d, None))) if p.kind != "VTODO" => Some((d.add(-1), None)), (_, e) => e };
-        let (span, until) = between(at.date, at.time, end)?;
+        let open = p.own("X-PLAYVAS-OPEN").is_some();
+        let (span, until) = between(at.date, at.time, end, open || p.own("X-PLAYVAS-SPAN").is_some())?;
         let done = match (p.kind.as_str(), p.own("X-PLAYVAS-DONE")) {
             ("VTODO", _) => Some(p.value("STATUS").eq_ignore_ascii_case("COMPLETED") || p.prop("COMPLETED").is_some()),
             (_, Some(n)) => Some(n == "1"),
@@ -323,10 +344,12 @@ impl File<'_> {
         let mut remind: Vec<u16> = p.parts.iter().filter(|a| a.kind == "VALARM" && !a.value("ACTION").eq_ignore_ascii_case("NONE")).filter_map(|a| a.prop("TRIGGER")).filter(|t| t.param("RELATED") != Some("END"))
             .filter_map(|t| duration(&t.value)).map(|n| -n + if at.time.is_none() { MORNING as i64 } else { 0 }).filter(|n| (0..=REMIND_MOST as i64).contains(n)).map(|n| n as u16).collect();
         remind.sort(); remind.dedup(); remind.truncate(REMINDERS);
-        let (memo, cut) = memo(&readable(&p.text("DESCRIPTION")));
+        let (memo, cut) = memo(&if ours { p.text("DESCRIPTION") } else { readable(&p.text("DESCRIPTION")) });
         if cut { altered.push(Left { title: title.clone(), date: Some(at.date), why: Why::Memo }) }
-        let link = [p.value("URL").to_string(), p.text("X-PLAYVAS-LINK")].into_iter().find_map(|l| more::web(&l)).unwrap_or_default();
-        let more = More { until: until.filter(|_| p.own("X-PLAYVAS-OPEN").is_none()), place: words(&p.text("LOCATION"), PLACE), link, memo, sign: p.own("X-PLAYVAS-SIGN").and_then(|n| Sign::from_number(n.parse().ok()?)) };
+        // As it was written, unless another program changed the address since
+        let (url, link) = (p.value("URL"), words(&p.text("X-PLAYVAS-LINK"), LINK));
+        let link = if ours && !link.is_empty() && more::web(&link).as_deref().unwrap_or("") == url { link } else { [url, &link].into_iter().find_map(more::web).unwrap_or_default() };
+        let more = More { until: until.filter(|_| !open), place: words(&p.text("LOCATION"), PLACE), link, memo, sign: p.own("X-PLAYVAS-SIGN").and_then(|n| Sign::from_number(n.parse().ok()?)) };
         Ok((at, Line { done, time: at.time, title, span, repeat: None, remind, dday: p.own("X-PLAYVAS-DDAY") == Some("1") }, more))
     }
 }
@@ -383,7 +406,7 @@ impl File<'_> {
                 }
             }
         }
-        Ok(Found { id, date, line, more, color: color(p), days })
+        Ok(Found { id, date, line, more, color: color(p), days, ours: named(uid).is_some() })
     }
 }
 /// The day that the rule gives, where it is not the day that is shown.
@@ -429,6 +452,8 @@ pub fn read(text: &str, local: Local) -> Option<Read> {
             if place == Some(None) { continue }
             let read = (|| {
                 if p.open { return Err(Why::Broken) }
+                // For all later days as well
+                if at.param("RANGE").is_some() { return Err(Why::Rule) }
                 let origin = match origin(at) { Some(d) => d, None => file.prop(at)?.date };
                 Ok((origin, if gone(p) { None } else { Some(file.entry(p, &mut all.altered)?) }))
             })();
@@ -443,7 +468,7 @@ pub fn read(text: &str, local: Local) -> Option<Read> {
                 // An invitation to one day of an entry that is not in the file
                 (Ok((_, Some((date, line, more)))), None) => {
                     let id = id(&["day", uid, &at.value]);
-                    if ids.insert(id.clone()) { all.entries.push(Found { id, date: date.date, line, more, color: color(p), days: Vec::new() }) }
+                    if ids.insert(id.clone()) { all.entries.push(Found { id, date: date.date, line, more, color: color(p), days: Vec::new(), ours: false }) }
                 }
                 _ => {}
             }
@@ -480,14 +505,20 @@ impl Out {
         let last = line.span.map_or(date, |s| date.add(s.1.days_since(s.0)));
         match (line.time, more.until) {
             (None, _) => self.at("DTEND", last.add(1), None),
-            (Some(t), Some(u)) => self.at("DTEND", if line.span.is_none() && u <= t { last.add(1) } else { last }, Some(u)),
+            (Some(t), Some(u)) => {
+                self.at("DTEND", if line.span.is_none() && u <= t { last.add(1) } else { last }, Some(u));
+                // Would be read as one night, or as the end of the day before
+                if line.span.is_some() && (u <= t && last == date.add(1) || u == (0, 0)) { self.line("X-PLAYVAS-SPAN:1") }
+            }
             (Some(t), None) if line.span.is_some() => { self.at("DTEND", last, Some(t)); self.line("X-PLAYVAS-OPEN:1") }
             _ => {}
         }
         self.text("SUMMARY", &line.title);
         self.text("LOCATION", &more.place);
         self.text("DESCRIPTION", &more.memo);
-        if let Some(l) = more::web(&more.link) { self.line(&format!("URL:{l}")) }
+        let web = more::web(&more.link);
+        if let Some(l) = &web { self.line(&format!("URL:{l}")) }
+        if web.as_deref() != Some(&more.link) { self.text("X-PLAYVAS-LINK", &more.link) }
         if let Some(d) = line.done { self.line(&format!("X-PLAYVAS-DONE:{}", d as u8)) }
         if line.dday { self.line("X-PLAYVAS-DDAY:1") }
         if let Some(c) = color { self.line(&format!("X-PLAYVAS-COLOR:{c}")) }

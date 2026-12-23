@@ -770,15 +770,20 @@ fn week(pen: &mut Pen, c: &Content, o: &Options, start: Date, cells: &[Rect], ca
         let list = in_order(c.items.get(&d).map_or(&[], Vec::as_slice));
         // Every title comes first. What is left goes to places and memos, from the first entry on.
         let mut spare = if detail == Detail::Full && hidden[i] == 0 { free.len().saturating_sub(list.len()) } else { 0 };
-        let mut lanes = free.iter().copied().peekable();
+        let mut at = 0;
         let mut notes = 0;
         for (n, e) in list {
-            let Some(lane) = lanes.next() else { hidden[i] += 1; continue };
+            // Bars may lie between the free lines. One of them stays empty when a title and its note then come together, so that
+            // the note does not go when the name of a holiday moves up and leaves its line.
+            let pair = |k: usize| free.get(k + 1).is_some_and(|l| *l == free[k] + 1);
+            if e.notes() && at < free.len() && !pair(at) && let Some(k) = (at + 1..free.len()).take(spare.saturating_sub(1)).find(|k| pair(*k)) { spare -= k - at; at = k }
+            let Some(&lane) = free.get(at) else { hidden[i] += 1; continue };
+            at += 1;
             let row = Rect { x: r.x + z.pad, y: r.y + top + lane as f32 * z.line, w: r.w - z.pad * 2.0, h: z.line };
             item(pen, e, (Hit::Item(d, n), Hit::Check(d, n)), row, When::Day { time: detail == Detail::Full, w: r.w }, faded(d), z);
             shown[i] += 1;
-            if e.notes() && spare > 0 && lanes.peek() == Some(&(lane + 1)) {
-                lanes.next();
+            if e.notes() && spare > 0 && free.get(at) == Some(&(lane + 1)) {
+                at += 1;
                 spare -= 1;
                 let row = Rect { y: row.y + z.line, ..row };
                 pen.hits.push((row, Hit::Item(d, n)));

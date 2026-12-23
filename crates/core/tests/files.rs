@@ -223,7 +223,7 @@ BEGIN:VEVENT\nUID:z\nDTSTART;VALUE=DATE:20261201\nSTATUS:CANCELLED\nSUMMARY:취�
 fn ours() -> (Vec<Found>, Vec<Loose>) {
     let one = |n: usize, date: Date, text: &str, more: More, days: Vec<(Date, Option<&str>)>| Found {
         id: ics::id(&["test", &n.to_string()]), date, line: note::parse(text, date).unwrap(), more, color: Some(n as u8 % 7),
-        days: days.into_iter().map(|(d, t)| (d, t.map(|t| Own { date: d.add(1), line: note::parse(t, d.add(1)).unwrap(), more: More { memo: "하루만".into(), ..More::default() } }))).collect(),
+        days: days.into_iter().map(|(d, t)| (d, t.map(|t| Own { date: d.add(1), line: note::parse(t, d.add(1)).unwrap(), more: More { memo: "하루만".into(), ..More::default() } }))).collect(), ours: true,
     };
     let none = More::default;
     let until = |h, m| More { until: Some((h, m)), ..More::default() };
@@ -236,6 +236,8 @@ fn ours() -> (Vec<Found>, Vec<Loose>) {
         one(9, d(12, 31), "매월 말일 정산", none(), vec![]), one(10, d(12, 30), "매월 30일 2027/12/31까지 정산", none(), vec![]), one(11, d(12, 29), "격월 29일 09:00 정산", none(), vec![]),
         one(12, d(2, 28), "매년 2/29 생일", none(), vec![]), one(13, d(12, 1), "평일마다 09:00 점검", none(), vec![(d(12, 3), None)]), one(14, d(12, 25), "매월 25일 다음 평일 월급", none(), vec![(d(12, 25), Some("월급 확인"))]),
         one(15, d(9, 25), "매년 음력 8/15 추석", none(), vec![]), one(16, d(12, 24), "3주마다 목 12:00 점심", none(), vec![]), one(17, d(12, 24), "매월 넷째 목 모임", none(), vec![]),
+        one(20, d(12, 24), "12/24~12/25 15:00 캠핑", More { link: "사내 메신저 3번".into(), memo: "  태그 <b>굵게</b> 넣기 &lt;br> <p> 끝".into(), ..none() }, vec![]), one(21, d(12, 26), "12/26~12/27 22:00 야간", until(6, 0), vec![]),
+        one(22, d(12, 24), "12/24~12/26 09:00 자정", More { link: "naver.com/map".into(), ..until(0, 0) }, vec![]), one(23, d(12, 24), "12/24~12/25 00:00 자정 둘", none(), vec![]), one(24, d(12, 24), "12/24~12/25 00:00 자정 셋", until(0, 0), vec![]),
         one(18, d(12, 23), "12/23~12/24 매주 수 캠프", none(), vec![(d(12, 30), Some("12/31~1/2 캠프"))]), one(19, d(12, 24), "매월 24일 2027/2/24까지 23:59 끝", none(), vec![]),
     ];
     (all, vec![Loose { id: ics::id(&["a"]), title: "겨울 이불, 꺼내기".into(), done: false, color: Some(1) }, Loose { id: ics::id(&["b"]), title: "끝낸 것".into(), done: true, color: None }])
@@ -292,7 +294,9 @@ fn tables_of_other_programs() {
 #[test]
 fn a_table_is_read_back() {
     let (all, loose) = ours();
-    let rows: Vec<_> = all.iter().filter(|e| e.line.repeat.is_none()).map(|e| (e.date, e.line.clone(), e.more.clone())).chain([(d(12, 1), note::parse("=HYPERLINK(1)", d(12, 1)).unwrap(), More { memo: "-3도, \"춥다\"".into(), ..More::default() })]).collect();
+    // A table has no place to say that an end in the morning after, or at midnight, is meant as a second day
+    let two = |e: &Found| e.line.span.is_some() && matches!(e.more.until, Some((0 | 6, 0)));
+    let rows: Vec<_> = all.iter().filter(|e| e.line.repeat.is_none() && !two(e)).map(|e| (e.date, e.line.clone(), e.more.clone())).chain([(d(12, 1), note::parse("=HYPERLINK(1)", d(12, 1)).unwrap(), More { memo: "-3도, \"춥다\"".into(), ..More::default() })]).collect();
     let text = table::write(&rows, &loose);
     assert!(text.contains("\r\n'=HYPERLINK(1),"));
     let r = table::read(&text).unwrap();
@@ -300,4 +304,47 @@ fn a_table_is_read_back() {
     for ((d, l, m), e) in rows.iter().zip(&r.entries) {
         assert_eq!((*d, &l.title, l.time, l.span, l.done, m.until, &m.memo, &m.place, &m.link), (e.date, &e.line.title, e.line.time, e.line.span, e.line.done, e.more.until, &e.more.memo, &e.more.place, &e.more.link));
     }
+}
+
+#[test]
+fn ends_at_midnight() {
+    let one = |from: &str, to: &str, more: &str| all(&read(&event(&format!("UID:a\nDTSTART:{from}\nDTEND:{to}\n{more}SUMMARY:행사"))));
+    assert_eq!(one("20261224T090000", "20261226T000000", ""), ["12/24 12/24~12/25 09:00 행사"]);
+    assert_eq!(one("20261224T200000", "20261225T000000", ""), ["12/24 20:00 행사 -00:00"]);
+    assert_eq!(one("20261224T220000", "20261226T060000", ""), ["12/24 12/24~12/26 22:00 행사 -06:00"]);
+    let whole = "X-MICROSOFT-CDO-ALLDAYEVENT:TRUE\n";
+    assert_eq!(one("20261224T000000", "20261225T000000", whole), ["12/24 행사"]);
+    assert_eq!(one("20261224T000000", "20261226T000000", whole), ["12/24 12/24~12/25 행사"]);
+}
+
+#[test]
+fn a_zone_may_list_its_changes() {
+    let zone = "BEGIN:VTIMEZONE\nTZID:America/New_York\nBEGIN:DAYLIGHT\nDTSTART:20250309T020000\nRDATE:20260308T020000,20270314T020000\nTZOFFSETFROM:-0500\nTZOFFSETTO:-0400\nEND:DAYLIGHT
+BEGIN:STANDARD\nDTSTART:20251102T020000\nRDATE:20261101T020000\nTZOFFSETFROM:-0400\nTZOFFSETTO:-0500\nEND:STANDARD\nEND:VTIMEZONE\n";
+    let at = |t: &str| all(&read(&format!("{zone}{}", event(&format!("UID:a\nDTSTART;TZID=America/New_York:{t}\nSUMMARY:통화")))));
+    assert_eq!(at("20260701T200000"), ["7/2 09:00 통화"]);
+    assert_eq!(at("20261224T200000"), ["12/25 10:00 통화"]);
+}
+
+#[test]
+fn files_that_mean_harm() {
+    let text = format!("BEGIN:VCALENDAR\n{}{}{}\nEND:VCALENDAR\n", "BEGIN:A\n".repeat(50_000), "END:B\n".repeat(50_000), event("UID:a\nDTSTART:20261224T090000\nSUMMARY:가"));
+    assert!(ics::read(&text, &seoul).is_some());
+    let r = read(&format!("{}\n{}", event("UID:a\nDTSTART:20261201T100000\nRRULE:FREQ=WEEKLY\nSUMMARY:회의"), event("UID:a\nRECURRENCE-ID;RANGE=THISANDFUTURE:20261215T100000\nDTSTART:20261215T140000\nSUMMARY:오후")));
+    assert_eq!((all(&r), left(&r)), (vec!["12/1 매주 화 10:00 회의".to_string()], vec![("오후", Why::Rule)]));
+}
+
+#[test]
+fn dates_of_tables() {
+    let one = |t: &str| { let r = table::read(t).unwrap(); (all(&r), r.left.len()) };
+    let two = |a: &str, b: &str| (vec![a.to_string(), b.to_string()], 0);
+    assert_eq!(one("제목,날짜\n치과,26/12/24\n회의,26/12/05\n"), two("12/24 치과", "12/5 회의"));
+    assert_eq!(one("subject,date\n치과,12/24/26\n회의,12/05/26\n"), two("12/24 치과", "12/5 회의"));
+    // It could be 2024 as well
+    assert_eq!(one("subject,date\n치과,26/12/24\n"), (vec![], 1));
+    assert_eq!(one("제목,시작일,종료일\n치과,2026-12-24 15:00,2026-12-24 16:00:00\n회의,2026. 12. 25. 오후 3:30,\n"), two("12/24 15:00 치과 -16:00", "12/25 15:30 회의"));
+    // Whole days as spreadsheets write them, and days of the week
+    assert_eq!(one("제목,시작일,종료일\n여행,2026-12-24 00:00:00,2026-12-26 00:00:00\n회의,2026-12-25(금),\n"), two("12/24 12/24~12/26 여행", "12/25 회의"));
+    assert_eq!(one("제목,시작일\n가,2026-12-24T15:00:00+09:00\n"), (vec![], 1), "not without a word");
+    assert_eq!(one("\n제목;날짜\n가;2026-12-24\n나;2026-12-25\n"), two("12/24 가", "12/25 나"));
 }

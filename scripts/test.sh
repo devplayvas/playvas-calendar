@@ -3,6 +3,10 @@
 set -euo pipefail
 [ -f "$HOME/.cargo/env" ] && source "$HOME/.cargo/env"
 cd "$(dirname "$0")/.."
+# A quarter of the processors, so that the fans stay quiet. CORES=24 uses as many as that.
+cores="${CORES:-$(( ($(nproc) + 3) / 4 ))}"
+taskset -cp "0-$((cores - 1))" $$ > /dev/null
+renice -n 10 $$ > /dev/null
 packages=(-p playvas-calendar-core -p playvas-calendar-store)
 cargo test -q --no-run "${packages[@]}"
 mapfile -t tests < <(cargo test --no-run "${packages[@]}" --message-format=json 2>/dev/null | jq -r 'select(.profile.test == true and .executable != null) | .executable')

@@ -409,9 +409,10 @@ impl App {
             icons: if v.locked { &[Icon::Search, Icon::Lock, Icon::Settings, Icon::More] } else { &[Icon::Search, Icon::Unlock, Icon::Settings, Icon::More] },
         }
     }
-    fn save(&self, key: &str, value: &str) {
+    fn save(&self, key: &str, value: &str) -> bool {
         let r = self.store.borrow().set_setting(key, value);
-        if let Err(e) = r { message(None, &format!("설정 저장 실패\n{e}")) }
+        if let Err(e) = &r { message(None, &format!("설정 저장 실패\n{e}")) }
+        r.is_ok()
     }
     /// Windows brings the desktop in front of all windows on Win+D. The calendar then moves just above it,
     /// and back to the bottom as soon as another window is used.
@@ -791,7 +792,7 @@ impl App {
             Act::Follow(on) => self.set("follow", on as u32, |v| v.follow = on),
             Act::Accent(n) => self.set("accent", n.map_or(0, |n| n as u32 + 1), |v| v.accent = n),
             Act::Opacity(n) => self.set("opacity", n, |v| v.opacity = n),
-            Act::Color(c) => { self.store.borrow_mut().color = c; self.save("color", &c.to_string()) }
+            Act::Color(c) => { self.store.borrow_mut().color = c; self.save("color", &c.to_string()); }
             Act::Duties(on) => self.set("duties", on as u32, |v| v.duties = on),
             Act::Align(n) => self.set_duties(|d, today| d.align(today, n)),
             Act::DutyColor(name, c) => self.set_duties(|d, _| d.paint(&name, c)),
@@ -840,7 +841,7 @@ impl App {
         other
     }
     /// Stores what was tried out.
-    pub fn keep(&self) { let v = self.view.get(); self.save("opacity", &v.opacity.to_string()); self.save("text", &v.text.to_string()) }
+    pub fn keep(&self) { let v = self.view.get(); self.save("opacity", &v.opacity.to_string()); self.save("text", &v.text.to_string()); }
     fn set_duties(&self, f: impl FnOnce(&mut Duties, Date)) {
         let (order, colors) = {
             let mut d = self.duties.borrow_mut();
@@ -940,7 +941,7 @@ impl App {
         match what {
             slip::What::New => self.change(|s| s.add_todo(text, None)).is_some(),
             slip::What::Title(id) => self.change(|s| s.rename_todo(id, text)).is_some(),
-            slip::What::Memo => { self.save("memo", text.trim_end()); self.reload(); true }
+            slip::What::Memo => { let done = self.save("memo", text.trim_end()); if done { self.reload() } done }
         }
     }
     /// A quick entry that names no day goes there, while the column is shown.
@@ -1077,7 +1078,7 @@ impl App {
         self.remind();
         let r = f(&mut self.store.borrow_mut());
         match r {
-            Ok(v) => { self.reload(); self.wait_for_reminder(); Some(v) }
+            Ok(v) => { self.reload(); self.wait_for_reminder(); settings::changed(self); Some(v) }
             Err(e) => { self.redraw(None); message(None, &format!("저장 실패\n{e}")); None }
         }
     }
@@ -1421,6 +1422,8 @@ unsafe extern "system" fn calendar_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
             match app.hit(x, y) {
                 Some(Hit::Day(d)) => app.edit(d, None, None),
                 Some(h @ (Hit::Item(..) | Hit::Span(..) | Hit::End(..) | Hit::Side(Spot::Late(_)))) => if let Some((e, d)) = app.entry(h) { app.detail(e, d) },
+                // The next to-do may be there by now
+                Some(Hit::Check(..) | Hit::SpanCheck(..) | Hit::Side(Spot::TaskCheck(_) | Spot::LateCheck(_))) => { app.pressed.take(); }
                 // The second of two quick clicks on a button
                 _ => app.press(x, y),
             }

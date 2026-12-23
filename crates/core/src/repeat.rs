@@ -150,6 +150,17 @@ impl Repeat {
         all.retain(|r| r.matches(d) || *r == Repeat::workdays());
         all
     }
+    /// The same kind of rule for another day: one for the weekday, the day of the month or the date of `from` is then for that of `to`.
+    pub fn along(&self, from: Date, to: Date) -> Repeat {
+        let one = |on: &On| !matches!(on, On::Week(days) if days.count_ones() != 1);
+        let kind = |r: &Repeat| (std::mem::discriminant(&r.on), matches!(r.on, On::Weekday(5, _)));
+        let fits = |d: Date| Repeat::choices(d).into_iter().filter(|r| one(&r.on)).collect::<Vec<_>>();
+        if !fits(from).iter().any(|r| r.on == self.on) { return self.clone() }
+        let there = fits(to);
+        // The last one of a month may be only the third or fourth on the other day
+        let on = there.iter().find(|r| kind(r) == kind(self)).or_else(|| there.iter().find(|r| kind(r).0 == kind(self).0)).map_or(self.on, |r| r.on);
+        Repeat { on, ..self.clone() }
+    }
 
     /// Stored form, close to the RRULE of iCalendar.
     pub fn code(&self) -> String {

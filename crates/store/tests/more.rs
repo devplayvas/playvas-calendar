@@ -135,10 +135,12 @@ fn the_trash_gives_back_what_was_removed() {
         s.undo().unwrap();
         assert_eq!((list(&s), trash(&s)), (all.clone(), String::new()), "{gone} taken back");
     }
-    // A line removed in the entry window, and a rule that was taken away
+    // A line removed in the entry window, and a rule that was taken away: the day with a memo of its own can be found again
     write(&mut s, 3, "", Scope::This);
     write(&mut s, 1, "회의", Scope::All);
-    assert_eq!(trash(&s), "치과 3");
+    let mut gone: Vec<_> = trash(&s).split(", ").map(str::to_string).collect();
+    gone.sort();
+    assert_eq!(gone, ["치과 3", "회의 9"]);
     s.clear_trash(true).unwrap();
     assert_eq!(trash(&s), "");
     // What was removed last is still there to be taken back
@@ -278,4 +280,96 @@ fn another_calendar_gets_the_same_entries() {
     // Back in the first one there is nothing new
     assert_eq!(s.count_new(&r.entries, &r.loose).unwrap().new, 0);
     assert_eq!(s.extent().unwrap(), Some((d(1), d(90))));
+}
+
+/// Beginning and end of an entry on every day that has one.
+fn clocks(s: &Store) -> String {
+    let t = |t: Option<(u8, u8)>| t.map_or("-".into(), |t| format!("{}:{:02}", t.0, t.1));
+    s.range(d(1), d(31)).unwrap().iter().map(|e| format!("{} {}~{}", e.date.day(), t(e.line.time), t(e.more.until))).collect::<Vec<_>>().join(", ")
+}
+#[test]
+fn the_beginning_and_the_end_stay_together() {
+    let f = Folder::new("clocks");
+    let mut s = f.open();
+    let set = |s: &mut Store, k: i32, from: (u8, u8), until: Option<(u8, u8)>, scope| {
+        let e = day(s, k)[0].clone();
+        s.revise(&e, e.date, &Line { time: Some(from), ..e.line.clone() }, &More { until, ..e.more.clone() }, e.color, scope).unwrap();
+    };
+    add(&mut s, 1, "매주 화 09:00 회의");
+    set(&mut s, 1, (9, 0), Some((10, 0)), Scope::All);
+    set(&mut s, 8, (9, 0), Some((11, 0)), Scope::This);
+    set(&mut s, 15, (8, 0), Some((10, 0)), Scope::This);
+    let before = "1 9:00~10:00, 8 9:00~11:00, 15 8:00~10:00, 22 9:00~10:00, 29 9:00~10:00";
+    assert_eq!(clocks(&s), before);
+    set(&mut s, 1, (14, 0), Some((15, 0)), Scope::All);
+    assert_eq!(clocks(&s), "1 14:00~15:00, 8 14:00~16:00, 15 8:00~10:00, 22 14:00~15:00, 29 14:00~15:00");
+    s.undo().unwrap();
+    assert_eq!(clocks(&s), before);
+    write(&mut s, 1, "매주 화 14:00 회의", Scope::All);
+    assert_eq!(clocks(&s), "1 14:00~15:00, 8 14:00~16:00, 15 8:00~10:00, 22 14:00~15:00, 29 14:00~15:00");
+    s.undo().unwrap();
+    // Only the end
+    set(&mut s, 22, (9, 0), Some((9, 30)), Scope::Later);
+    assert_eq!(clocks(&s), "1 9:00~10:00, 8 9:00~11:00, 15 8:00~10:00, 22 9:00~9:30, 29 9:00~9:30");
+    s.undo().unwrap();
+    set(&mut s, 15, (8, 0), Some((8, 30)), Scope::All);
+    assert_eq!(clocks(&s), "1 9:00~9:30, 8 9:00~11:00, 15 8:00~8:30, 22 9:00~9:30, 29 9:00~9:30");
+}
+
+#[test]
+fn what_was_written_on_a_day_outlives_the_rule() {
+    let f = Folder::new("outlives");
+    let mut s = f.open();
+    add(&mut s, 1, "매주 화 09:00 회의");
+    let e = day(&s, 15)[0].clone();
+    s.revise(&e, e.date, &e.line, &More { memo: "발표 자료 3쪽".into(), ..More::default() }, 4, Scope::This).unwrap();
+    let e = day(&s, 8)[0].clone();
+    s.revise(&e, e.date, &Line { repeat: None, ..e.line.clone() }, &e.more, 4, Scope::Later).unwrap();
+    assert_eq!((clocks(&s).as_str(), trash(&s).as_str()), ("1 9:00~-, 8 9:00~-", "회의 15"));
+    let t = s.trash().unwrap().remove(0);
+    s.bring_back(&t).unwrap();
+    assert_eq!((day(&s, 15)[0].more.memo.as_str(), trash(&s).as_str()), ("발표 자료 3쪽", ""));
+    s.undo().unwrap();
+    s.undo().unwrap();
+    assert_eq!((clocks(&s).as_str(), trash(&s).as_str()), ("1 9:00~-, 8 9:00~-, 15 9:00~-, 22 9:00~-, 29 9:00~-", ""));
+}
+
+#[test]
+fn a_file_read_again_leaves_days_of_other_entries() {
+    let f = Folder::new("again");
+    let mut s = f.open();
+    let r = ics::read("BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:c\nDTSTART:20261201T100000\nRRULE:FREQ=WEEKLY;BYDAY=TU\nEXDATE:20261222T100000\nSUMMARY:회의\nEND:VEVENT
+BEGIN:VEVENT\nUID:c\nRECURRENCE-ID:20261229T100000\nDTSTART:20261230T140000\nSUMMARY:옮김\nEND:VEVENT\nEND:VCALENDAR", &|m| m).unwrap();
+    s.take_in(&r.entries, &r.loose).unwrap();
+    let e = day(&s, 15)[0].clone();
+    s.revise(&e, e.date, &e.line, &place("본관"), e.color, Scope::Later).unwrap();
+    let e = day(&s, 1)[0].clone();
+    s.remove(&e, Scope::All).unwrap();
+    let list = |s: &Store, p: &str| s.range(d(1), d(31)).unwrap().iter().filter(|e| e.more.place == p).map(|e| format!("{} {}", e.date.day(), e.line.title)).collect::<Vec<_>>().join(", ");
+    assert_eq!((list(&s, "본관"), list(&s, "")), ("15 회의, 30 옮김".into(), String::new()));
+    s.take_in(&r.entries, &r.loose).unwrap();
+    assert_eq!((list(&s, "본관"), list(&s, "")), ("15 회의, 30 옮김".into(), "1 회의, 8 회의, 15 회의, 30 옮김".into()));
+}
+
+#[test]
+fn the_order_of_a_day_goes_along() {
+    let (f, g) = (Folder::new("order"), Folder::new("order-other"));
+    let (mut s, mut t) = (f.open(), g.open());
+    write(&mut s, 5, "저녁 약속\n18:00 운동\n09:00 회의\n장보기", Scope::This);
+    let (a, b) = s.give_out(d(1), d(31)).unwrap();
+    let r = ics::read(&ics::write(&a, &b, "20261223T000000Z"), &|m| m).unwrap();
+    t.take_in(&r.entries, &r.loose).unwrap();
+    assert_eq!(text(&t, 5), text(&s, 5));
+}
+
+#[test]
+fn a_large_file_is_taken_in_quickly() {
+    let f = Folder::new("large");
+    let mut s = f.open();
+    let file = |from: usize| ics::read(&format!("BEGIN:VCALENDAR\n{}END:VCALENDAR", (from..from + 6000).map(|n| format!("BEGIN:VEVENT\nUID:{n}\nDTSTART:20261224T{:02}{:02}00\nSUMMARY:{n}\nEND:VEVENT\n", n % 24, n % 60)).collect::<String>()), &|m| m).unwrap();
+    let begin = std::time::Instant::now();
+    for from in [0, 6000] { let r = file(from); s.take_in(&r.entries, &r.loose).unwrap(); }
+    println!("{:?}", begin.elapsed());
+    let all = day(&s, 24);
+    assert!(all.len() == 12_000 && all.is_sorted_by_key(|e| e.line.time) && begin.elapsed().as_secs() < 20);
 }

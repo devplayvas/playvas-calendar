@@ -94,15 +94,15 @@ fn a_larger_window_never_shows_less() {
     std::thread::scope(|s| for text in [0.85, 1.0, 1.1, 1.2, 1.3, 1.4] { for scale in [1.0, 1.5] {
         s.spawn(move || for c in [sample::december(), sample::empty(2026, 5, d(2026, 5, 3))] {
             let o = Options::default();
-            let at = |w: i32, h: i32| { let l = compose(Frame { w, h, scale, text }, &c, &o, &Rough); (rank(l.detail), l.weeks) };
+            let at = |w: i32, h: i32| { let l = compose(Frame { w, h, scale, text }, &c, &o, &Rough); (rank(l.detail), l.weeks, l.lunar) };
             let px = |v: i32| (v as f32 * scale) as i32;
             for h in (140..1100).step_by(23) {
-                let mut last = (0, 0);
-                for w in px(180)..px(2000) { let n = at(w, px(h)); assert!(n.0 >= last.0 && n.1 >= last.1, "width {w} height {} scale {scale} text {text}: {last:?} → {n:?}", px(h)); last = n; }
+                let mut last = (0, 0, false);
+                for w in px(180)..px(2000) { let n = at(w, px(h)); assert!(n.0 >= last.0 && n.1 >= last.1 && n.2 >= last.2, "width {w} height {} scale {scale} text {text}: {last:?} → {n:?}", px(h)); last = n; }
             }
             for w in (180..2000).step_by(61) {
-                let mut last = (0, 0);
-                for h in px(140)..px(1500) { let n = at(px(w), h); assert!(n.0 >= last.0 && n.1 >= last.1, "width {} height {h} scale {scale} text {text}: {last:?} → {n:?}", px(w)); last = n; }
+                let mut last = (0, 0, false);
+                for h in px(140)..px(1500) { let n = at(px(w), h); assert!(n.0 >= last.0 && n.1 >= last.1 && n.2 >= last.2, "width {} height {h} scale {scale} text {text}: {last:?} → {n:?}", px(w)); last = n; }
             }
         });
     } });
@@ -125,7 +125,7 @@ fn the_audit_notices_broken_layouts() {
     let c = sample::december();
     let o = Options::default();
     type Break = fn(&mut Layout);
-    let cases: [(&str, Break); 12] = [
+    let cases: [(&str, Break); 14] = [
         ("titles removed", |l| l.shapes.retain(|s| !matches!(s, Shape::Text { text, .. } if text == "팀 회의"))),
         ("marks removed", |l| l.shapes.retain(|s| !matches!(s, Shape::Fill { ink: Ink::Palette(_), rect, .. } if rect.w < rect.h))),
         ("bars removed", |l| l.shapes.retain(|s| !matches!(s, Shape::Fill { ink: Ink::Palette(_), rect, .. } if rect.w > rect.h * 3.0))),
@@ -134,6 +134,8 @@ fn the_audit_notices_broken_layouts() {
         ("month removed", |l| l.shapes.retain(|s| !matches!(s, Shape::Text { text, .. } if text == "12월"))),
         ("weekday colour", |l| for s in &mut l.shapes { if let Shape::Text { text, ink, .. } = s && text == "토" { *ink = Ink::Sub } }),
         ("holiday name", |l| for s in &mut l.shapes { if let Shape::Text { text, .. } = s && text == "성탄절" { *text = "…".into() } }),
+        ("solar term", |l| l.shapes.retain(|s| !matches!(s, Shape::Text { text, .. } if text == "동지"))),
+        ("lunar date", |l| l.shapes.retain(|s| !matches!(s, Shape::Text { text, .. } if text == "11.15"))),
         ("last week missing", |l| l.days.truncate(28)),
         ("everything removed", |l| { l.shapes.clear(); l.days.clear(); }),
         ("text outside its cell", |l| for s in &mut l.shapes { if let Shape::Text { text, rect, .. } = s && text == "치과" { rect.x += 90.0 } }),
@@ -201,4 +203,74 @@ fn a_low_window_can_show_every_week() {
     assert!(auto.last_skip > 0 && auto.skip <= auto.last_skip);
     assert_eq!(at(Some(0)).days[0].date, d(2026, 11, 29));
     assert_eq!(at(Some(99)).days.last().unwrap().date, d(2027, 1, 2));
+}
+
+#[test]
+fn lunar_dates_and_solar_terms_follow_the_size() {
+    let texts = |l: &Layout| l.shapes.iter().filter_map(|s| match s { Shape::Text { text, .. } => Some(text.clone()), _ => None }).collect::<Vec<_>>();
+    for (w, h, shown) in [(1040, 740, true), (620, 500, true), (580, 420, true), (430, 420, false), (300, 280, false)] {
+        let l = at(w, h);
+        assert_eq!((l.lunar, texts(&l).contains(&"11.15".into())), (shown, shown), "{w}x{h}");
+        assert_eq!(texts(&l).contains(&"대설".into()), l.detail != Detail::Dots, "{w}x{h}");
+    }
+    let (f, o) = (Frame { w: 1040, h: 740, scale: 1.0, text: 1.0 }, Options { lunar: false, ..Default::default() });
+    let l = compose(f, &sample::december(), &o, &Rough);
+    assert!(!l.lunar && !texts(&l).contains(&"11.15".into()) && audit(&l, f, &sample::december(), &o, &Rough).is_empty());
+}
+
+#[test]
+fn a_dragged_entry_stays_inside_the_window() {
+    let c = sample::december();
+    for (w, h) in [(180, 140), (320, 560), (620, 500), (1400, 900)] { for scale in [1.0, 1.5, 2.0] { for text in [0.85, 1.6] {
+        let f = Frame { w: (w as f32 * scale) as i32, h: (h as f32 * scale) as i32, scale, text };
+        let l = compose(f, &c, &Options::default(), &Rough);
+        let day = l.days[5].rect;
+        for (x, y) in [(0, 0), (f.w / 2, f.h / 2), (f.w - 1, f.h - 1), (f.w - 1, 0), (-50, f.h + 80)] { for title in ["회의", "부서 전체 분기 실적 발표 및 다음 분기 계획 공유 회의", ""] {
+            let mut l = l.clone();
+            let n = l.shapes.len();
+            l.carry(f, &Rough, title, 3, (x as f32, y as f32), Some(day));
+            let [Shape::Outline { rect, .. }, Shape::Fill { rect: label, .. }, Shape::Text { rect: words, text, px, weight, .. }] = &l.shapes[n..] else { panic!("{:?}", &l.shapes[n..]) };
+            assert_eq!(*rect, day);
+            assert!(label.x >= 0.0 && label.y >= 0.0 && label.right() <= f.w as f32 && label.bottom() <= f.h as f32, "{f:?} {label:?}");
+            assert!(words.x > label.x && words.right() < label.right() && Rough.width(text, *px, *weight) <= words.w + 0.1 && !text.is_empty());
+        } }
+    } } }
+}
+
+#[test]
+fn a_point_between_two_days_belongs_to_one_of_them() {
+    let l = at(620, 500);
+    let (a, b) = (l.days[0].rect, l.days[1].rect);
+    let x = (a.right() + b.x) / 2.0;
+    assert!(l.day_at(x, a.y + 5.0, 0.0).is_none());
+    assert_eq!(l.day_at(x, a.y + 5.0, 2.0).map(|d| d.date), Some(l.days[0].date));
+    assert!(l.day_at(300.0, 5.0, 2.0).is_none() && l.day_at(-9.0, a.y + 5.0, 2.0).is_none());
+}
+
+/// Growing the window by one pixel takes nothing away from any single day.
+#[test]
+fn a_wider_window_keeps_every_day_as_it_was() {
+    let months = [sample::december(), sample::empty(2026, 5, d(2026, 5, 3)), sample::empty(2026, 6, d(2026, 6, 3)), sample::empty(2025, 10, d(2025, 10, 3))];
+    let lost = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| for c in &months { for (scale, text) in [(1.0, 1.0), (1.0, 1.3), (1.25, 1.2), (1.25, 1.3), (1.5, 1.0), (1.75, 1.1), (2.0, 1.25)] {
+        let lost = &lost;
+        s.spawn(move || for h in [300, 420, 500, 740] {
+            let mut last: Vec<(bool, bool, usize)> = Vec::new();
+            let mut px = 0.0;
+            for w in (300.0 * scale) as i32..(1300.0 * scale) as i32 {
+                let l = compose(Frame { w, h: (h as f32 * scale) as i32, scale, text }, c, &Options::default(), &Rough);
+                let has = |p: &Placed, t: &Option<String>| t.as_ref().is_some_and(|t| l.shapes.iter().any(|s| matches!(s, Shape::Text { text, rect, .. } if text == t && rect.x >= p.rect.x && rect.x < p.rect.right() && rect.y == p.rect.y)));
+                let now: Vec<_> = l.days.iter().map(|p| { let i = &c.info[&p.date]; (has(p, &i.lunar), has(p, &i.term), if l.detail == Detail::Dots { 0 } else { p.shown }) }).collect();
+                for (k, (a, b)) in last.iter().zip(&now).enumerate() {
+                    // A title that comes into view may take the place of the lunar date. From five lines on, larger text may cost one.
+                    // Text that grows by a step may push the lunar date aside next to a solar term.
+                    let pushed = l.body_px > px && a.1 && b.1;
+                    if (a.2.min(4) == b.2.min(4) && ((a.0 > b.0 && !pushed) || a.1 > b.1)) || a.2.min(4) > b.2.min(4) { lost.lock().unwrap().push(format!("{:?} width {w} height {h} scale {scale} text {text} body {}: {a:?} → {b:?}", l.days[k].date.ymd(), l.body_px)) }
+                }
+                (last, px) = (now, l.body_px);
+            }
+        });
+    } });
+    let lost = lost.into_inner().unwrap();
+    assert!(lost.is_empty(), "{}\n{}", lost.len(), lost[..lost.len().min(25)].join("\n"));
 }

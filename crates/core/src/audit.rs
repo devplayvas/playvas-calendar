@@ -52,6 +52,7 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
             }
             Shape::Check { rect, .. } => { solid.push((*rect, "check box")); marks.push(*rect); rect }
             Shape::Icon { rect, .. } => { solid.push((*rect, "icon")); rect }
+            Shape::Outline { rect, .. } => rect,
         };
         if rect.w <= 0.0 || rect.h <= 0.0 { bad.push(format!("empty shape {shape:?}")) }
         if !inside(rect, &whole) { bad.push(format!("outside the window {shape:?}")) }
@@ -115,6 +116,15 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
             if signs.len() != d.shown || (total > 0 && d.shown == 0) { bad.push(format!("wrong number of dots {at:?} {} / {}", signs.len(), d.shown)) }
             continue;
         }
+        // Solar term and lunar date, unless the holiday or +n needs the room
+        let info = c.info.get(&d.date);
+        let (term, lunar) = (info.and_then(|i| i.term.as_deref()), info.and_then(|i| i.lunar.as_deref()));
+        let free = !agenda && holiday.is_none() && d.hidden == 0;
+        let on_line = |t: &str, ink| here.iter().any(|w| w.text == t && w.ink == ink);
+        let left = here.iter().find(|w| w.text == label).map_or(0.0, |w| d.rect.right() - w.rect.right() - 17.0 * s);
+        if free && let Some(t) = term && m.width(t, l.body_px, Weight::SemiBold) <= left && !on_line(t, Ink::Accent) { bad.push(format!("solar term missing {at:?}")) }
+        if free && l.lunar && term.is_none() && let Some(t) = lunar && !on_line(t, Ink::Sub) { bad.push(format!("lunar date missing {at:?}")) }
+        if !agenda && !l.lunar && let Some(t) = lunar && on_line(t, Ink::Sub) { bad.push(format!("lunar date without room {at:?}")) }
         // As many entries drawn as counted, with their titles in order
         if d.hidden > 0 && !here.iter().any(|w| w.text == format!("+{}", d.hidden)) { bad.push(format!("+{} missing {at:?}", d.hidden)) }
         let middle = d.rect.x + d.rect.w / 2.0;

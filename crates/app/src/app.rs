@@ -3,7 +3,7 @@
 //! Two windows: `hub` is never shown and owns the notification area icon and the clock,
 //! `calendar` is the visible one. Nothing runs between events, and no picture is kept after it was handed to Windows.
 use crate::{editor, system::*};
-use playvas_calendar_core::{date::Date, holiday, layout::*, place::{self, Area, Edge, Preset}};
+use playvas_calendar_core::{date::Date, holiday, layout::*, lunar, place::{self, Area, Edge, Preset}};
 use playvas_calendar_render::*;
 use playvas_calendar_store::{Entry, Store};
 use std::cell::{Cell, RefCell};
@@ -23,6 +23,10 @@ const SHOW: u32 = WM_APP + 2;
 const MIDNIGHT: usize = 1;
 const MONITORS: usize = 2;
 const DESKTOP: usize = 3;
+/// A dragged entry rests on one of the month buttons.
+const TURN: usize = 4;
+/// `MK_LBUTTON`
+const LEFT_HELD: usize = 1;
 /// Looks at the desktop taken every 60 ms after it came to the front.
 const LOOKS: u32 = 15;
 const TEXT_SIZES: [u32; 5] = [85, 100, 115, 130, 150];
@@ -39,7 +43,12 @@ struct View {
     /// Text size in percent
     text: u32,
     locked: bool,
+    lunar: bool,
+    terms: bool,
 }
+
+/// An entry that is being dragged, with the mouse in window coordinates.
+struct Carry { entry: Entry, at: (i32, i32) }
 
 pub struct App {
     hub: HWND,
@@ -60,6 +69,13 @@ pub struct App {
     layout: RefCell<Option<Layout>>,
     drawn: Cell<(i32, i32)>,
     pressed: RefCell<Option<(Hit, Option<String>)>>,
+    pressed_at: Cell<(i32, i32)>,
+    carry: RefCell<Option<Carry>>,
+    /// The month button under a dragged entry.
+    turning: Cell<Option<Icon>>,
+    /// Months left to turn while the mouse rests there.
+    turns: Cell<u32>,
+    quiet: Cell<bool>,
     /// When the entry window last changed something, in milliseconds since Windows started.
     pub edited: Cell<u64>,
     wheel: Cell<i32>,
@@ -99,7 +115,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> { unsafe {
     let setting = |key: &str| store.setting(key).ok().flatten();
     let number = |key: &str| setting(key).and_then(|v| v.parse::<u32>().ok());
     let (year, month, _) = today.ymd();
-    let view = View { year, month, skip: None, today, theme: number("theme").unwrap_or(0).min(2) as usize, text: number("text").unwrap_or(100).clamp(80, 160), locked: number("locked") == Some(1) };
+    let view = View { year, month, skip: None, today, theme: number("theme").unwrap_or(0).min(2) as usize, text: number("text").unwrap_or(100).clamp(80, 160), locked: number("locked") == Some(1), lunar: number("lunar") != Some(0), terms: number("terms") != Some(0) };
     let saved: Option<Vec<i32>> = setting("place").and_then(|v| v.split(',').map(|n| n.parse().ok()).collect());
 
     let instance = GetModuleHandleW(None)?.into();
@@ -111,7 +127,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> { unsafe {
     let app = Rc::new(App {
         hub, calendar: Default::default(), store: RefCell::new(store), fonts: Fonts::new()?, canvas: Canvas::new()?, tray: Tray::new(hub), view: Cell::new(view),
         wanted: Cell::new((Area { x: 0, y: 0, w: 0, h: 0 }, 96)), dragging: Default::default(), placing: Default::default(), edited: Default::default(), content: RefCell::new(Content { year, month, today, info: HashMap::new(), items: HashMap::new(), spans: Vec::new(), ddays: Vec::new() }),
-        entries: Default::default(), layout: Default::default(), drawn: Default::default(), pressed: Default::default(), wheel: Default::default(), raised: Default::default(), looks: Default::default(),
+        entries: Default::default(), layout: Default::default(), drawn: Default::default(), pressed: Default::default(), pressed_at: Default::default(), carry: Default::default(), turning: Default::default(), turns: Default::default(), quiet: Default::default(), wheel: Default::default(), raised: Default::default(), looks: Default::default(),
         taskbar: RegisterWindowMessageW(w!("TaskbarCreated")),
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
@@ -244,11 +260,15 @@ impl App {
         let (from, to) = (first.add(-7), first.add(100));
         // Not inside the match: the store must be free while the message is open
         let found = self.store.borrow().range(from, to);
-        let found = match found { Ok(f) => f, Err(e) => { message(None, &format!("일정을 읽을 수 없음\n{e}")); return } };
+        let found = match found { Ok(f) => f, Err(e) => { self.cancel(); message(None, &format!("일정을 읽을 수 없음\n{e}")); return } };
         let mut entries: HashMap<Date, Vec<Entry>> = HashMap::new();
         for e in found { entries.entry(e.date).or_default().push(e) }
         let items = entries.iter().map(|(d, l)| (*d, l.iter().map(|e| Item { title: e.line.title.clone(), time: e.line.time, kind: e.line.done.map_or(Kind::Event, |done| Kind::Todo { done }), color: e.color }).collect())).collect();
-        let info = (0..=to.days_since(from)).map(|i| from.add(i)).filter_map(|d| Some((d, DayInfo { holiday: Some(holiday::name_of(d)?), ..Default::default() }))).collect();
+        let info = (0..=to.days_since(from)).map(|i| from.add(i)).map(|d| (d, DayInfo {
+            holiday: holiday::name_of(d),
+            term: lunar::term(d).filter(|_| v.terms).map(Into::into),
+            lunar: lunar::of(d).filter(|_| v.lunar).map(|l| l.to_string()),
+        })).collect();
         *self.content.borrow_mut() = Content { year: v.year, month: v.month, today: v.today, info, items, spans: Vec::new(), ddays: Vec::new() };
         *self.entries.borrow_mut() = entries;
         self.redraw(None);
@@ -260,8 +280,12 @@ impl App {
         let v = self.view.get();
         self.drawn.set((a.w, a.h));
         let frame = Frame { w: a.w, h: a.h, scale: self.scale(), text: v.text as f32 / 100.0 };
-        let options = Options { lunar: false, icons: if v.locked { &[Icon::Lock, Icon::More] } else { &[Icon::Unlock, Icon::More] }, skip: v.skip, ..Default::default() };
-        let l = compose(frame, &self.content.borrow(), &options, &self.fonts);
+        let options = Options { lunar: v.lunar, icons: if v.locked { &[Icon::Lock, Icon::More] } else { &[Icon::Unlock, Icon::More] }, skip: v.skip, ..Default::default() };
+        let mut l = compose(frame, &self.content.borrow(), &options, &self.fonts);
+        if let Some(c) = &*self.carry.borrow() {
+            let to = self.goal(&l, c).map(|p| p.rect);
+            l.carry(frame, &self.fonts, &c.entry.line.title, c.entry.color, (c.at.0 as f32, c.at.1 as f32), to);
+        }
         let done = self.canvas.draw(&l, &self.fonts, &THEMES[v.theme], frame).and_then(|p| self.present(&p, a));
         *self.layout.borrow_mut() = Some(l);
         if let Err(e) = done { eprintln!("drawing failed: {e}") }
@@ -319,6 +343,7 @@ impl App {
         self.redraw(None);
     } }
     fn set_visible(&self, on: bool) { unsafe {
+        if !on { self.cancel() }
         let _ = ShowWindow(self.calendar.get(), if on { SW_SHOWNOACTIVATE } else { SW_HIDE });
         if on { self.follow_desktop() }
     } }
@@ -329,7 +354,7 @@ impl App {
         let r = f(&mut self.store.borrow_mut());
         match r {
             Ok(v) => { self.reload(); Some(v) }
-            Err(e) => { message(None, &format!("저장 실패\n{e}")); None }
+            Err(e) => { self.redraw(None); message(None, &format!("저장 실패\n{e}")); None }
         }
     }
     fn undo(&self, redo: bool) {
@@ -350,6 +375,69 @@ impl App {
         // The click that closed the entry window may have moved the entries under the mouse
         let moved = unsafe { GetTickCount64() }.saturating_sub(self.edited.get()) < 400;
         *self.pressed.borrow_mut() = self.target(x, y).filter(|t| !(moved && matches!(t.0, Hit::Check(..))));
+        self.pressed_at.set((x, y));
+        // An entry can be dragged, also with the mouse outside the window
+        if self.pressed.borrow().as_ref().is_some_and(|p| p.1.is_some()) { unsafe { SetCapture(self.calendar.get()); } }
+    }
+    /// The day a dragged entry would go to.
+    fn goal<'a>(&self, l: &'a Layout, c: &Carry) -> Option<&'a Placed> {
+        l.day_at(c.at.0 as f32 + 0.5, c.at.1 as f32 + 0.5, 2.0 * self.scale()).filter(|p| p.date != c.entry.date)
+    }
+    /// The mouse moved with the button held down.
+    fn drag(&self, x: i32, y: i32) {
+        let mut carry = self.carry.borrow_mut();
+        if let Some(c) = &mut *carry {
+            if c.at == (x, y) { return }
+            c.at = (x, y);
+        } else {
+            let Some((_, Some(id))) = self.pressed.borrow().clone() else { return };
+            let dpi = (self.scale() * 96.0) as u32;
+            let near = |from: i32, to: i32, side| (to - from).abs() < unsafe { GetSystemMetricsForDpi(side, dpi) };
+            let from = self.pressed_at.get();
+            if near(from.0, x, SM_CXDRAG) && near(from.1, y, SM_CYDRAG) { return }
+            let Some(entry) = self.entries.borrow().values().flatten().find(|e| e.id == id).cloned() else { return };
+            *carry = Some(Carry { entry, at: (x, y) });
+        }
+        drop(carry);
+        // Coming back later is not a click any more
+        if self.target(x, y) != *self.pressed.borrow() { self.pressed.take(); }
+        let button = match self.hit(x, y) { Some(Hit::Icon(i @ (Icon::Prev | Icon::Next))) => Some(i), _ => None };
+        if self.turning.replace(button) != button { unsafe {
+            let _ = KillTimer(Some(self.calendar.get()), TURN);
+            self.turns.set(12);
+            if button.is_some() { SetTimer(Some(self.calendar.get()), TURN, 600, None); }
+        } }
+        let day = self.layout.borrow().as_ref().is_some_and(|l| l.day_at(x as f32 + 0.5, y as f32 + 0.5, 2.0 * self.scale()).is_some());
+        unsafe { SetCursor(LoadCursorW(None, if day || button.is_some() { IDC_ARROW } else { IDC_NO }).ok()); }
+        self.redraw(None);
+    }
+    /// Ends dragging and returns the entry with the day it was dropped on.
+    fn drop_carry(&self) -> Option<(Entry, Option<Date>)> {
+        let c = self.carry.take()?;
+        self.turning.set(None);
+        unsafe { let _ = KillTimer(Some(self.calendar.get()), TURN); }
+        let to = self.layout.borrow().as_ref().and_then(|l| self.goal(l, &c)).map(|p| p.date);
+        Some((c.entry, to))
+    }
+    /// Leaves the dragged entry where it was.
+    fn cancel(&self) {
+        self.pressed.take();
+        let dragged = self.drop_carry().is_some();
+        // Not when another window has taken the mouse
+        unsafe { if GetCapture() == self.calendar.get() { let _ = ReleaseCapture(); } }
+        if dragged { self.redraw(None) }
+    }
+    fn release(&self, x: i32, y: i32) {
+        let pressed = self.pressed.take();
+        if let Some(c) = &mut *self.carry.borrow_mut() { c.at = (x, y) }
+        let dropped = self.drop_carry();
+        unsafe { let _ = ReleaseCapture(); }
+        match dropped {
+            Some((e, Some(to))) => { self.change(|s| s.move_to(&e.id, to)); return }
+            Some(_) => self.redraw(None),
+            None => {}
+        }
+        if let Some(p) = pressed && self.target(x, y).as_ref() == Some(&p) { self.click(p.0) }
     }
     fn click(&self, h: Hit) {
         match h {
@@ -401,6 +489,8 @@ impl App {
         sub(m, "크기", 10, &strings(&["작게", "보통", "크게", "전체"]), None);
         sub(m, "글자 크기", 20, &TEXT_SIZES.map(|t| format!("{t}%")), TEXT_SIZES.iter().position(|t| *t == v.text));
         sub(m, "테마", 30, &strings(&THEME_NAMES), Some(v.theme));
+        add(m, 7, "음력", true, v.lunar);
+        add(m, 8, "24절기", true, v.terms);
         line(m);
         add(m, 1, if self.visible() { "달력 숨기기" } else { "달력 표시" }, true, false);
         add(m, 2, "잠금", true, v.locked);
@@ -423,6 +513,15 @@ impl App {
             3 | 4 => self.undo(id == 4),
             5 => if let Err(e) = start_with_windows(!starts_with_windows()) { message(None, &format!("시작 프로그램 변경 실패\n{e}")) },
             6 => if editor::close() { unsafe { let _ = DestroyWindow(self.calendar.get()); let _ = DestroyWindow(self.hub); } },
+            7 | 8 => {
+                let mut v = self.view.get();
+                let (key, on) = if id == 7 { ("lunar", &mut v.lunar) } else { ("terms", &mut v.terms) };
+                *on = !*on;
+                let value = if *on { "1" } else { "0" };
+                self.view.set(v);
+                self.reload();
+                self.save(key, value);
+            }
             10..=13 => {
                 let p = [Preset::Small, Preset::Medium, Preset::Large, Preset::Full][id - 10];
                 self.move_to(place::preset(p, self.place(), &work_areas(), self.scale()));
@@ -524,11 +623,18 @@ unsafe extern "system" fn calendar_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
         WM_EXITSIZEMOVE => { app.dragging.set(false); app.remember_place() }
         WM_DPICHANGED => { if !app.placing.get() { app.move_to(area(&*(l.0 as *const RECT))) } app.redraw(None) }
         WM_LBUTTONDOWN => { let (x, y) = point(l); app.press(x, y) }
-        WM_LBUTTONUP => {
-            let (x, y) = point(l);
-            let pressed = app.pressed.take();
-            if let Some(p) = pressed && app.target(x, y).as_ref() == Some(&p) { app.click(p.0) }
+        WM_LBUTTONUP => { let (x, y) = point(l); app.release(x, y) }
+        WM_MOUSEMOVE => if w.0 & LEFT_HELD != 0 { let (x, y) = point(l); app.drag(x, y) } else { app.cancel() },
+        WM_CAPTURECHANGED => app.cancel(),
+        WM_TIMER if w.0 == TURN => {
+            // The button moves when the name of the month gets longer or shorter
+            let rests = |i| app.carry.borrow().as_ref().is_some_and(|c| app.hit(c.at.0, c.at.1) == Some(Hit::Icon(i)));
+            match app.turning.get().filter(|i| app.turns.get() > 0 && rests(*i)) {
+                Some(i) => { app.turns.set(app.turns.get() - 1); app.turn(if i == Icon::Prev { -1 } else { 1 }, None) }
+                None => { app.turning.set(None); let _ = KillTimer(Some(hwnd), TURN); }
+            }
         }
+        WM_RBUTTONDOWN => { let on = app.carry.borrow().is_some(); app.quiet.set(on); if on { app.cancel() } }
         WM_LBUTTONDBLCLK => {
             let (x, y) = point(l);
             match app.hit(x, y) {
@@ -538,8 +644,10 @@ unsafe extern "system" fn calendar_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                 _ => app.press(x, y),
             }
         }
-        WM_RBUTTONUP => { let (x, y) = point(l); app.menu(app.hit(x, y)) }
-        WM_NCRBUTTONUP => app.menu(None),
+        // The right button that ended dragging opens no menu
+        WM_RBUTTONUP => if !app.quiet.take() { let (x, y) = point(l); app.menu(app.hit(x, y)) },
+        WM_NCRBUTTONDOWN => app.quiet.set(false),
+        WM_NCRBUTTONUP => if !app.quiet.take() { app.menu(None) },
         WM_MOUSEWHEEL => {
             let turned = app.wheel.get() + (w.0 >> 16) as i16 as i32;
             app.wheel.set(turned % 120);
@@ -548,6 +656,7 @@ unsafe extern "system" fn calendar_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                 if w.0 & 0x8 != 0 { app.set_text((app.view.get().text as i32 - steps * 5).max(0) as u32) } else { app.scroll(steps.signum()) }
             }
         }
+        WM_KEYDOWN if w.0 == VK_ESCAPE.0 as usize => app.cancel(),
         WM_KEYDOWN if GetKeyState(VK_CONTROL.0 as i32) < 0 => match VIRTUAL_KEY(w.0 as u16) { VK_Z => app.undo(false), VK_Y => app.undo(true), _ => {} },
         // Alt+F4 hides the calendar, it is closed from the menu
         WM_CLOSE => app.set_visible(false),

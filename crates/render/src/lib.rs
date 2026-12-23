@@ -228,6 +228,11 @@ impl Canvas {
                         rt.DrawLine(p(0.44, 0.70), p(0.76, 0.32), b, line * 1.2, None);
                     }
                 }
+                Shape::Outline { rect, ink: i } => {
+                    let line = (2.0 * f.scale).round();
+                    let r = Rect { x: rect.x + line / 2.0, y: rect.y + line / 2.0, w: rect.w - line, h: rect.h - line };
+                    rt.DrawRoundedRectangle(&round(&r, theme.radius * f.scale), paint(ink(*i), 1.0), line, None);
+                }
                 Shape::Icon { rect: r, icon } => {
                     let glyph = match icon { Icon::Prev => 0xE76B, Icon::Next => 0xE76C, Icon::Search => 0xE721, Icon::Sync => 0xE753, Icon::Lock => 0xE72E, Icon::Unlock => 0xE785, Icon::Settings => 0xE713, Icon::More => 0xE712u16 };
                     let px = match icon { Icon::Prev | Icon::Next => r.h * 0.42, _ => r.h * 0.52 };

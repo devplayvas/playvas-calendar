@@ -48,6 +48,13 @@ foreach ($s in $Steps -split ';') {
     'eshot' { $e = win 'PlayvasCalendarEditor'; if ($e -ne [IntPtr]::Zero) { [D]::Shot($e, "$Folder\$($a[1]).png") } else { 'no editor' } }
     'info' { $r = rect $cal; "calendar $($r.L),$($r.T) $($r.Rr-$r.L)x$($r.B-$r.T) dpi $([D]::GetDpiForWindow($cal)) visible $([D]::IsWindowVisible($cal)) ex 0x$('{0:x}' -f [D]::GetWindowLongW($cal,-20))"; order }
     'click' { [void][D]::PostMessageW($cal, 0x201, [IntPtr]1, (xy ([int]$a[1]) ([int]$a[2]))); [void][D]::PostMessageW($cal, 0x202, [IntPtr]0, (xy ([int]$a[1]) ([int]$a[2]))) }
+    'down' { [void][D]::SendMessageW($cal, 0x201, [IntPtr]1, (xy ([int]$a[1]) ([int]$a[2]))) }
+    'to' { [void][D]::SendMessageW($cal, 0x200, [IntPtr]1, (xy ([int]$a[1]) ([int]$a[2]))) }
+    'up' { [void][D]::SendMessageW($cal, 0x202, [IntPtr]0, (xy ([int]$a[1]) ([int]$a[2]))) }
+    'glide' { # drags to a point in small steps and measures each step including drawing
+      $n, $x, $y = [int[]]$a[1..3]; $t = [Diagnostics.Stopwatch]::StartNew(); $worst = 0
+      for ($i = 1; $i -le $n; $i++) { $k = $t.Elapsed.TotalMilliseconds; [void][D]::SendMessageW($cal, 0x200, [IntPtr]1, (xy ([int]($x * $i / $n)) ([int]($y * $i / $n)))); $worst = [math]::Max($worst, $t.Elapsed.TotalMilliseconds - $k) }
+      "drag: $([math]::Round($t.Elapsed.TotalMilliseconds / $n, 1)) ms on average, $([math]::Round($worst, 1)) ms at most" }
     'double' { [void][D]::PostMessageW($cal, 0x203, [IntPtr]1, (xy ([int]$a[1]) ([int]$a[2]))) }
     'wheel' { [void][D]::PostMessageW($cal, 0x20a, [IntPtr]((([int]$a[1]) -shl 16) -bor [int]$a[2]), [IntPtr]0) }
     'size' { [void][D]::SetWindowPos($cal, [IntPtr]::Zero, 0, 0, [int]$a[1], [int]$a[2], 0x16) }

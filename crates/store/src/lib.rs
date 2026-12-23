@@ -142,6 +142,23 @@ impl Store {
     pub fn set_color(&mut self, id: &str, color: u8) -> Result<bool> { self.edit(id, |e| e.color = color) }
     pub fn remove(&mut self, id: &str) -> Result<bool> { self.edit(id, |e| e.deleted = true) }
 
+    /// Moves an entry to another day: with a time before the first later one, otherwise to the end.
+    pub fn move_to(&mut self, id: &str, date: Date) -> Result<bool> {
+        let Some(before) = self.get(id)?.filter(|e| !e.deleted && e.date != date) else { return Ok(false) };
+        let there = self.range(date, date)?;
+        let later = |e: &Entry| before.line.time.is_some_and(|t| e.line.time.is_some_and(|o| o > t));
+        let at = there.iter().position(later).unwrap_or(there.len());
+        let mut last = at.checked_sub(1).map_or(0, |i| there[i].sort + 1);
+        let mut change = vec![(Some(before.clone()), Entry { date, sort: last, ..before })];
+        // Entries after it make room as far as needed
+        for e in &there[at..] {
+            if e.sort > last { break }
+            last += 1;
+            change.push((Some(e.clone()), Entry { sort: last, ..e.clone() }));
+        }
+        self.apply(change)
+    }
+
     fn edit(&mut self, id: &str, f: impl Fn(&mut Entry)) -> Result<bool> {
         let Some(before) = self.get(id)?.filter(|e| !e.deleted) else { return Ok(false) };
         let mut after = before.clone();
@@ -167,12 +184,12 @@ impl Store {
     }
     pub fn can_undo(&self) -> bool { !self.undo.is_empty() }
     pub fn can_redo(&self) -> bool { !self.redo.is_empty() }
-    /// Takes back the last action and returns the day it was on.
+    /// Takes back the last action and returns the day to look at.
     pub fn undo(&mut self) -> Result<Option<Date>> {
         let Some(change) = self.undo.last().cloned() else { return Ok(None) };
         self.write_all(change.iter().map(|(before, after)| before.clone().unwrap_or(Entry { deleted: true, ..after.clone() })))?;
         self.redo.extend(self.undo.pop());
-        Ok(change.first().map(|c| c.1.date))
+        Ok(change.first().map(|(before, after)| before.as_ref().unwrap_or(after).date))
     }
     pub fn redo(&mut self) -> Result<Option<Date>> {
         let Some(change) = self.redo.last().cloned() else { return Ok(None) };

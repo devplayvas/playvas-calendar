@@ -1,5 +1,5 @@
-# Uses the real mouse and keyboard, so it waits until the user is away and stops as soon as the mouse is moved by someone else.
-param([string]$Folder, [int]$Away = 45, [int]$Wait = 540)
+﻿# Uses the real mouse and keyboard, so it waits until the user is away and stops as soon as the mouse is moved by someone else.
+param([string]$Folder, [int]$Away = 45, [int]$Wait = 540, [switch]$DragOnly)
 . "$Folder\drive.ps1" -Folder $Folder -Steps 'info'
 Add-Type @'
 using System; using System.Runtime.InteropServices;
@@ -19,7 +19,18 @@ public static class H {
   public static void Down() { Same(); mouse_event(2, 0, 0, 0, IntPtr.Zero); System.Threading.Thread.Sleep(40); } public static void Up() { mouse_event(4, 0, 0, 0, IntPtr.Zero); System.Threading.Thread.Sleep(60); }
   public static void Right() { Same(); mouse_event(8, 0, 0, 0, IntPtr.Zero); System.Threading.Thread.Sleep(40); mouse_event(16, 0, 0, 0, IntPtr.Zero); }
   public static void Key(byte v) { Same(); keybd_event(v, 0, 0, IntPtr.Zero); keybd_event(v, 0, 2, IntPtr.Zero); System.Threading.Thread.Sleep(40); }
+  public static void Undo() { Same(); keybd_event(0x11,0,0,IntPtr.Zero); keybd_event(0x5A,0,0,IntPtr.Zero); keybd_event(0x5A,0,2,IntPtr.Zero); keybd_event(0x11,0,2,IntPtr.Zero); System.Threading.Thread.Sleep(60); }
   public static void WinD() { keybd_event(0x5B,0,1,IntPtr.Zero); keybd_event(0x44,0,0,IntPtr.Zero); keybd_event(0x44,0,2,IntPtr.Zero); keybd_event(0x5B,0,3,IntPtr.Zero); System.Threading.Thread.Sleep(1300); }
+  [StructLayout(LayoutKind.Sequential)] struct R { public int L, T, Rr, B; }
+  [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr m); [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetMenuStringW(IntPtr m, uint i, System.Text.StringBuilder s, int n, uint f);
+  [DllImport("user32.dll")] static extern bool GetMenuItemRect(IntPtr h, IntPtr m, uint i, out R r); [DllImport("user32.dll")] static extern uint GetMenuState(IntPtr m, uint i, uint f);
+  // Clicks an item of an open menu and returns whether it was checked before
+  public static bool Pick(IntPtr window, string name) {
+    var m = SendMessageW(window, 0x1E1, IntPtr.Zero, IntPtr.Zero);
+    for (uint i = 0; i < GetMenuItemCount(m); i++) { var s = new System.Text.StringBuilder(80); GetMenuStringW(m, i, s, 80, 0x400); if (s.ToString() != name) continue;
+      R r; GetMenuItemRect(IntPtr.Zero, m, i, out r); bool on = (GetMenuState(m, i, 0x400) & 8) != 0; To((r.L + r.Rr) / 2, (r.T + r.B) / 2); Down(); Up(); return on; }
+    throw new Exception("no menu item " + name);
+  }
   public static IntPtr At(int x, int y) { return WindowFromPoint(new P { x = x, y = y }); }
   public static void Drag(int x, int y, int dx, int dy) { To(x, y); Down(); for (int i = 1; i <= 20; i++) To(x + dx * i / 20, y + dy * i / 20); Up(); }
 }
@@ -32,6 +43,14 @@ $start = rect $cal
 try {
   "on top after Win+D: $([D]::Class([H]::At($start.L + 200, $start.T + 200)))"; order
   if ([H]::At($start.L + 200, $start.T + 200) -ne $cal) { throw 'the calendar is covered' }
+  # Dragging the first entry of a day two days on and a week down, back with Ctrl+Z, and Escape in the middle
+  $cell = ($start.Rr - $start.L) / 7; $x = $start.L + [int]($cell * 2 + 24); $y = $start.T + 174; $far = [int]($cell * 2); $down = 100
+  [D]::Shot($cal, "$Folder\drag0.png"); [H]::Drag($x, $y, $far, $down); Start-Sleep -Milliseconds 300; [D]::Shot($cal, "$Folder\drag1.png")
+  [H]::Undo(); Start-Sleep -Milliseconds 300; [D]::Shot($cal, "$Folder\drag2.png")
+  [H]::To($x, $y); [H]::Down(); for ($i = 1; $i -le 10; $i++) { [H]::To($x + $far * $i / 10, $y + $down * $i / 10) }; [D]::Shot($cal, "$Folder\drag3.png")
+  [H]::Key(0x1B); Start-Sleep -Milliseconds 200; [H]::Up(); Start-Sleep -Milliseconds 200; [D]::Shot($cal, "$Folder\drag4.png")
+  foreach ($k in 0, 1) { [H]::To($start.L + 200, $start.T + 300); [H]::Right(); Start-Sleep -Milliseconds 400; "lunar dates were on: $([H]::Pick((win '#32768'), '음력'))"; Start-Sleep -Milliseconds 300; [D]::Shot($cal, "$Folder\lunar$k.png") }
+  if ($DragOnly) { return }
   size 'before      '
   [H]::Drag($start.Rr - 2, $start.B - 2, -150, 120); size 'corner      '
   $r = rect $cal; [H]::Drag($r.L + 1, $r.T + 200, -100, 0); size 'left edge   '

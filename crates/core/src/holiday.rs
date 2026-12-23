@@ -1,6 +1,6 @@
 //! Public holidays of South Korea, after the Regulations on Holidays of Public Offices (Presidential Decree No. 36290, 2026).
-//! Lunar holidays and substitute holidays are given for the years in the table (2025 to 2040); other years only have the holidays with a fixed date.
-use crate::date::Date;
+//! Lunar holidays and substitute holidays are given for 2025 to 2040; other years only have the holidays with a fixed date.
+use crate::{date::Date, lunar};
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Holiday {
@@ -8,29 +8,11 @@ pub struct Holiday {
     pub name: &'static str,
 }
 
-/// (year, Seollal, Buddha's Birthday, Chuseok) as Gregorian dates.
-/// Two independent sources agree on every row: a table based on Korea Astronomy and Space Science Institute data and the Korean calendar of ICU.
-const LUNAR: &[(i32, (u32, u32), (u32, u32), (u32, u32))] = &[
-    (2025, (1, 29), (5, 5), (10, 6)),
-    (2026, (2, 17), (5, 24), (9, 25)),
-    (2027, (2, 7), (5, 13), (9, 15)),
-    (2028, (1, 27), (5, 2), (10, 3)),
-    (2029, (2, 13), (5, 20), (9, 22)),
-    (2030, (2, 3), (5, 9), (9, 12)),
-    (2031, (1, 23), (5, 28), (10, 1)),
-    (2032, (2, 11), (5, 16), (9, 19)),
-    (2033, (1, 31), (5, 6), (9, 8)),
-    (2034, (2, 19), (5, 25), (9, 27)),
-    (2035, (2, 8), (5, 15), (9, 16)),
-    (2036, (1, 28), (5, 3), (10, 4)),
-    (2037, (2, 15), (5, 22), (9, 24)),
-    (2038, (2, 4), (5, 11), (9, 13)),
-    (2039, (1, 24), (4, 30), (10, 2)),
-    (2040, (2, 12), (5, 18), (9, 21)),
-];
+/// Years with lunar and substitute holidays.
+const KNOWN: std::ops::RangeInclusive<i32> = 2025..=2040;
 
 /// Days set year by year, such as elections and temporary holidays.
-const EXTRA: &[(i32, u32, u32, &str)] = &[(2025, 1, 27, "임시공휴일"), (2025, 6, 3, "대통령선거"), (2026, 6, 3, "지방선거")];
+const EXTRA: &[(i32, u32, u32, &str)] = &[(2025, 1, 27, "임시공휴일"), (2025, 6, 3, "대통령선거"), (2026, 6, 3, "지방선거"), (2028, 4, 12, "국회의원선거")];
 
 pub const SUBSTITUTE: &str = "대체공휴일";
 
@@ -46,7 +28,7 @@ enum Rule {
 
 /// Whether every holiday of the year is known.
 pub fn known(year: i32) -> bool {
-    LUNAR.iter().any(|l| l.0 == year)
+    KNOWN.contains(&year)
 }
 
 pub fn holidays(year: i32) -> Vec<Holiday> {
@@ -66,10 +48,11 @@ pub fn holidays(year: i32) -> Vec<Holiday> {
         groups.push((day(5, 1), vec!["노동절"], Rule::Weekend));
         groups.push((day(7, 17), vec!["제헌절"], Rule::Weekend));
     }
-    if let Some(&(_, seol, buddha, chuseok)) = LUNAR.iter().find(|l| l.0 == year) {
-        groups.push((day(seol.0, seol.1).add(-1), vec!["설날 연휴", "설날", "설날 연휴"], Rule::Sunday));
-        groups.push((day(buddha.0, buddha.1), vec!["부처님오신날"], Rule::Weekend));
-        groups.push((day(chuseok.0, chuseok.1).add(-1), vec!["추석 연휴", "추석", "추석 연휴"], Rule::Sunday));
+    if known(year) {
+        let lunar = |m, d| lunar::date(year, m, d).expect("the lunar table covers these years");
+        groups.push((lunar(1, 1).add(-1), vec!["설날 연휴", "설날", "설날 연휴"], Rule::Sunday));
+        groups.push((lunar(4, 8), vec!["부처님오신날"], Rule::Weekend));
+        groups.push((lunar(8, 15).add(-1), vec!["추석 연휴", "추석", "추석 연휴"], Rule::Sunday));
     }
     for &(_, m, d, name) in EXTRA.iter().filter(|e| e.0 == year) {
         groups.push((day(m, d), vec![name], Rule::None));

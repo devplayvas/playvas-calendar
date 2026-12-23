@@ -166,3 +166,32 @@ fn backups_survive_a_wrong_clock() {
     let names: Vec<_> = std::fs::read_dir(f.0.join("backup")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
     assert!(names.len() == 7 && names.iter().all(|n| n.as_str() < "calendar-20261210.db"), "{names:?}");
 }
+
+#[test]
+fn entries_move_to_another_day() {
+    let f = Folder::new("move");
+    let mut s = f.open();
+    write(&mut s, d(1), &lines("12:00 점심\n☐ 우유\n07:00 운동")).unwrap();
+    write(&mut s, d(2), &lines("09:00 회의\n메모\n18:00 저녁\n끝")).unwrap();
+    let id = |s: &Store, day: u32, title: &str| s.range(d(day), d(day)).unwrap().into_iter().find(|e| e.line.title == title).unwrap().id;
+    let (lunch, milk, run) = (id(&s, 1, "점심"), id(&s, 1, "우유"), id(&s, 1, "운동"));
+    s.set_color(&lunch, 2).unwrap();
+    let (one, two) = (text(&s, 1), text(&s, 2));
+    assert!(!s.move_to(&lunch, d(1)).unwrap() && !s.move_to("none", d(2)).unwrap());
+
+    // Between the times, at the start, at the end, and to an empty day
+    assert!(s.move_to(&lunch, d(2)).unwrap() && s.move_to(&run, d(2)).unwrap() && s.move_to(&milk, d(2)).unwrap());
+    assert_eq!((text(&s, 1).as_str(), text(&s, 2).as_str()), ("", "07:00 운동\n09:00 회의\n메모\n12:00 점심\n18:00 저녁\n끝\n☐ 우유"));
+    let moved = s.range(d(2), d(2)).unwrap();
+    assert!(moved.iter().any(|e| e.id == lunch && e.color == 2), "identity and colour stay");
+    assert!(s.move_to(&lunch, d(5)).unwrap());
+    assert_eq!(text(&s, 5), "12:00 점심");
+
+    // Undo shows the day the entry came back to, redo the day it went to
+    assert_eq!(s.undo().unwrap(), Some(d(2)));
+    for _ in 0..3 { assert_eq!(s.undo().unwrap(), Some(d(1))) }
+    assert_eq!((text(&s, 1), text(&s, 2)), (one, two));
+    assert_eq!(s.redo().unwrap(), Some(d(2)));
+    s.remove(&milk).unwrap();
+    assert!(!s.move_to(&milk, d(9)).unwrap(), "a removed entry stays where it is");
+}

@@ -1,5 +1,5 @@
 //! Made-up entries for tests and previews.
-use crate::{date::Date, holiday, layout::*};
+use crate::{date::Date, holiday, layout::*, lunar};
 use std::collections::HashMap;
 
 pub fn empty(year: i32, month: u32, today: Date) -> Content {
@@ -7,7 +7,7 @@ pub fn empty(year: i32, month: u32, today: Date) -> Content {
     let mut info = HashMap::new();
     for i in -7..70 {
         let d = first.add(i);
-        info.insert(d, DayInfo { holiday: holiday::name_of(d), ..Default::default() });
+        info.insert(d, DayInfo { holiday: holiday::name_of(d), term: lunar::term(d).map(Into::into), lunar: lunar::of(d).map(|l| l.to_string()) });
     }
     Content { year, month, today, info, items: HashMap::new(), spans: Vec::new(), ddays: Vec::new() }
 }
@@ -17,12 +17,6 @@ pub fn december() -> Content {
     let day = |d: i32| Date::new(2026, 12, 1).unwrap().add(d - 1);
     let mut c = empty(2026, 12, day(22));
     c.ddays = vec![("신정".into(), 10), ("제주 여행".into(), 45)];
-    for (d, term) in [(7, "대설"), (22, "동지")] { c.info.get_mut(&day(d)).unwrap().term = Some(term.into()) }
-    for (d, i) in &mut c.info {
-        // 2026-11-09 is 10.1 and 2026-12-09 is 11.1 in the lunar calendar.
-        let (a, b) = (Date::new(2026, 11, 9).unwrap(), Date::new(2026, 12, 9).unwrap());
-        i.lunar = Some(if *d >= b { format!("11.{}", d.days_since(b) + 1) } else { format!("10.{}", d.days_since(a) + 1) });
-    }
     let ev = |time: &str, title: &str, color| Item { title: title.into(), time: time.split_once(':').map(|(h, m)| (h.parse().unwrap(), m.parse().unwrap())), kind: Kind::Event, color };
     let todo = |title: &str, done| Item { title: title.into(), time: None, kind: Kind::Todo { done }, color: 6 };
     for (d, list) in [
@@ -52,7 +46,7 @@ pub fn crowded(year: i32, month: u32, today: Date) -> Content {
             color: (k % 7) as u8,
         }).collect();
         c.items.insert(first.add(i), list);
-        c.info.get_mut(&first.add(i)).unwrap().lunar = Some(format!("{}.{}", 1 + i.rem_euclid(12), 10 + i.rem_euclid(20)));
+        c.info.get_mut(&first.add(i)).unwrap().lunar = Some(format!("윤{}.{}", 1 + i.rem_euclid(12), 10 + i.rem_euclid(20)));
         if i % 15 == 0 { c.info.get_mut(&first.add(i)).unwrap().term = Some("입춘".into()) }
     }
     for (i, (a, len)) in [(-4, 9), (2, 1), (3, 14), (3, 3), (9, 2), (12, 20), (20, 4)].into_iter().enumerate() {

@@ -21,6 +21,10 @@ pub struct Side { pub tasks: Vec<Task>, /// To-dos of days that are over.
 pub enum Spot { Add, /// The row for a new one.
     New, Task(usize), TaskCheck(usize), Late(usize), LateCheck(usize), Memo }
 
+/// Size of its letters at 100%. `text` = that of the calendar, 1 = usual.
+pub fn letters(text: f32) -> f32 { size(12.5, text) }
+fn size(v: f32, text: f32) -> f32 { ((v * text.clamp(0.85, 1.3) * 2.0).round() / 2.0).max(MIN_FONT) }
+
 enum Row { Task(usize), New, Heading(&'static str), Late(usize), Memo(String) }
 
 /// Lines of a text that are not wider than `max`.
@@ -48,8 +52,7 @@ pub fn wrap(m: &dyn Measure, text: &str, px: f32, max: f32) -> Vec<String> {
 
 /// Draws the column. Returns the largest number of rows that can be above the visible ones.
 pub(crate) fn place(pen: &mut Pen, side: &Side, area: Rect, head: f32, s: f32, text: f32) -> usize {
-    let px = |v: f32| ((v * text.clamp(0.85, 1.3) * 2.0).round() / 2.0).max(MIN_FONT) * s;
-    let (body, small) = (px(12.5), px(11.0));
+    let (body, small) = (letters(text) * s, size(11.0, text) * s);
     let pad = (14.0 * s).round();
     let (line, tall) = ((body * 1.95).round(), (body * 1.6).round());
     let head = head.max((body * 2.4).round());
@@ -89,7 +92,11 @@ pub(crate) fn place(pen: &mut Pen, side: &Side, area: Rect, head: f32, s: f32, t
         match r {
             Row::Heading(name) => {
                 pen.text(left, row.y + h - line, line, name, small, Weight::SemiBold, Ink::Sub, false);
-                if *name == "메모" { pen.hits.push((Rect { x: area.x, y: row.y, w: area.w, h: area.bottom() - row.y }, Hit::Side(Spot::Memo))) }
+                if *name == "메모" {
+                    // Where it is written comes first
+                    pen.hits.push((Rect { x: area.x, y, w: area.w, h: area.bottom() - y }, Hit::Side(Spot::Memo)));
+                    pen.hits.push((Rect { x: area.x, w: area.w, ..row }, Hit::Side(Spot::Memo)));
+                }
             }
             Row::Memo(text) => {
                 if y - h == head { pen.hits.push((Rect { x: area.x, y: head, w: area.w, h: area.bottom() - head }, Hit::Side(Spot::Memo))) }

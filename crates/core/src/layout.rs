@@ -234,7 +234,7 @@ impl Layout {
     pub fn button(&self, h: Hit) -> Option<Rect> { self.hits.iter().find(|b| b.1 == h).map(|b| b.0) }
     /// Leaves out the buttons that are only needed with the mouse. The lock stays while it is closed.
     pub fn rest(&mut self) {
-        self.shapes.retain(|s| !matches!(s, Shape::Icon { icon, .. } if !matches!(icon, Icon::Prev | Icon::Next | Icon::Lock)));
+        self.shapes.retain(|s| !matches!(s, Shape::Icon { icon, .. } if !matches!(icon, Icon::Prev | Icon::Next | Icon::Lock | Icon::Add)));
     }
     /// Shows that the mouse is on a day: a frame, and a button for a new entry where the line of the date has room.
     pub fn point_at(&mut self, d: Date, s: f32) {

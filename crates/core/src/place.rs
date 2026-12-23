@@ -77,6 +77,12 @@ pub fn preset(p: Preset, a: Area, work: &[Area], scale: f32) -> Area {
     let keep = |v: i32, len: i32, lo: i32, hi: i32, new: i32| if v - lo <= hi - v - len { v } else { v + len - new };
     inside(Area { x: keep(a.x, a.w, m.x, m.right(), w), y: keep(a.y, a.h, m.y, m.bottom(), h), w, h }, m)
 }
+/// How far a window can grow to the left and to the right. It stays where it is as far as there is room.
+pub fn grow(a: Area, by: i32, work: &[Area]) -> (i32, i32) {
+    let m = home(a, work);
+    let (left, right) = ((a.x - m.x).max(0), (m.right() - a.right()).max(0));
+    if right >= by { (0, by) } else if left >= by { (by, 0) } else { (left.min(by - right), right) }
+}
 /// First start: top right corner of the primary monitor.
 pub fn first(work: &[Area], scale: f32) -> Area {
     let m = work.first().copied().unwrap_or(Area { x: 0, y: 0, w: 1280, h: 720 });

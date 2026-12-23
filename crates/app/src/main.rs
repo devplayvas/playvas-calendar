@@ -11,6 +11,7 @@
 #[cfg(windows)] mod search;
 #[cfg(windows)] mod settings;
 #[cfg(windows)] mod sheet;
+#[cfg(windows)] mod slip;
 #[cfg(windows)] mod system;
 #[cfg(windows)] mod toast;
 

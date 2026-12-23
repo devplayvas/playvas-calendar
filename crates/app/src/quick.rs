@@ -80,15 +80,17 @@ impl Quick {
         let date = l.repeat.as_ref().and_then(|r| r.first(date)).unwrap_or(date);
         let named = |d: Date, year: i32| { let (y, m, k) = d.ymd(); format!("{}{m}월 {k}일 {}", if y == year { String::new() } else { format!("{y}년 ") }, WEEKDAYS[d.weekday() as usize]) };
         let name = |d| named(d, self.today.ymd().0);
-        let mut read = vec![(Icon::Date, match l.span { Some((a, b)) => format!("{} ~ {}", name(a), named(b, a.ymd().0)), None => name(date) })];
+        let aside = app.goes_aside(&q);
+        let mut read = if aside { vec![(Icon::Entries, "할 일 칸".into())] } else { vec![(Icon::Date, match l.span { Some((a, b)) => format!("{} ~ {}", name(a), named(b, a.ymd().0)), None => name(date) })] };
         if let Some((h, m)) = l.time { read.push((Icon::Clock, format!("{h:02}:{m:02}"))) }
         if let Some(r) = &l.repeat { read.push((Icon::Repeat, r.until.map_or(r.to_string(), |d| { let (y, m, k) = d.ymd(); format!("{r} ~ {}{m}/{k}", if d.days_since(date) < 365 { String::new() } else { format!("{y}/") }) }))) }
         if !l.remind.is_empty() { read.push((Icon::Bell, l.remind.iter().map(|m| note::before(*m, if l.time.is_some() { "정각" } else { "당일" })).collect::<Vec<_>>().join(", "))) }
-        if l.done.is_some() { read.push((Icon::Entries, "할 일".into())) }
+        if l.done.is_some() && !aside { read.push((Icon::Entries, "할 일".into())) }
         if l.dday { read.push((Icon::Flag, "D-day".into())) }
         let colors: Vec<(u32, bool)> = PALETTE.iter().enumerate().map(|(i, c)| (*c, i == self.color.get() as usize)).collect();
         // The entries of that day
-        let there = app.store.borrow().range(date, date).unwrap_or_else(|e| { eprintln!("day not read: {e}"); Vec::new() });
+        let there = if aside { Ok(Vec::new()) } else { app.store.borrow().range(date, date) };
+        let there = there.unwrap_or_else(|e| { eprintln!("day not read: {e}"); Vec::new() });
         let minutes = |t: (u8, u8)| t.0 as i32 * 60 + t.1 as i32;
         let apart = |e: &Entry| Some((minutes(e.line.time.filter(|_| e.date == date)?) - minutes(l.time?)).abs()).filter(|n| *n < NEAR);
         // Those that are close are always shown
@@ -115,7 +117,8 @@ impl Quick {
         // First out of the way: a message about a failure is in front then, and the text is kept
         let (date, color) = (q.date.unwrap_or(self.today), self.color.get());
         close(true);
-        if app.add(date, q.line, Some(color)) { KEPT.take(); }
+        if app.goes_aside(&q) { if app.put_aside(&q.line.title, color) { KEPT.take(); } }
+        else if app.add(date, q.line, Some(color)) { KEPT.take(); }
     }
 }
 

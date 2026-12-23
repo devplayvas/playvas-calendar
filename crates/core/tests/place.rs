@@ -67,3 +67,14 @@ fn a_small_window_stands_next_to_its_cell() {
     assert_eq!(at(a(2570, 500, 100, 80), false), (2676, 500));
     assert_eq!(beside(a(10, 10, 50, 50), (5000, 5000), 6, true, &WORK), WORK[0]);
 }
+#[test]
+fn a_window_grows_where_there_is_room() {
+    let work = [Area { x: 0, y: 0, w: 1920, h: 1040 }];
+    let at = |x, w| Area { x, y: 10, w, h: 500 };
+    assert_eq!(grow(at(100, 620), 250, &work), (0, 250));
+    // At the right edge to the left, so that the gap there stays
+    assert_eq!(grow(at(1284, 620), 250, &work), (250, 0));
+    // As far as there is room, and not at all when it fills the monitor
+    assert_eq!(grow(at(100, 1700), 250, &work), (100, 120));
+    assert_eq!(grow(at(0, 1920), 250, &work), (0, 0));
+}

@@ -25,7 +25,8 @@ pub enum Act {
     Duties(bool), /// Uses the order that was typed, for all days or from today on.
     Order { all: bool }, /// Today has this place in the order.
     Align(usize), DutyColor(String, u8),
-    Remind(bool), Again(u32),
+    Remind(bool), Again(u32), /// The column next to the days
+    Todos(bool),
     /// The wheel turns by weeks, not by months.
     ByWeeks(bool), /// Pictures of the screen show nothing of the calendar.
     Shield(bool), /// One click on an empty place of a day is enough for a new entry.
@@ -63,7 +64,7 @@ pub struct State {
     pub duties: Duties, pub duties_on: bool,
     /// The order in the text control can be used: for all days, from today on.
     pub usable: (bool, bool),
-    pub remind: bool, pub again: u32,
+    pub remind: bool, pub again: u32, pub todos: bool,
     pub shield: bool, pub by_weeks: bool, pub one_click: bool, pub peek: bool, pub tray_date: bool, pub tray_opens: bool,
     /// The key of each of `HOTKEYS`, and whether another program has it.
     pub keys: [(Option<Key>, bool); 4],
@@ -113,6 +114,7 @@ pub fn page(s: &State, page: usize) -> Vec<Group<Act>> {
         ])],
         2 => vec![group("", vec![
             row("기본 색", palette(s.color, &Act::Color)),
+            row("할 일 칸", on(s.todos, Act::Todos(!s.todos))),
             row("알림", on(s.remind, Act::Remind(!s.remind))),
             row("다시 알림", choice(AGAIN.map(|n| (if n == 60 { "1시간".into() } else { format!("{n}분") }, n)), s.again, Act::Again)),
         ])],

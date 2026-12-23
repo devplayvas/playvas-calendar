@@ -31,6 +31,11 @@ A free and open-source desktop calendar for Windows 10 and 11.
 | **Repeating entries** | `매주 수 21:00 기타` repeats every Wednesday. Daily, weekly, monthly, yearly and lunar rules, with public holidays kept, left out or moved to the next working day. A change applies to one day, to all later days, or to all |
 | **Several days** | `12/28~12/31 휴가` is drawn as one bar across the days. Dragging over empty days creates one, dragging its ends changes the days |
 | **Reminders** | `30분 전 알림` shows a Windows notification with buttons to be reminded again or to check off a to-do. Reminders missed while the computer was off are shown together afterwards |
+| **Details** | `Ctrl+D` or the arrow at the end of a line opens a window for the end time, place, link, memo, symbol and colour of an entry. A large calendar shows the place and the first line of the memo in the day |
+| **To-dos without a day** | A column next to the days, with a memo below. A to-do is dragged onto a day once it is planned. Unfinished ones of past days are listed there too. The window grows by the width of the column, so the days keep their size |
+| **Copies** | Dragging with Ctrl copies an entry to another day |
+| **Trash** | Removed entries can be restored for 30 days |
+| **Import and export** | Reads and writes iCalendar (`.ics`) and CSV files. The number of new entries, the days they cover and everything that cannot be taken over are shown first. Reading the same file again adds nothing twice, and one undo takes all of it back |
 | **Days left** | `D-day 제주 여행` shows the days that are left next to the month. A click on it goes to the day |
 | **Shift work** | An order such as `주간 주간 야간 야간 비번 휴무` or `DDEENNOO` is repeated over all days, with a colour for each shift. A new order can apply from today on and leaves the past as it was |
 | **Search** | Finds entries by any part of the title and by initial consonants (`ㅎㅅ` finds `헬스`), separately for appointments, to-dos and counted days. The chosen one is shown in the calendar |
@@ -76,10 +81,10 @@ The program is a single file, `PlayvasCalendar.exe`. `--data <folder>` keeps the
 
 | Folder | Contents |
 |---|---|
-| `crates/core` | Dates, holidays, lunar dates, rules for repeating entries and shifts, the text of an entry, matching for the search, the themes and how they follow the wallpaper, layout of the calendar, the search and the settings, and the audit that checks layouts for overlaps, cut text and missing entries |
-| `crates/store` | Entries and settings, search, undo, backups |
+| `crates/core` | Dates, holidays, lunar dates, rules for repeating entries and shifts, the text of an entry, matching for the search, the themes and how they follow the wallpaper, iCalendar and CSV files, layout of the calendar, the search and the settings, and the audit that checks layouts for overlaps, cut text and missing entries |
+| `crates/store` | Entries, to-dos and settings, search, undo, the trash, backups, taking in and giving out files |
 | `crates/render` | Direct2D drawing |
-| `crates/app` | The desktop window, the windows for entries, search and settings, notifications and the notification area icon |
+| `crates/app` | The desktop window, the windows for entries, their details, search and settings, notifications and the notification area icon |
 | `crates/preview` | Command-line tool that renders and checks sizes |
 
 ## License

@@ -6,6 +6,8 @@
 #[cfg(windows)] mod fetch;
 #[cfg(windows)] mod files;
 #[cfg(windows)] mod looks;
+#[cfg(windows)] mod maker;
+#[cfg(windows)] mod mine;
 #[cfg(windows)] mod months;
 #[cfg(windows)] mod peek;
 #[cfg(windows)] mod quick;

@@ -116,28 +116,36 @@ pub fn dress_as(mut t: Theme, c: Choice, seen: Option<&Seen>) -> Theme {
     t
 }
 
-/// The same theme with as little change to the lightness of its colours as readable text needs, also over a desktop of the colours `backs`.
-pub fn readable(mut t: Theme, backs: &[u32]) -> Theme {
+/// The same theme with as little change to the lightness of its colours as readable text needs. Red stays red.
+/// `over` = the darkest and the lightest colour behind a sheet that lets something shine through.
+pub fn readable(mut t: Theme, over: Option<(u32, u32)>) -> Theme {
+    let backs = over.map_or([0, 0], |o| [o.0, o.1]);
     let step = |c: u32, by: f32| look(&[c]).map_or(c, |s| oklch((s.light + by).clamp(0.0, 1.0), s.chroma, s.hue));
-    for on in [&mut t.on_accent, &mut t.on_red] { if *on == 0 { *on = 0xffffff } }
-    for _ in 0..400 {
-        let away = if t.dark() { 0.01 } else { -0.01 };
-        let low = backs.iter().flat_map(|b| contrasts(&t, *b)).filter(|(_, v, least)| v < least).min_by(|a, b| (a.1 / a.2).total_cmp(&(b.1 / b.2)));
+    let by = if t.dark() { 0.01 } else { -0.01 };
+    t.ends = Some(ends(&t));
+    // What cannot be better must not keep the rest from it
+    let mut lost: Vec<String> = Vec::new();
+    for _ in 0..800 {
+        let low = backs.iter().flat_map(|b| contrasts(&t, *b)).filter(|(name, v, least)| v < least && !lost.iter().any(|l| *l == **name)).min_by(|a, b| (a.1 / a.2).total_cmp(&(b.1 / b.2)));
         let Some((name, ..)) = low else { break };
+        let (before, ground) = ((t.sheet.0, t.ink, t.accent, t.red), t.ground);
         if name.starts_with("number of today") {
             let (on, mark) = if name.ends_with("red day") { (&mut t.on_red, t.red) } else { (&mut t.on_accent, t.accent) };
             *on = if contrast(0xffffff, mark) > contrast(0x101010, mark) { 0xffffff } else { 0x101010 };
             if contrast(*on, mark) >= 4.5 { continue }
         }
-        let color = match name.rsplit(' ').next() { Some("secondary") => &mut t.sub, Some("accent") => &mut t.accent, Some("red" | "holiday") => &mut t.red, Some("blue") => &mut t.blue, Some("mark" | "bar") => &mut t.sheet.0, _ => &mut t.ink };
-        let before = *color;
-        *color = step(before, if matches!(name, "mark") { -away } else { away });
+        let color = match name.rsplit(' ').next() { _ if name == "number of today" => Some(&mut t.accent), _ if name.ends_with("red day") => Some(&mut t.red), Some("secondary") => Some(&mut t.sub), Some("accent") => Some(&mut t.accent), Some("red" | "holiday") => Some(&mut t.red), Some("blue") => Some(&mut t.blue), Some("mark" | "bar") => None, _ => Some(&mut t.ink) };
+        let red = name.ends_with("red day") || matches!(name.rsplit(' ').next(), Some("red" | "holiday"));
+        let moved = color.is_some_and(|c| { let new = step(*c, by); let ok = new != *c && (!red || reddish(new)); if ok { *c = new } ok });
         // As far as it goes: now the sheet makes way
-        if *color == before || luminance(before) > 0.97 || luminance(before) < 0.002 || name == "mark" {
-            t.sheet.0 = if name == "mark" { t.sheet.0 } else { step(t.sheet.0, -away) };
-            if let Ground::Shade { colors, .. } = &mut t.ground { for c in colors { *c = step(*c, -away) } }
-            t.ends = Some(ends(&t));
+        if !moved {
+            t.sheet.0 = step(t.sheet.0, -by);
+            if let Ground::Shade { colors, .. } = &mut t.ground { for c in colors { *c = step(*c, -by) } }
         }
+        // The drawings are made of these
+        let same = before == (t.sheet.0, t.ink, t.accent, t.red) && ground == t.ground;
+        if same && !moved { lost.push(name.to_string()) }
+        if !same { t.ends = Some(ends(&t)) }
     }
     t
 }

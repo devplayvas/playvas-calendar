@@ -1,5 +1,5 @@
 //! Content of the settings: what stands on each page, and what a click does.
-use crate::{date::Date, duty::Duties, ics::{Left, Why}, hotkey::{HOTKEYS, Key}, layout::*, panel::{self, Group, Panel, Row, Value}, theme::{PALETTE, SHOWN, THEMES}, tone::{ACCENTS, swatch}, typeface::{self, Chosen, Installed, KINDS, PARTS, Stored}};
+use crate::{date::Date, duty::Duties, ics::{Left, Why}, hotkey::{HOTKEYS, Key}, layout::*, panel::{self, Group, Panel, Row, Value}, theme::{self, PALETTE, SHOWN, THEMES}, tone::{ACCENTS, swatch}, typeface::{self, Chosen, Installed, KINDS, PARTS, Stored}};
 use std::rc::Rc;
 
 pub const PAGES: [(&str, Icon); 11] = [("일반", Icon::Settings), ("테마", Icon::Palette), ("화면", Icon::Screen), ("글꼴", Icon::Letters), ("날짜", Icon::Date), ("일정", Icon::Entries), ("근무", Icon::Duties), ("조작", Icon::Controls), ("자료", Icon::Data), ("휴지통", Icon::Trash), ("정보", Icon::About)];
@@ -30,7 +30,12 @@ pub enum Act {
     Size(usize), Text(u32), MonthText(u32), DayText(u32), BodyText(u32), /// What the typeface is for: 0 = everything, then `PARTS`.
     Part(usize), /// Position in `KINDS`
     Kind(usize), Face(Chosen), Weeks(u32), DimPast(bool), Lunar(u32), Terms(bool), WeekNumbers(bool), Ddays(bool), SaturdayBlue(bool),
-    Theme(usize), /// Colours that suit the desktop
+    Theme(usize), /// One that the user made.
+    Own(String), /// Position in `theme::KINDS`
+    Themes(usize), /// Opens the window in which one is made: empty, with a picture, or with the one that is used.
+    NewTheme, PhotoTheme, EditTheme, /// From a file
+    TakeTheme, DropTheme(String), /// Another one every day.
+    Daily(bool), /// Colours that suit the desktop
     Follow(bool), /// In percent, 0 = as the theme needs it
     Opacity(u32), /// Position in `ACCENTS`
     Accent(Option<usize>),
@@ -100,6 +105,11 @@ pub struct Letters {
 }
 impl Default for Letters { fn default() -> Self { Letters { sizes: [100; 3], chosen: Default::default(), part: 0, kind: 0, search: String::new(), installed: Default::default(), stored: Vec::new() } } }
 
+/// The themes that the user made, with their names.
+#[derive(Clone, Debug, Default)]
+pub struct Themes { pub kind: usize, pub own: Vec<(String, String)>, /// Position of the one that is used.
+    pub worn: Option<usize>, pub daily: bool }
+
 /// Everything the settings show.
 #[derive(Clone, Debug)]
 pub struct State {
@@ -107,7 +117,7 @@ pub struct State {
     pub start: bool, pub visible: bool, pub locked: bool, pub week_start: u32,
     pub text: u32, pub letters: Letters, pub weeks: u32, pub dim_past: bool, /// 0 = off, 1 = the main days, 2 = all
     pub lunar: u32, pub terms: bool, pub week_numbers: bool, pub ddays: bool, pub saturday_blue: bool,
-    pub theme: usize, pub follow: bool, pub accent: Option<usize>,
+    pub theme: usize, pub themes: Themes, pub follow: bool, pub accent: Option<usize>,
     /// As it was chosen (0 = not), as it is, and the lowest that can be chosen.
     pub opacity: u32, pub dense: u32, pub least: u32,
     /// The calendar is dark. These windows follow it.
@@ -152,17 +162,40 @@ pub fn page(s: &State, page: usize) -> Vec<Group<Act>> {
         START => vec![group("", vec![
             row("Windows 시작 시 자동 실행", on(s.start, Act::Start(!s.start))), row("달력 표시", on(s.visible, Act::Visible(!s.visible))), row("잠금", on(s.locked, Act::Locked(!s.locked))), row("화면 캡처 제외", on(s.shield, Act::Shield(!s.shield))),
         ])],
-        LOOKS => vec![group("", vec![
-            row("", Value::Pictures(SHOWN.iter().map(|n| (THEMES[*n].name.to_string(), *n == s.theme, Act::Theme(*n))).collect(), s.desktop)),
-        ])],
-        SCREEN => vec![group("", vec![
-            row("배경 맞춤", Value::Switch(s.follow, follows(s.theme).then_some(Act::Follow(!s.follow)))),
-            row("불투명도", Value::Slider { range: (s.least, 100, 1), now: s.dense, text: format!("{}%", s.dense), does: Act::Opacity, auto: Some(("자동".into(), s.opacity == 0, Act::Opacity(0))) }),
-            row("지난 날", choice([("흐리게".to_string(), true), ("그대로".to_string(), false)], s.dim_past, Act::DimPast)),
-            row("강조색", Value::Colors(ACCENTS.iter().enumerate().map(|(i, h)| (swatch(*h, s.dark), s.accent == Some(i), Act::Accent(Some(i)))).collect(), Some(("자동".into(), s.accent.is_none(), Act::Accent(None))))),
-            row("표시 주", choice(WEEKS.map(|n| (if n == 0 { "자동".into() } else { format!("{n}주") }, n)), s.weeks, Act::Weeks)),
-            row("크기", Value::Buttons(numbered(&SIZE_NAMES).into_iter().map(|(n, i)| (n, Some(Act::Size(i)))).collect())),
-        ])],
+        LOOKS => {
+            let t = &s.themes;
+            let own = theme::KINDS.len() - 1;
+            let shown = |kind: usize| t.kind == 0 || t.kind == kind;
+            let mut all: Vec<_> = SHOWN.iter().enumerate().filter(|(_, n)| shown(theme::KIND[**n])).map(|(i, n)| (i, THEMES[*n].name.to_string(), t.worn.is_none() && *n == s.theme, Act::Theme(*n))).collect();
+            if shown(own) { all.extend(t.own.iter().enumerate().map(|(i, (id, name))| (SHOWN.len() + i, name.clone(), t.worn == Some(i), Act::Own(id.clone())))) }
+            let list = if all.is_empty() { row("내 테마", Value::Text("없음".into())) } else { row("", Value::Pictures(all, s.desktop)) };
+            let key = |name: &str, does| (name.to_string(), panel::Look::Other, does);
+            let mut keys = vec![key("새 테마", Act::NewTheme), key("사진으로 만들기", Act::PhotoTheme), key("가져오기", Act::TakeTheme)];
+            if let Some((id, _)) = t.worn.and_then(|n| t.own.get(n)) {
+                let drop = Act::DropTheme(id.clone());
+                if s.ask.as_ref() == Some(&drop) { keys = vec![("삭제".into(), panel::Look::Warning, drop), key("취소", Act::Ask(None))] }
+                else { keys.extend([key("편집", Act::EditTheme), key("삭제", Act::Ask(Some(drop.into())))]) }
+            }
+            vec![
+                group("", vec![row("", Value::Days(theme::KINDS.iter().enumerate().map(|(i, n)| (n.to_string(), i == t.kind, Act::Themes(i))).collect()))]),
+                group("", vec![list]),
+                group("", vec![row("", Value::Foot(keys, ("매일 바꾸기".into(), t.daily, Act::Daily(!t.daily))))]),
+            ]
+        }
+        SCREEN => {
+            let mut rows = vec![
+                row("지난 날", choice([("흐리게".to_string(), true), ("그대로".to_string(), false)], s.dim_past, Act::DimPast)),
+                row("표시 주", choice(WEEKS.map(|n| (if n == 0 { "자동".into() } else { format!("{n}주") }, n)), s.weeks, Act::Weeks)),
+                row("크기", Value::Buttons(numbered(&SIZE_NAMES).into_iter().map(|(n, i)| (n, Some(Act::Size(i)))).collect())),
+            ];
+            // One that the user made has these of its own
+            if s.themes.worn.is_none() {
+                rows.insert(1, row("강조색", Value::Colors(ACCENTS.iter().enumerate().map(|(i, h)| (swatch(*h, s.dark), s.accent == Some(i), Act::Accent(Some(i)))).collect(), Some(("자동".into(), s.accent.is_none(), Act::Accent(None))))));
+                rows.insert(0, row("불투명도", Value::Slider { range: (s.least, 100, 1), now: s.dense, text: format!("{}%", s.dense), does: Act::Opacity, auto: Some(("자동".into(), s.opacity == 0, Act::Opacity(0))) }));
+                rows.insert(0, row("배경 맞춤", Value::Switch(s.follow, follows(s.theme).then_some(Act::Follow(!s.follow)))));
+            }
+            vec![group("", rows)]
+        }
         LETTERS => {
             let l = &s.letters;
             let size = |name: &str, range, now: u32, does| row(name, Value::Slider { range, now, text: format!("{now}%"), does, auto: None });
@@ -277,5 +310,5 @@ pub fn page(s: &State, page: usize) -> Vec<Group<Act>> {
 pub fn compose(scale: f32, m: &dyn Measure, s: &State, chosen: usize, at: f32) -> Panel<Act> { compose_in((panel::SETTINGS.1 * scale).round(), scale, m, s, chosen, at) }
 /// In a window that is only `h` pixels high.
 pub fn compose_in(h: f32, scale: f32, m: &dyn Measure, s: &State, chosen: usize, at: f32) -> Panel<Act> {
-    panel::settings(h, scale, m, panel::shade(s.dark), &PAGES, chosen, Act::Page, Act::Close, &page(s, chosen), if chosen == LETTERS { (1, 0) } else { (0, 0) }, at)
+    panel::settings(h, scale, m, panel::shade(s.dark), &PAGES, chosen, Act::Page, Act::Close, &page(s, chosen), match chosen { LETTERS => (1, 0), LOOKS => (1, 1), _ => (0, 0) }, at)
 }

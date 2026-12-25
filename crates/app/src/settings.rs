@@ -1,6 +1,6 @@
 //! The settings. Every change takes effect at once.
 use crate::{app::{App, Dress, app}, files, sheet::{self, Field}, system::{message, shield, work_areas}};
-use playvas_calendar_core::{duty, ics::Read, hotkey::Key, panel::{Panel, SETTINGS, TOP}, place::{self, Area}, settings::{self, Act, DUTY, LETTERS, LOOKS, Taken}, typeface::Installed};
+use playvas_calendar_core::{duty, ics::Read, hotkey::Key, panel::{Panel, SETTINGS, TOP}, own::{Base, Cells, Own}, place::{self, Area}, settings::{self, Act, DUTY, LETTERS, LOOKS, Taken}, theme::KINDS, typeface::Installed};
 use playvas_calendar_render::Picture;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -29,7 +29,8 @@ struct Settings {
     /// Position in `SPANS`
     span: Cell<usize>,
     /// Which part a typeface is for, and which kinds are listed.
-    part: Cell<usize>, kind: Cell<usize>,
+    part: Cell<usize>, kind: Cell<usize>, /// Position in `theme::KINDS`
+    themes: Cell<usize>,
     /// The typefaces of the computer, once the list was opened.
     installed: RefCell<Option<Rc<Vec<Installed>>>>,
 }
@@ -46,7 +47,7 @@ pub fn open(app: &App, calendar: Area, scale: f32) -> Result<()> { unsafe {
     let hwnd = sheet::window(CLASS, w!("Playvas Calendar"), WS_EX_APPWINDOW, (work.x + (work.w - w) / 2).max(work.x), (work.y + (work.h - h) / 2).max(work.y), w, h)?;
     let field = Field::new(hwnd, &app.order(), 14.0, scale, field_proc).inspect_err(|_| { let _ = DestroyWindow(hwnd); })?;
     let find = Field::new(hwnd, "", 14.0, scale, field_proc).inspect_err(|_| { let _ = DestroyWindow(hwnd); })?;
-    let s = Rc::new(Settings { hwnd, field, find, scale: Cell::new(scale), page: Default::default(), scrolled: Default::default(), ask: Default::default(), panel: Default::default(), pictures: Default::default(), slide: Default::default(), listens: Default::default(), file: Default::default(), span: Default::default(), part: Default::default(), kind: Default::default(), installed: Default::default() });
+    let s = Rc::new(Settings { hwnd, field, find, scale: Cell::new(scale), page: Default::default(), scrolled: Default::default(), ask: Default::default(), panel: Default::default(), pictures: Default::default(), slide: Default::default(), themes: Default::default(), listens: Default::default(), file: Default::default(), span: Default::default(), part: Default::default(), kind: Default::default(), installed: Default::default() });
     OPEN.with(|o| *o.borrow_mut() = Some(s.clone()));
     s.arrange(app);
     let _ = ShowWindow(hwnd, SW_SHOW);
@@ -65,6 +66,11 @@ pub fn close() {
 }
 /// Size in pixels. A low screen gets a lower window, which can be scrolled.
 fn size(scale: f32, work: Area) -> (i32, i32) { ((SETTINGS.0 * scale).round() as i32, ((SETTINGS.1 * scale).round() as i32).min(work.h)) }
+/// Opens with the themes, or with only those that the user made.
+pub fn show_themes(app: &App, own: bool) {
+    app.settings();
+    if let Some(s) = current() { s.act(app, Act::Page(LOOKS)); s.act(app, Act::Themes(if own { KINDS.len() - 1 } else { 0 })) }
+}
 /// Shows what was changed elsewhere, for example in the menu.
 pub fn refresh(app: &App) { if let Some(s) = current() { s.arrange(app) } }
 /// The entries were changed: a question about the trash was about another list.
@@ -81,6 +87,7 @@ impl Settings {
             (l.part, l.kind, l.search) = (self.part.get(), self.kind.get(), self.find.text());
             l.installed = self.installed.borrow_mut().get_or_insert_with(|| app.fonts.installed().into()).clone();
         }
+        state.themes.kind = self.themes.get();
         state.span = self.span.get();
         state.file = self.file.borrow().as_ref().map(|f| f.1.clone());
         if app.veiled() && let Some(f) = &mut state.file { for l in f.left.iter_mut().chain(&mut f.altered) { l.title = "일정".into() } }
@@ -118,7 +125,7 @@ impl Settings {
             Act::Restore(file) => if asked == Some(Act::Restore(file.clone())) { app.restore(&file); self.field.set(&app.order()) },
             Act::Order { all } => { app.use_order(duty::read(&self.field.text()), all); self.field.set(&app.order()) }
             Act::Import => {
-                let read = match files::ask_open(self.hwnd) {
+                let read = match files::ask_open(self.hwnd, files::Kind::Calendar) {
                     // What was asked before is gone also then
                     Ok(None) => return if current().is_some() { self.arrange(app) },
                     Ok(Some(path)) => files::read(&path).and_then(|r| {
@@ -145,10 +152,25 @@ impl Settings {
             Act::Part(n) => self.part.set(n),
             Act::Kind(n) => { self.kind.set(n); self.scrolled.set(0.0) }
             Act::Face(c) => app.choose_face(self.part.get(), c),
+            Act::Themes(n) => { self.themes.set(n); self.scrolled.set(0.0) }
+            // This window is closed by them
+            Act::NewTheme => return app.make_theme(Own::default(), None, None),
+            Act::EditTheme => if let Some((id, name, own)) = app.worn_own() { return app.make_theme(own, Some((id, name)), None) },
+            Act::PhotoTheme => match self.pick(files::Kind::Picture) {
+                Some(path) => match app.new_photo(&path) {
+                    Ok(photo) => { let file = photo.0.clone(); return app.make_theme(Own { base: Base::Photo, photo: Some(photo), cells: Cells::Cards, ..Own::default() }, None, Some(file)) }
+                    Err(e) => message(Some(self.hwnd), &e),
+                },
+                None => {}
+            },
+            Act::TakeTheme => if let Some(path) = self.pick(files::Kind::Theme) {
+                match app.take_own(&path) { Ok(()) => { self.themes.set(KINDS.len() - 1); self.scrolled.set(0.0) } Err(e) => message(Some(self.hwnd), &e) }
+            },
+            Act::DropTheme(id) => if asked == Some(Act::DropTheme(id.clone())) { app.drop_own(&id) },
             Act::Export { csv } => {
                 let done = match app.export(self.span.get(), csv) {
                     Ok(None) => Err("일정 없음".into()),
-                    Ok(Some((name, text))) => files::ask_save(self.hwnd, &name, csv).map_err(|e| e.to_string()).and_then(|p| p.map_or(Ok(()), |p| files::write(&p, &text).map_err(|e| e.to_string()))).map_err(|e| format!("내보내기 실패\n{e}")),
+                    Ok(Some((name, text))) => files::ask_save(self.hwnd, &name, if csv { files::Kind::Csv } else { files::Kind::Ics }).map_err(|e| e.to_string()).and_then(|p| p.map_or(Ok(()), |p| files::write(&p, &text).map_err(|e| e.to_string()))).map_err(|e| format!("내보내기 실패\n{e}")),
                     Err(e) => Err(format!("일정을 읽을 수 없음\n{e}")),
                 };
                 if let Err(e) = done { message(Some(self.hwnd), &e) }
@@ -162,6 +184,9 @@ impl Settings {
         if listened && self.listens.get().is_none() { app.take_keys() }
         // It may have been closed by a message in between
         if current().is_some() { self.arrange(app) }
+    }
+    fn pick(&self, kind: files::Kind) -> Option<std::path::PathBuf> {
+        match files::ask_open(self.hwnd, kind) { Ok(p) => p.filter(|_| current().is_some()), Err(e) => { message(Some(self.hwnd), &format!("파일을 고를 수 없음\n{e}")); None } }
     }
     /// What the slider means that is being dragged, with the mouse at `x`.
     fn slid(&self, x: f32) -> Option<Act> { Some(self.panel.borrow().as_ref()?.slides().get(self.slide.get()?)?.at(x)) }

@@ -15,10 +15,12 @@ mod change;
 mod decor;
 mod exchange;
 mod look;
+mod own;
 mod todo;
 mod trash;
 pub use change::Scope;
 use decor::Day;
+pub use own::Made;
 pub use exchange::Count;
 pub use look::{Kind, Match};
 pub use todo::Todo;
@@ -453,6 +455,11 @@ impl Store {
             store.db.execute("DELETE FROM snooze", [])?;
             for (key, _) in store.settings()?.iter().filter(|s| keep(&s.0)) { store.db.execute("DELETE FROM setting WHERE key = ?1", [key])?; }
             for (key, value) in self.settings()?.iter().filter(|s| keep(&s.0)) { store.set_setting(key, value)? }
+            // Themes are settings too
+            store.db.execute("DELETE FROM theme", [])?;
+            for (id, name, value, deleted, changed) in self.db.prepare("SELECT id, name, value, deleted, changed FROM theme ORDER BY rowid")?.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?)))?.collect::<Result<Vec<_>>>()? {
+                store.db.execute("INSERT INTO theme (id, name, value, deleted, changed) VALUES (?1, ?2, ?3, ?4, ?5)", params![id, name, value, deleted, changed])?;
+            }
             store.range(Date::from_number(0), Date::from_number(0))?;
             store.db.close().map_err(|e| e.1)?;
             Ok(())
@@ -495,7 +502,7 @@ fn contents(db: &Connection, keep: &impl Fn(&str) -> bool) -> Result<Vec<Vec<rus
     }
     // A copy of an older version has none
     let has = |t: &str| db.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)", [t], |r| r.get::<_, bool>(0));
-    for t in ["decor", "theme"] { if has(t)? { out.extend(all(&format!("SELECT * FROM {t} ORDER BY 1, 2"))?) } }
+    if has("decor")? { out.extend(all("SELECT * FROM decor ORDER BY 1, 2")?) }
     out.extend(all("SELECT key, value FROM setting ORDER BY key")?.into_iter().filter(|r| !matches!(&r[0], rusqlite::types::Value::Text(k) if keep(k))));
     Ok(out)
 }

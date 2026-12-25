@@ -13,7 +13,7 @@ A free and open-source desktop calendar for Windows 10 and 11.
 
 </div>
 
-<img src="docs/images/themes.png" alt="The six themes: Glass, Hanji, Line, Ink, Wall and Celadon">
+<img src="docs/images/themes.png" alt="The 24 themes">
 
 ## Features
 
@@ -43,7 +43,8 @@ A free and open-source desktop calendar for Windows 10 and 11.
 | **Days left** | A D-day shows the days that are left next to the month. A click on it goes to the day |
 | **Shift work** | An order such as `주간 주간 야간 야간 비번 휴무` or `DDEENNOO` is repeated over all days, with a colour for each shift. A new order can apply from today on and leaves the past as it was |
 | **Search** | Finds entries by any part of the title and by initial consonants (`ㅎㅅ` finds `헬스`), separately for appointments, to-dos and counted days. The chosen one is shown in the calendar |
-| **Themes** | Six, each with its own numbers, lines and mark for today. Glass takes its colours from the wallpaper behind it, and Line turns its text dark on a light one. Contrast is computed for the wallpaper, and the sheet gets denser where text would be hard to read. Follows the high contrast mode of Windows |
+| **Themes** | 24, with paper, night skies, blossoms, pixels, frames and more, each with its own lines and mark for today. Drawings stay out of the way of the entries at every size. Glass takes its colours from the wallpaper behind it. Contrast is computed, and the sheet gets denser where text would be hard to read. Another theme every day, if wanted. Follows the high contrast mode of Windows |
+| **Making a theme** | From one colour, two, or a picture of your own, with a pattern, days as lines, a grid or cards, corners, opacity, colours, a mark for today and a decoration. The calendar shows every change at once. Colours that could not be read are moved just as far as needed, and red days stay red. A theme can be written to one file and taken from one |
 | **Typefaces and sizes** | 52 free Korean typefaces and every typeface of the computer, found by name or initial consonants and shown in their own letters. The month, the dates and the entries can each have a typeface and a size of their own. Letters are measured, so that a typeface with large or low letters stays within its line |
 | **Past days** | Dimmed, so that what is still to come stands out. Finished to-dos move behind the others |
 | **Red days** | Saturdays, Sundays and Korean public holidays in red in every theme and at every size, including lunar holidays and substitute holidays from 2025 to 2040 |

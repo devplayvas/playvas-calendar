@@ -54,8 +54,8 @@ foreach ($s in $Steps -split ';') {
   $a = $s.Trim() -split ' ', 4
   switch ($a[0]) {
     'shot' { [D]::Shot($cal, "$Folder\$($a[1]).png") }
-    'on' { # on <s search, g settings, q quick entry, t small calendar of the taskbar, m months, d day under the mouse, e window of a day, l field of the to-dos, p sticker, k looks> shot <name> | click <x> <y> | text <text> | key <code> | wheel <by> | slide <x> <y> <to x> | pull <x> <y> <to x> | carry <x> <y> <to x> <to y>, and for windows with several fields: fill <field> <text> | press <field> <key> | reads
-      $h = win ('PlayvasCalendar' + @{ s = 'Search'; g = 'Settings'; q = 'Quick'; t = 'Corner'; m = 'Months'; d = 'Day'; e = 'Editor'; l = 'Slip'; p = 'Sticker'; k = 'Looks' }[$a[1]]); $b = $s.Trim() -split ' ', 5
+    'on' { # on <s search, g settings, q quick entry, t small calendar of the taskbar, m months, d day under the mouse, e window of a day, l field of the to-dos, p sticker, k looks, h theme maker> shot <name> | click <x> <y> | text <text> | key <code> | wheel <by> | slide <x> <y> <to x> | pull <x> <y> <to x> | carry <x> <y> <to x> <to y>, and for windows with several fields: fill <field> <text> | press <field> <key> | reads
+      $h = win ('PlayvasCalendar' + @{ s = 'Search'; g = 'Settings'; q = 'Quick'; t = 'Corner'; m = 'Months'; d = 'Day'; e = 'Editor'; l = 'Slip'; p = 'Sticker'; k = 'Looks'; h = 'Maker' }[$a[1]]); $b = $s.Trim() -split ' ', 5
       if ($h -eq [IntPtr]::Zero) { "no window $($a[1])"; break }
       $f = [D]::FindWindowExW($h, [IntPtr]::Zero, 'EDIT', [NullString]::Value)
       switch ($b[2]) {

@@ -89,6 +89,7 @@ impl<'a, A: Clone> Pen<'a, A> {
             Look::Chosen => (c.tint, Some(c.accent), c.ink, Weight::SemiBold),
             Look::Other => (c.chip, None, c.ink, Weight::Regular),
             Look::Warning => (c.red, None, c.on_red, Weight::SemiBold),
+            Look::Main => (c.accent, None, c.on_accent, Weight::SemiBold),
         };
         self.fill(rect, back, 4.0);
         if let Some(line) = line { self.frame(rect, line, 1.0) }
@@ -137,8 +138,29 @@ impl<'a, A: Clone> Pen<'a, A> {
         self.fill(Rect { x: right - w - self.px(3.0), y: top + ((room - h) * at / most).round(), w, h }, self.c.edge, 2.0);
     }
 }
-#[derive(Clone, Copy, PartialEq)]
-pub enum Look { Chosen, Other, Warning }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Look { Chosen, Other, Warning, /// What most will want to do.
+    Main }
+
+/// Names next to each other, one of which is chosen. Returns where they end.
+pub(crate) fn segments<A: Clone>(p: &mut Pen<A>, x: f32, y: f32, back: u32, all: &[(&str, bool, A)]) -> f32 {
+    let (h, inset, gap) = (p.px(25.0), p.px(2.0), p.px(11.0));
+    let wide: Vec<f32> = all.iter().map(|a| (p.wide(a.0, SMALL, Weight::SemiBold) + gap * 2.0).ceil()).collect();
+    p.fill(Rect { x, y, w: wide.iter().sum::<f32>() + inset * 2.0, h }, back, 4.0);
+    let mut at = x + inset;
+    for ((name, on, does), w) in all.iter().zip(wide) {
+        let r = Rect { x: at, y: y + inset, w, h: h - inset * 2.0 };
+        if *on { p.fill(r, p.c.accent, 3.0) }
+        centred(p, r, name, SMALL, if *on { Weight::SemiBold } else { Weight::Regular }, if *on { p.c.on_accent } else { p.c.ink });
+        p.hits.push((r, does.clone()));
+        at += w;
+    }
+    at + inset
+}
+pub(crate) fn centred<A: Clone>(p: &mut Pen<A>, r: Rect, text: &str, size: f32, weight: Weight, ink: u32) {
+    let w = p.wide(text, size, weight);
+    p.text(r.x + ((r.w - w) / 2.0).max(0.0), r.y, r.h, text, size, weight, ink, r.w);
+}
 
 /// What stands to the right of a name in the settings.
 #[derive(Clone, Debug)]
@@ -158,8 +180,10 @@ pub enum Value<A> {
     Colors(Vec<(u32, bool, A)>, Option<(String, bool, A)>),
     /// A value with its name, and the same button.
     Slider { range: Range3, now: u32, text: String, does: fn(u32) -> A, auto: Option<(String, bool, A)> },
-    /// Pictures with their names, on this colour.
-    Pictures(Vec<(String, bool, A)>, u32),
+    /// Pictures by their number, with their names, on this colour.
+    Pictures(Vec<(usize, String, bool, A)>, u32),
+    /// Buttons on the left, and a switch with its name on the right.
+    Foot(Vec<(String, Look, A)>, (String, bool, A)),
     /// Keys that are pressed together. `waits` = the next ones that are pressed are taken, and `off` leaves it without any.
     Key { name: String, taken: bool, waits: bool, does: A, off: A },
     /// The text control, as wide as the name leaves room.
@@ -256,16 +280,27 @@ fn rows<A: Clone>(p: &mut Pen<A>, groups: &[Group<A>], mut y: f32, (left, right)
                     Value::Pictures(all, back) => {
                         let gap = (right - left - pw * ACROSS as f32) / (ACROSS - 1) as f32;
                         let inner = p.px(PICTURE.2);
-                        for (i, (name, on, does)) in all.iter().enumerate() {
+                        for (i, (n, name, on, does)) in all.iter().enumerate() {
                             let rect = Rect { x: (left + (pw + gap) * (i % ACROSS) as f32).round(), y: y + (ph + name_h + p.px(4.0)) * (i / ACROSS) as f32, w: pw, h: ph };
                             p.fill(rect, *back, 6.0);
-                            p.out.push(Shape::Picture { rect: Rect { x: rect.x + inner, y: rect.y + inner, w: rect.w - inner * 2.0, h: rect.h - inner * 2.0 }, n: i });
+                            p.out.push(Shape::Picture { rect: Rect { x: rect.x + inner, y: rect.y + inner, w: rect.w - inner * 2.0, h: rect.h - inner * 2.0 }, n: *n });
                             if *on { p.out.push(Shape::Outline { rect, ink: Ink::Rgb(c.accent), line: p.px(2.0), radius: 6.0 * s }) }
                             let weight = if *on { Weight::SemiBold } else { Weight::Regular };
-                            let nw = p.wide(name, SMALL, weight);
+                            let nw = p.wide(name, SMALL, weight).min(pw);
                             p.text(rect.x + ((pw - nw) / 2.0).round(), rect.bottom(), name_h, name, SMALL, weight, c.ink, nw + 0.5);
                             p.hits.push((Rect { h: ph + name_h, ..rect }, does.clone()));
                         }
+                    }
+                    Value::Foot(all, (name, on, does)) => {
+                        let mut at = left;
+                        for (name, look, does) in all {
+                            let w = (p.wide(name, SMALL, Weight::SemiBold) + p.px(9.0) * 2.0).ceil();
+                            p.chip(Rect { x: at, y: y + p.px(5.0), w, h: p.px(23.0) }, name, *look, Some(does.clone()));
+                            at += w + p.px(6.0);
+                        }
+                        p.switch(right, y, tall, *on, Some(does.clone()));
+                        let nw = p.wide(name, BODY, Weight::Regular);
+                        p.text(right - p.px(40.0) - nw, y, tall, name, BODY, Weight::Regular, c.ink, nw + 0.5);
                     }
                     Value::Field => {
                         let from = left + p.px(92.0);

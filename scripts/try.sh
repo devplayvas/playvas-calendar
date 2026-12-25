@@ -7,7 +7,7 @@ T="$(wslpath "$(cmd.exe /c 'echo %TEMP%' 2>/dev/null | tr -d '\r')")/playvas-cal
 cp scripts/drive.ps1 "$T/"
 run() { powershell.exe -NoProfile -ExecutionPolicy Bypass "$@" 2>&1 | tr -d '\r'; }
 drive() { if [ -n "${ASIDE:-}" ]; then cp scripts/aside.ps1 "$T/"; printf '%s' "$1" > "$T/steps.txt"
-    run -File "$W\\aside.ps1" -Line "cmd /c powershell -NoProfile -ExecutionPolicy Bypass -Command \"& '$W\\drive.ps1' -Folder '$W' -Steps (Get-Content -Raw '$W\\steps.txt')\" > \"$W\\said.txt\" 2>&1" -Out "$W\\said.txt"; return; fi
+    run -File "$W\\aside.ps1" -Line "cmd /c powershell -NoProfile -ExecutionPolicy Bypass -Command \"& '$W\\drive.ps1' -Folder '$W' -Steps (Get-Content -Raw -Encoding UTF8 '$W\\steps.txt')\" > \"$W\\said.txt\" 2>&1" -Out "$W\\said.txt"; return; fi
   run -File "$W\\drive.ps1" -Folder "$W" -Steps "$1"; }
 case "$1" in
   start) cp target/publish/x86_64-pc-windows-msvc/release/PlayvasCalendar.exe "$T/"

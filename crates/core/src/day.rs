@@ -1,5 +1,5 @@
 //! The window of a day: its entries, and below them one that is written or changed. The lists that open below a button are drawn in the same window.
-use crate::{date::Date, form::*, holiday, layout::*, more::{self, Sign}, panel::{self, BODY, Entry, Look, Panel, Pen, SMALL, Shade}, repeat::{Holidays, On, Repeat, WORKDAYS}, style::{self, COLORS, Decor, Every, PARTS, STICKERS, Size, Style, Worn}, theme::{TEXT, Theme, contrast}};
+use crate::{date::Date, form::*, holiday, layout::*, more::{self, Sign}, panel::{self, BODY, Entry, Look, Panel, Pen, SMALL, Shade, centred, segments}, repeat::{Holidays, On, Repeat, WORKDAYS}, style::{self, COLORS, Decor, Every, PARTS, STICKERS, Size, Style, Worn}, theme::{TEXT, Theme, contrast}};
 
 pub const WIDTH: f32 = 360.0;
 /// Entries that are visible at once.
@@ -42,25 +42,6 @@ const LINE: f32 = 30.0;
 pub const ROW: f32 = 27.0;
 
 type P<'a> = Pen<'a, Do>;
-/// Names next to each other, one of which is chosen. Returns where they end.
-fn segments(p: &mut P, x: f32, y: f32, back: u32, all: &[(&str, bool, Do)]) -> f32 {
-    let (h, inset, gap) = (p.px(25.0), p.px(2.0), p.px(11.0));
-    let wide: Vec<f32> = all.iter().map(|a| (p.wide(a.0, SMALL, Weight::SemiBold) + gap * 2.0).ceil()).collect();
-    p.fill(Rect { x, y, w: wide.iter().sum::<f32>() + inset * 2.0, h }, back, 4.0);
-    let mut at = x + inset;
-    for ((name, on, does), w) in all.iter().zip(wide) {
-        let r = Rect { x: at, y: y + inset, w, h: h - inset * 2.0 };
-        if *on { p.fill(r, p.c.accent, 3.0) }
-        centred(p, r, name, SMALL, if *on { Weight::SemiBold } else { Weight::Regular }, if *on { p.c.on_accent } else { p.c.ink });
-        p.hits.push((r, *does));
-        at += w;
-    }
-    at + inset
-}
-fn centred(p: &mut P, r: Rect, text: &str, size: f32, weight: Weight, ink: u32) {
-    let w = p.wide(text, size, weight);
-    p.text(r.x + ((r.w - w) / 2.0).max(0.0), r.y, r.h, text, size, weight, ink, r.w);
-}
 /// A button as wide as its text. Returns where it ends.
 #[allow(clippy::too_many_arguments)]
 fn key(p: &mut P, x: f32, y: f32, back: u32, icon: Option<Icon>, name: &str, open: bool, does: Option<Do>, end: f32) -> f32 {
@@ -255,7 +236,7 @@ fn draw(s: f32, m: &dyn Measure, c: &'static Shade, f: &Form, a: &Around, most: 
     let big = |p: &mut P, right: f32, name: &str, look: Look, does: Option<Do>| {
         let wide = (p.wide(name, SMALL, Weight::SemiBold) + p.px(14.0) * 2.0).ceil();
         let r = Rect { x: right - wide, y: y + p.px(8.0), w: wide, h: p.px(27.0) };
-        let (back, ink) = match look { _ if does.is_none() => (c.raise, c.off), Look::Chosen => (c.accent, c.on_accent), Look::Other => (c.raise, c.ink), Look::Warning => (c.red, c.on_red) };
+        let (back, ink) = match look { _ if does.is_none() => (c.raise, c.off), Look::Chosen | Look::Main => (c.accent, c.on_accent), Look::Other => (c.raise, c.ink), Look::Warning => (c.red, c.on_red) };
         p.fill(r, back, 4.0);
         centred(p, r, name, SMALL, if look == Look::Other { Weight::Regular } else { Weight::SemiBold }, ink);
         if let Some(d) = does { p.hits.push((r, d)) }

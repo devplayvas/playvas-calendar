@@ -1,6 +1,6 @@
 //! Draws a layout with Direct2D on the CPU. No graphics device is created, which keeps memory use low.
 #![cfg(windows)]
-use playvas_calendar_core::{art::{self, Art, Ground, Piece, Scene, Seg}, layout::*, more::Sign, panel::PICTURE, style::Wash, typeface::{BODY, DAY, Installed, MONTH, Sample}, theme::{FADED, MARKS, OWN, TEXT, Face, Family, PALETTE, SHADOW, SHOWN, THEMES, Theme}};
+use playvas_calendar_core::{art::{self, Art, Ground, Piece, Scene, Seg}, layout::*, more::Sign, panel::PICTURE, style::Wash, typeface::{BODY, DAY, Installed, MONTH, Sample}, theme::{FADED, MARKS, OWN, TEXT, Face, Family, PALETTE, SHADOW, THEMES, Theme}};
 use std::{cell::RefCell, collections::{HashMap, HashSet}, path::{Path, PathBuf}};
 use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
 use windows::Win32::Graphics::{Direct2D::{Common::*, *}, DirectWrite::*, Dxgi::Common::*, Imaging::*};
@@ -325,6 +325,21 @@ fn cut(bitmap: &IWICBitmap, w: u32, h: u32, radius: f32) -> Result<()> { unsafe 
     Ok(())
 } }
 impl Picture {
+    /// Changes every pixel, as blue, green, red and opacity.
+    fn each(&self, f: impl Fn(&mut [u8; 4])) -> Result<()> { unsafe {
+        let lock = self.bitmap.Lock(&WICRect { X: 0, Y: 0, Width: self.w as i32, Height: self.h as i32 }, WICBitmapLockWrite.0 as u32)?;
+        let stride = lock.GetStride()? as usize;
+        let (mut size, mut data) = (0u32, std::ptr::null_mut());
+        lock.GetDataPointer(&mut size, &mut data)?;
+        for row in std::slice::from_raw_parts_mut(data, size as usize).chunks_mut(stride) { let wide = row.len().min(self.w as usize * 4); for p in row[..wide].as_chunks_mut::<4>().0 { f(p) } }
+        Ok(())
+    } }
+    /// Colours of `n` times `n` places spread over it.
+    pub fn sample(&self, n: u32) -> Result<Vec<u32>> {
+        let mut bytes = vec![0u8; (self.w * self.h * 4) as usize];
+        self.copy_to(&mut bytes)?;
+        Ok((0..n * n).map(|i| { let at = ((i / n * self.h / n) * self.w + i % n * self.w / n) as usize * 4; u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], 0]) }).collect())
+    }
     /// Premultiplied BGRA, top row first. `out` holds `w * h * 4` bytes.
     pub fn copy_to(&self, out: &mut [u8]) -> Result<()> { unsafe { self.bitmap.CopyPixels(std::ptr::null(), self.w * 4, out) } }
 }
@@ -581,15 +596,17 @@ impl Canvas {
         if scene { cut(&bitmap, w, h, theme.look.radius * scale)? }
         Ok(Picture { w, h, bitmap })
     } }
-    /// The picture that a theme with one has, as large as it is read.
-    pub fn set_photo(&self, photo: Option<Picture>) { self.photo.replace(photo); }
+    /// The picture that a theme with one has, as large as it is read. Returns the one before.
+    pub fn set_photo(&self, photo: Option<Picture>) -> Option<Picture> { self.photo.replace(photo) }
+    pub fn has_photo(&self) -> bool { self.photo.borrow().is_some() }
     /// Reads a picture, at most so large, and turned as the camera was held.
     pub fn load(&self, path: &Path, most: u32) -> Result<Picture> { unsafe {
         let decoder = self.wic.CreateDecoderFromFilename(&HSTRING::from(path.as_os_str()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
         let frame = decoder.GetFrame(0)?;
         let (mut w, mut h) = (0, 0);
         frame.GetSize(&mut w, &mut h)?;
-        if w == 0 || h == 0 { return Err(Error::empty()) }
+        // More than that takes long to read, however small the file is
+        if w == 0 || h == 0 || w as u64 * h as u64 > 200_000_000 { return Err(Error::new(HRESULT(0x80070057u32 as i32), "사진이 너무 큼")) }
         let by = (most as f32 / w.max(h) as f32).min(1.0);
         let (w, h) = ((w as f32 * by).round().max(1.0) as u32, (h as f32 * by).round().max(1.0) as u32);
         let scaler = self.wic.CreateBitmapScaler()?;
@@ -598,12 +615,35 @@ impl Canvas {
         plain.Initialize(&scaler, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
         let turned = frame.GetMetadataQueryReader().ok().and_then(|m| { let mut v = Default::default(); m.GetMetadataByName(w!("System.Photo.Orientation"), &mut v).ok()?; u16::try_from(&v).ok() });
         let bitmap = match turned {
-            Some(k @ (3 | 6 | 8)) => { let r = self.wic.CreateBitmapFlipRotator()?; r.Initialize(&plain, match k { 3 => WICBitmapTransformRotate180, 6 => WICBitmapTransformRotate90, _ => WICBitmapTransformRotate270 })?; self.wic.CreateBitmapFromSource(&r, WICBitmapCacheOnLoad)? }
+            // Turned from memory: from the file every row would be read again and again
+            Some(k @ (3 | 6 | 8)) => { let r = self.wic.CreateBitmapFlipRotator()?; r.Initialize(&self.wic.CreateBitmapFromSource(&plain, WICBitmapCacheOnLoad)?, match k { 3 => WICBitmapTransformRotate180, 6 => WICBitmapTransformRotate90, _ => WICBitmapTransformRotate270 })?; self.wic.CreateBitmapFromSource(&r, WICBitmapCacheOnLoad)? }
             _ => self.wic.CreateBitmapFromSource(&plain, WICBitmapCacheOnLoad)?,
         };
         let (mut w, mut h) = (0, 0);
         bitmap.GetSize(&mut w, &mut h)?;
-        Ok(Picture { w, h, bitmap })
+        let p = Picture { w, h, bitmap };
+        // What is transparent becomes white
+        p.each(|b| { let a = 255 - b[3]; for c in b { *c = c.saturating_add(a) } })?;
+        Ok(p)
+    } }
+    /// Writes a picture as a photograph.
+    pub fn save_photo(&self, p: &Picture, path: &Path) -> Result<()> { unsafe {
+        let st = self.wic.CreateStream()?;
+        st.InitializeFromFilename(&HSTRING::from(path.as_os_str()), GENERIC_WRITE.0)?;
+        let e = self.wic.CreateEncoder(&GUID_ContainerFormatJpeg, std::ptr::null())?;
+        e.Initialize(&st, WICBitmapEncoderNoCache)?;
+        let mut frame = None;
+        e.CreateNewFrame(&mut frame, std::ptr::null_mut())?;
+        let frame = frame.ok_or_else(Error::empty)?;
+        frame.Initialize(None)?;
+        frame.SetSize(p.w, p.h)?;
+        let mut kind = GUID_WICPixelFormat24bppBGR;
+        frame.SetPixelFormat(&mut kind)?;
+        let plain = self.wic.CreateFormatConverter()?;
+        plain.Initialize(&p.bitmap, &kind, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+        frame.WriteSource(&plain, std::ptr::null())?;
+        frame.Commit()?;
+        e.Commit()
     } }
     fn ground(&self, rt: &ID2D1RenderTarget, theme: &Theme, r: &Rect, sheet: &ID2D1SolidColorBrush) -> Result<()> { unsafe {
         let whole = D2D_RECT_F { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() };
@@ -765,17 +805,14 @@ impl Canvas {
         Ok(Small { real: (w as f32, h as f32), w: small.0, h: small.1, colors: bytes.as_chunks::<4>().0.iter().map(|p| u32::from_le_bytes(*p) & 0xffffff).collect() })
     } }
 
-    /// The calendar in every theme, for the settings.
-    pub fn small_calendars(&self, fonts: &Fonts, c: &Content, scale: f32, look: impl Fn(usize) -> (Theme, Options)) -> Vec<Picture> {
+    /// The calendar in a theme, for the settings.
+    pub fn small_calendar(&self, fonts: &Fonts, c: &Content, scale: f32, theme: &Theme, o: &Options) -> Result<Picture> {
         let size = |v: f32| (v * scale).round() - (PICTURE.2 * scale).round() * 2.0;
         let (w, h) = (size(PICTURE.0), size(PICTURE.1));
         // Drawn twice as large, so that it is a calendar with dots and not a tiny window
         let frame = Frame { w: (w * 2.0) as i32, h: (h * 2.0) as i32, scale, text: 1.0 };
-        SHOWN.iter().map_while(|n| {
-            let (theme, o) = look(*n);
-            let l = compose(frame, c, &Options { icons: &[], weeks: None, skip: None, sizes: Sizes::default(), ..o }, &fonts.of(&theme));
-            self.draw(&l, fonts, &theme, frame).and_then(|p| self.resized(&p, w as u32, h as u32)).inspect_err(|e| eprintln!("small calendar: {e}")).ok()
-        }).collect()
+        let l = compose(frame, c, &Options { icons: &[], weeks: None, skip: None, sizes: Sizes::default(), ..*o }, &fonts.of(theme));
+        self.resized(&self.draw(&l, fonts, theme, frame)?, w as u32, h as u32)
     }
     /// The same picture in another size.
     pub fn resized(&self, p: &Picture, w: u32, h: u32) -> Result<Picture> { unsafe {

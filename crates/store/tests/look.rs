@@ -260,3 +260,48 @@ fn files_of_the_third_version_are_carried_over() {
     let s = g.open();
     assert_eq!((rows(&g.file()), day(&s, 17).len()), (before, 1));
 }
+
+#[test]
+fn themes_that_the_user_made_are_kept_changed_and_dropped() {
+    let f = std::env::temp_dir().join(format!("playvas-calendar-own-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&f);
+    let made = |id: &str, name: &str, value: &str| Made { id: id.into(), name: name.into(), value: value.into() };
+    {
+        let s = Store::open(&f).unwrap();
+        let (a, b) = (s.fresh_id().unwrap(), s.fresh_id().unwrap());
+        assert!(a != b && a.len() == 32);
+        s.keep_theme(&made(&a, "하나", "base=plain")).unwrap();
+        s.keep_theme(&made(&b, "둘", "base=two")).unwrap();
+        // One that is changed keeps its place
+        s.keep_theme(&made(&a, "첫째", "base=photo")).unwrap();
+        assert_eq!(s.themes().unwrap(), [made(&a, "첫째", "base=photo"), made(&b, "둘", "base=two")]);
+        s.drop_theme(&a).unwrap();
+        assert_eq!(s.themes().unwrap(), [made(&b, "둘", "base=two")]);
+    }
+    let s = Store::open(&f).unwrap();
+    assert_eq!(s.themes().unwrap().len(), 1);
+    drop(s);
+    let _ = std::fs::remove_file(&f);
+}
+
+#[test]
+fn a_restore_leaves_the_themes_as_they_are() {
+    let dir = std::env::temp_dir().join(format!("playvas-calendar-themes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("calendar.db");
+    let mut s = Store::open(&f).unwrap();
+    let made = |id: &str, name: &str| Made { id: id.into(), name: name.into(), value: "base=plain".into() };
+    s.keep_theme(&made("a", "before")).unwrap();
+    let copy = dir.join("copy.db");
+    drop(s);
+    std::fs::copy(&f, &copy).unwrap();
+    s = Store::open(&f).unwrap();
+    s.drop_theme("a").unwrap();
+    s.keep_theme(&made("c", "third")).unwrap();
+    s.keep_theme(&made("b", "after")).unwrap();
+    s.restore(&copy, 1, |_| true).unwrap();
+    assert_eq!(s.themes().unwrap(), [made("c", "third"), made("b", "after")]);
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}

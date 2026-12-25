@@ -1,4 +1,4 @@
-use playvas_calendar_core::{ics::{Left, Why}, date::Date, duty::{self, Duties}, find, hotkey::{HOTKEYS, Key}, layout::*, panel::{self, *}, settings::{self, *}, theme::{THEMES, contrast}, typeface::{self, Chosen, Installed, Stored, TYPEFACES}};
+use playvas_calendar_core::{ics::{Left, Why}, date::Date, duty::{self, Duties}, find, hotkey::{HOTKEYS, Key}, layout::*, panel::{self, *}, settings::{self, *}, theme::{KIND, THEMES, contrast}, typeface::{self, Chosen, Installed, Stored, TYPEFACES}};
 
 struct Rough;
 impl Measure for Rough {
@@ -17,7 +17,7 @@ fn state(order: &str) -> State {
     let mut duties = Duties::default();
     duties.set(duty::read(order), today, None);
     State {
-        today, start: true, visible: true, locked: false, week_start: 0, text: 100, letters: letters(), weeks: 0, dim_past: true, lunar: 1, terms: false, week_numbers: false, ddays: true, saturday_blue: false, theme: 0, follow: true, accent: None, opacity: 0, dense: 86, least: 80, dark: true, desktop: 0x808080, color: 4,
+        today, start: true, visible: true, locked: false, week_start: 0, text: 100, letters: letters(), weeks: 0, dim_past: true, lunar: 1, terms: false, week_numbers: false, ddays: true, saturday_blue: false, theme: 0, themes: Themes::default(), follow: true, accent: None, opacity: 0, dense: 86, least: 80, dark: true, desktop: 0x808080, color: 4,
         duties, duties_on: true, usable: (true, false), remind: true, again: 10, todos: true, overdue: false, shield: false, by_weeks: true, one_click: false, peek: true, tray_date: true, tray_opens: true, keys: [(Some(HOTKEYS[0].2), false), (Some(HOTKEYS[1].2), true), (Some(HOTKEYS[2].2), false), (None, false)], listens: Some(2), several: false, backups: (0..9).map(|n| settings::Backup { day: today.add(-(n % 7)), before: (n > 6).then_some((15, 47)), file: format!("{n}") }).collect(), file: Some(Taken { name: "가족 달력.ics".into(), new: 128, known: 3, days: Some((today, today.add(400))), left: vec![Left { title: "월급날".into(), date: Some(today), why: Why::Rule }], altered: vec![Left { title: "정산".into(), date: Some(today), why: Why::LastDay }], done: false }), span: 0, trash: vec![Gone { id: "a".into(), title: "치과".into(), date: Some(today), repeats: true, left: 30 }, Gone { id: "b".into(), title: "책장 정리".into(), date: None, repeats: false, left: 1 }], ask: Some(Act::Restore("1".into())), version: "0.0.1".into(),
     }
 }
@@ -76,7 +76,7 @@ fn clicks_in_the_settings_do_what_they_show() {
     assert!(p(0).hits().iter().any(|h| h.1 == Act::Start(!s.start)));
     assert_eq!(on(&p(SCREEN), "2주"), Some(Act::Weeks(2)));
     assert_eq!(on(&p(SCREEN), "그대로"), Some(Act::DimPast(false)));
-    for (n, t) in THEMES.iter().enumerate() { assert_eq!(on(&p(LOOKS), t.name), Some(Act::Theme(n))) }
+    for (n, t) in THEMES.iter().enumerate() { assert!([0.0, 1e9].iter().any(|at| on(&settings::compose(1.0, &Rough, &s, LOOKS, *at), t.name) == Some(Act::Theme(n))), "{}", t.name) }
     assert_eq!(on(&p(DAYS), "자료"), Some(Act::Page(FILES)));
     assert_eq!(on(&p(DAYS), "모든 날"), Some(Act::Lunar(2)));
     assert_eq!(on(&p(DAYS), "음력"), None);
@@ -329,4 +329,48 @@ fn the_window_of_a_day_holds_everything() {
         assert_eq!(has(Do::Save), !form.removing && form.result().is_some() && form.changed(), "{what}");
         assert!(has(Do::Close) && has(if form.removing { Do::RemoveScope(2) } else { Do::More }), "{what}");
     } } }
+}
+
+fn made(n: usize) -> Themes { Themes { kind: 0, own: (0..n).map(|i| (format!("id{i}"), if i == 0 { "아주 길고 또 긴 이름을 가진 나만의 테마".into() } else { format!("내 테마 {i}") })).collect(), worn: None, daily: false } }
+#[test]
+fn themes_can_be_listed_used_and_taken_away() {
+    let s = State { themes: made(5), ..state("") };
+    let hits = |s: &State| settings::compose(1.0, &Rough, s, LOOKS, 0.0).hits().iter().map(|h| h.1.clone()).collect::<Vec<_>>();
+    // The first ones are seen without scrolling, and what stands below them always
+    let all = hits(&s);
+    for a in [Act::Theme(0), Act::Themes(6), Act::NewTheme, Act::PhotoTheme, Act::TakeTheme, Act::Daily(true)] { assert!(all.contains(&a), "{a:?}") }
+    assert!(!all.contains(&Act::EditTheme));
+    let kind = |kind| State { themes: Themes { kind, ..s.themes.clone() }, ..s.clone() };
+    for k in 1..6 { let n = hits(&kind(k)).iter().filter(|a| matches!(a, Act::Theme(_))).count(); assert_eq!(n, KIND.iter().filter(|i| **i == k).count()); assert!(n >= 2) }
+    let own = hits(&kind(6));
+    assert_eq!(own.iter().filter(|a| matches!(a, Act::Own(_))).count(), 5);
+    assert!(!own.iter().any(|a| matches!(a, Act::Theme(_))));
+    // One that is used can be changed, and taken away after a question
+    let worn = State { themes: Themes { worn: Some(2), ..kind(6).themes }, ..s.clone() };
+    let drop = Act::DropTheme("id2".into());
+    assert!(hits(&worn).contains(&Act::EditTheme) && hits(&worn).contains(&Act::Ask(Some(drop.clone().into()))) && !hits(&worn).contains(&drop));
+    let asked = State { ask: Some(drop.clone()), ..worn.clone() };
+    assert!(hits(&asked).contains(&drop) && hits(&asked).contains(&Act::Ask(None)));
+    // It has its own accent and opacity
+    let screen = |s: &State| settings::compose(1.0, &Rough, s, SCREEN, 0.0).hits().iter().any(|h| matches!(h.1, Act::Accent(_) | Act::Opacity(_) | Act::Follow(_)));
+    assert!(screen(&s) && !screen(&worn));
+    for scale in [1.0, 1.25, 1.5, 2.0] { for (n, s) in [&s, &worn, &asked, &kind(6), &State { themes: Themes { kind: 6, ..made(0) }, ..s.clone() }].into_iter().enumerate() { for h in [640.0f32, 480.0, 400.0] { for at in [0.0, 200.0, 1e9] {
+        check(&settings::compose_in((h * scale).round(), scale, &Rough, s, LOOKS, at), (SETTINGS.0 * scale).round(), (h * scale).round(), (TOP * scale).round(), &format!("themes {n} {h} {at} at {scale}"));
+    } } } }
+}
+#[test]
+fn the_window_for_a_theme_fits_at_every_size() {
+    use playvas_calendar_core::{maker::{self, Around, Make}, own::*, tone::Seen};
+    let seen = Seen { light: 0.5, chroma: 0.1, hue: 200.0, vivid: 100.0, ends: (0, 0xffffff) };
+    let photo = Own { base: Base::Photo, photo: Some(("0123456789abcdef0123456789abcdef.jpg".into(), seen)), ink: Some(0x123456), accent: 0x654321, opacity: 40, ..Own::default() };
+    for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 3.0] { for o in [Own::default(), start(1, None), photo.clone()] { for editing in [false, true] { for asks in [false, true] {
+        let v = maker::compose(scale, &Rough, &DARK, &o, Around { editing, start: Some(0), dense: 100, asks });
+        let w = (maker::WIDTH * scale).round();
+        check(&v.panel, w, v.h, 0.0, &format!("maker at {scale}"));
+        for (r, a) in v.panel.hits() { assert!(r.x >= 0.0 && r.right() <= w && r.bottom() <= v.h, "{a:?}") }
+        for (i, (a, x)) in v.panel.hits().iter().enumerate() { for (b, y) in &v.panel.hits()[i + 1..] { assert!(!overlap(a, b), "{x:?} {y:?}") } }
+        let has = |m: Make| v.panel.hits().iter().any(|h| h.1 == m);
+        assert_eq!((has(Make::Save), has(Make::Leave), has(Make::Start(3))), (!asks, asks, !editing));
+        assert!(v.panel.slides().len() == 2 && has(Make::MixInk) && has(Make::MixAccent) && has(Make::MixSheet(0)) == (o.base != Base::Photo) && has(Make::MixSheet(1)) == (o.base == Base::Two));
+    } } } }
 }

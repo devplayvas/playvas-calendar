@@ -7,7 +7,7 @@ use windows::Win32::System::{Com::*, SystemInformation::GetSystemTime, Time::*};
 use windows::Win32::UI::Shell::{Common::COMDLG_FILTERSPEC, *};
 use windows::core::*;
 
-/// Larger files are no calendars.
+/// Larger files are no calendars and no themes.
 const LARGEST: u64 = 20 << 20;
 
 fn chosen(d: &IFileDialog, owner: HWND) -> Result<Option<PathBuf>> { unsafe {
@@ -20,18 +20,35 @@ fn chosen(d: &IFileDialog, owner: HWND) -> Result<Option<PathBuf>> { unsafe {
     CoTaskMemFree(Some(name.0.cast()));
     Ok(path.ok().map(PathBuf::from))
 } }
+/// What a file is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind { Calendar, Ics, Csv, Theme, Picture }
+impl Kind {
+    /// Name, pattern and usual ending.
+    fn names(self) -> (PCWSTR, PCWSTR, PCWSTR) {
+        match self {
+            Kind::Calendar => (w!("달력 (*.ics, *.csv)"), w!("*.ics;*.csv"), w!("ics")),
+            Kind::Ics => (w!("ICS (*.ics)"), w!("*.ics"), w!("ics")),
+            Kind::Csv => (w!("CSV (*.csv)"), w!("*.csv"), w!("csv")),
+            Kind::Theme => (w!("테마 (*.pvtheme)"), w!("*.pvtheme"), w!("pvtheme")),
+            Kind::Picture => (w!("사진"), w!("*.jpg;*.jpeg;*.png;*.bmp;*.webp;*.heic;*.gif;*.tif;*.tiff"), w!("jpg")),
+        }
+    }
+}
 /// Asks which file to read.
-pub fn ask_open(owner: HWND) -> Result<Option<PathBuf>> { unsafe {
+pub fn ask_open(owner: HWND, kind: Kind) -> Result<Option<PathBuf>> { unsafe {
     let d: IFileDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-    d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("달력 (*.ics, *.csv)"), pszSpec: w!("*.ics;*.csv") }, COMDLG_FILTERSPEC { pszName: w!("모든 파일"), pszSpec: w!("*.*") }])?;
+    let (name, pattern, _) = kind.names();
+    d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: name, pszSpec: pattern }, COMDLG_FILTERSPEC { pszName: w!("모든 파일"), pszSpec: w!("*.*") }])?;
     d.SetOptions(d.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_DONTADDTORECENT)?;
     chosen(&d, owner)
 } }
 /// Asks where to write to. Windows asks before an existing file is replaced.
-pub fn ask_save(owner: HWND, name: &str, csv: bool) -> Result<Option<PathBuf>> { unsafe {
+pub fn ask_save(owner: HWND, name: &str, kind: Kind) -> Result<Option<PathBuf>> { unsafe {
     let d: IFileDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
-    d.SetFileTypes(&[if csv { COMDLG_FILTERSPEC { pszName: w!("CSV (*.csv)"), pszSpec: w!("*.csv") } } else { COMDLG_FILTERSPEC { pszName: w!("ICS (*.ics)"), pszSpec: w!("*.ics") } }])?;
-    d.SetDefaultExtension(if csv { w!("csv") } else { w!("ics") })?;
+    let (title, pattern, ending) = kind.names();
+    d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: title, pszSpec: pattern }])?;
+    d.SetDefaultExtension(ending)?;
     d.SetFileName(&HSTRING::from(name))?;
     d.SetOptions(d.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT | FOS_DONTADDTORECENT)?;
     chosen(&d, owner)
@@ -68,18 +85,22 @@ fn local(utc: i64) -> i64 { unsafe {
     turn().unwrap_or(utc)
 } }
 
-/// Reads a file, or says why not.
-pub fn read(path: &Path) -> std::result::Result<ics::Read, String> {
+/// All of a file, or why not.
+pub fn bytes(path: &Path) -> std::result::Result<Vec<u8>, String> {
     let open = |e: std::io::Error| format!("파일을 열 수 없음\n{e}");
     if std::fs::metadata(path).map_err(open)?.len() > LARGEST { return Err("파일이 너무 큼".into()) }
-    let bytes = std::fs::read(path).map_err(open)?;
+    std::fs::read(path).map_err(open)
+}
+/// Reads a file, or says why not.
+pub fn read(path: &Path) -> std::result::Result<ics::Read, String> {
+    let bytes = bytes(path)?;
     // What it is counts, not its name
     text(&bytes).and_then(|t| ics::read(&t, &local).or_else(|| table::read(&t))).filter(|r| !r.is_empty()).ok_or("일정을 찾을 수 없음".into())
 }
 /// Now in UTC, as it is written into a file.
 pub fn stamp() -> String { let t = unsafe { GetSystemTime() }; format!("{:04}{:02}{:02}T{:02}{:02}{:02}Z", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond) }
 /// Writes next to the file first, so that a full disk leaves the old one as it is.
-pub fn write(path: &Path, text: &str) -> std::io::Result<()> {
+pub fn write(path: &Path, text: impl AsRef<[u8]>) -> std::io::Result<()> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".tmp");
     let new = path.with_file_name(name);

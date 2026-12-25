@@ -2,7 +2,7 @@
 //!
 //! Two windows: `hub` is never shown and owns the notification area icon and the clock,
 //! `calendar` is the visible one. Nothing runs between events, and no picture is kept after it was handed to Windows.
-use crate::{corner, editor, fetch, files, looks::{self, About}, months, peek, quick, search, settings, slip, sticker, system::*, toast::*};
+use crate::{corner, editor, fetch, files, looks::{self, About}, maker, mine::Mine, months, peek, quick, search, settings, slip, sticker, system::*, toast::*};
 use playvas_calendar_core::{date::{Date, days_in_month}, day, duty::Duties, form::{self, At}, ics, table, holiday, hotkey::{self, HOTKEYS}, layout::*, lunar, note::{self, Line, Near}, place::{self, Area, Edge, Preset}, panel::{self, Shade}, remind, sticker::{Group, PAPERS}, style::{self, Style}, settings::{self as shown, AGAIN, Act, Letters, PART, SIZE_NAMES, State, WEEKS}, theme::{Family, THEMES, Theme}, tone::{self, Choice, Seen}, typeface::{self, Chosen, Stored, TYPEFACES}};
 use playvas_calendar_render::*;
 use playvas_calendar_store::{Due, Entry, Key, Scope, Store, Todo};
@@ -194,7 +194,7 @@ pub struct App {
     dragging: Cell<bool>,
     /// The program is placing the window and has chosen its size.
     placing: Cell<bool>,
-    data: RefCell<Loaded>,
+    pub data: RefCell<Loaded>,
     /// How often `data` was replaced.
     loaded: Cell<u32>,
     duties: RefCell<Duties>,
@@ -250,6 +250,7 @@ pub struct App {
     faces: RefCell<[Chosen; 3]>,
     /// How often one of them was changed.
     worn: Cell<u32>,
+    pub mine: Mine,
     typefaces: PathBuf,
     /// Where the free ones are, once the settings were open.
     stored: RefCell<Vec<Stored>>,
@@ -310,7 +311,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> { unsafe {
     editor::register(instance);
     search::register(instance);
     settings::register(instance);
-    for register in [slip::register, corner::register, months::register, peek::register, looks::register, quick::register, sticker::register] { register(instance) }
+    for register in [slip::register, corner::register, months::register, peek::register, looks::register, quick::register, sticker::register, maker::register] { register(instance) }
     let hub = CreateWindowExW(WS_EX_TOOLWINDOW, HUB, &title, WS_POPUP, 0, 0, 0, 0, None, None, Some(instance), None)?;
     number_window(hub);
     let reminded = setting("reminded").and_then(|v| v.parse().ok()).unwrap_or(minute().0);
@@ -320,10 +321,11 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> { unsafe {
         hub, calendar: Default::default(), store: RefCell::new(store), fonts: Fonts::new()?, canvas: Canvas::new()?, tray: Tray::new(hub), view: Cell::new(view),
         wanted: Cell::new((Area { x: 0, y: 0, w: 0, h: 0 }, 96)), dragging: Default::default(), placing: Default::default(), edited: Default::default(), data: RefCell::new(Loaded::empty(year, month, today)),
         loaded: Default::default(), layout: Default::default(), drawn: Default::default(), behind: Default::default(), seen: Default::default(), plain: Default::default(), pressed: Default::default(), pressed_at: Default::default(), carry: Default::default(), turning: Default::default(), turns: Default::default(), quiet: Default::default(), wheel: Default::default(), raised: Default::default(), looks: Default::default(), picked: Default::default(), copies: Default::default(),
-        taskbar: RegisterWindowMessageW(w!("TaskbarCreated")), startup: Startup::new(&folder, other)?, faces: RefCell::new(faces), worn: Default::default(), typefaces: folder.join("fonts"), stored: Default::default(), awaited: Default::default(), fetched: Default::default(),
+        taskbar: RegisterWindowMessageW(w!("TaskbarCreated")), startup: Startup::new(&folder, other)?, faces: RefCell::new(faces), worn: Default::default(), typefaces: folder.join("fonts"), mine: Mine::new(folder.join("photos")), stored: Default::default(), awaited: Default::default(), fetched: Default::default(),
     });
     app.startup.keep();
-    for part in 0..3 { app.wear(part); }
+    for part in 0..3 { app.load_face(part); }
+    app.read_mine();
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
 
     let work = work_areas();
@@ -340,6 +342,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> { unsafe {
     app.put_back();
     app.look_behind();
     app.empty_trash();
+    app.turn_theme(today);
     app.reload();
     let _ = ShowWindow(calendar, SW_SHOWNOACTIVATE);
     if wider.is_some() && app.save("todos", "1") { app.save("place", &format!("{},{},{},{},{dpi}", place.x, place.y, place.w, place.h)); }
@@ -431,10 +434,26 @@ impl App {
         }
         before != (self.seen.get(), self.plain.get())
     }
-    fn follow_behind(&self) { if self.look_behind() { self.redraw(None); settings::refresh(self) } }
+    fn follow_behind(&self) { if self.look_behind() { self.redraw(None); settings::refresh(self); maker::refresh(self) } }
     /// The chosen theme without anything shining through.
-    pub fn solid(&self) -> Theme { let t = self.dressed(self.view.get().theme, 100); Theme { sheet: (t.sheet.0, 1.0), ..t } }
-    fn dressed(&self, theme: usize, opacity: u32) -> Theme {
+    pub fn solid(&self) -> Theme { let t = self.seen_theme(true).unwrap_or_else(|| self.dressed(self.view.get().theme, 100)); Theme { sheet: (t.sheet.0, 1.0), ..t } }
+    /// The one that the user made, unless Windows shows high contrast.
+    fn seen_theme(&self, solid: bool) -> Option<Theme> { self.own_colors(solid).filter(|_| self.plain.get().is_none()).map(|t| self.with_faces(t)) }
+    pub fn with_faces(&self, t: Theme) -> Theme { t.with(self.families()) }
+    /// What the desktop looks like behind the calendar.
+    pub fn desktop(&self) -> Option<Seen> { self.seen.get() }
+    /// Pictures of the themes in the settings are not the same any more.
+    pub fn dress_changed(&self) { self.worn.set(self.worn.get().wrapping_add(1)) }
+    pub fn high_contrast(&self) -> Option<Theme> { self.plain.get() }
+    pub fn theme_number(&self) -> usize { self.view.get().theme }
+    /// Everything in the colours of another theme.
+    pub fn recolor(&self) { self.redraw(None); corner::refresh(self); sticker::refresh(self); settings::refresh(self) }
+    /// An opacity was chosen for a theme, not for all.
+    pub fn set_theme(&self, n: usize) {
+        if n != self.view.get().theme { self.save("opacity", "0"); self.save("theme", &n.to_string()); self.view.set(View { theme: n, opacity: 0, ..self.view.get() }) }
+        self.recolor();
+    }
+    pub fn dressed(&self, theme: usize, opacity: u32) -> Theme {
         let v = self.view.get();
         self.plain.get().unwrap_or_else(|| tone::dress(Choice { theme, follow: v.follow, accent: v.accent, opacity }, self.seen.get().as_ref())).with(self.families())
     }
@@ -445,7 +464,7 @@ impl App {
     /// Colours of the sticker with the typeface of the entries.
     pub fn on_paper(&self, c: &Shade) -> Theme { c.theme().with([None, None, self.families()[typeface::BODY]]) }
     /// Loads the typeface that was chosen for a part. `false` = it cannot be used now.
-    fn wear(&self, part: usize) -> bool {
+    fn load_face(&self, part: usize) -> bool {
         let chosen = self.faces.borrow()[part].clone();
         let r = match &chosen {
             Chosen::Theme | Chosen::Pretendard => self.fonts.choose(part, None),
@@ -469,7 +488,7 @@ impl App {
         for i in (0..3).filter(|i| part == 0 || part == i + 1) {
             self.faces.borrow_mut()[i] = c.clone();
             self.save(FACE_KEYS[i], &c.code());
-            done &= self.wear(i);
+            done &= self.load_face(i);
         }
         self.redraw(None);
         corner::refresh(self);
@@ -496,14 +515,10 @@ impl App {
         let (files, by) = (match &self.faces.borrow()[typeface::BODY] { Chosen::Free(n) => fetch::paths(&self.typefaces, *n), _ => Vec::new() }, self.fonts.by(typeface::BODY));
         Some((self.fonts.family(typeface::BODY)?, files, by))
     }
-    pub fn theme(&self) -> Theme { let v = self.view.get(); self.dressed(v.theme, v.opacity) }
+    pub fn theme(&self) -> Theme { let v = self.view.get(); self.seen_theme(false).unwrap_or_else(|| self.dressed(v.theme, v.opacity)) }
     /// Colours of the other windows.
     pub fn shade(&self) -> &'static Shade { panel::shade(self.theme().dark()) }
     pub fn dress(&self, scale: f32) -> Dress { let v = self.view.get(); (self.worn.get(), self.seen.get(), self.plain.get(), v.follow, v.accent, v.dim_past, (v.week_start, v.saturday_blue, self.loaded.get()), scale) }
-    /// The calendar in every theme, for the settings.
-    pub fn pictures(&self, scale: f32) -> Vec<Picture> {
-        self.canvas.small_calendars(&self.fonts, &self.data.borrow().content, scale, |n| { let t = self.dressed(n, 0); (t, self.options(&t)) })
-    }
     pub fn options(&self, theme: &Theme) -> Options {
         let v = self.view.get();
         let [month, day, body] = v.sizes.map(|n| n as f32 / 100.0);
@@ -605,9 +620,11 @@ impl App {
             self.view.set(v);
             let backup = self.store.borrow().backup(today, false).is_err();
             self.empty_trash();
+            self.turn_theme(today);
             self.reload();
             self.show_tray();
             settings::refresh(self);
+            maker::refresh(self);
             if backup { self.tray.notify("Playvas Calendar", "백업 실패", true) }
         }
         self.wait_for_tomorrow();
@@ -886,7 +903,7 @@ impl App {
         let usable = (new || (duties.rotas.len() > 1 && !order.is_empty()), new && now.is_some());
         State {
             today: v.today, start: self.startup.is_on(), visible: self.visible(), locked: v.locked, week_start: v.week_start, text: v.text, letters: Letters { sizes: v.sizes, chosen: self.faces.borrow().clone(), stored: self.stored.borrow().clone(), ..Letters::default() }, weeks: v.weeks, dim_past: v.dim_past, lunar: v.lunar as u32, terms: v.terms, week_numbers: v.week_numbers, ddays: v.ddays, saturday_blue: v.saturday_blue,
-            theme: v.theme, follow: v.follow, accent: v.accent, opacity: v.opacity, dense: (theme.sheet.1 * 100.0).round() as u32, least: THEMES[v.theme].least_opacity(), dark: theme.dark(), desktop: self.seen.get().map_or(0x5b6b7c, |s| tone::oklch(s.light, s.chroma, s.hue)), color: store.color, duties, duties_on: v.duties, usable, remind: v.remind, again: v.again, todos: v.todos, overdue: v.overdue, by_weeks: v.by_weeks, one_click: v.one_click, peek: v.peek, tray_date: v.tray_date, tray_opens: v.tray_opens, keys: self.keys.get(), listens: None, shield: v.shield, several, backups: store.backups().into_iter().map(|c| shown::Backup { day: c.day, before: c.before, file: c.file.to_string_lossy().into() }).collect(), file: None, span: 0,
+            theme: v.theme, themes: self.themes(), follow: v.follow, accent: v.accent, opacity: v.opacity, dense: (theme.sheet.1 * 100.0).round() as u32, least: THEMES[v.theme].least_opacity(), dark: theme.dark(), desktop: self.seen.get().map_or(0x5b6b7c, |s| tone::oklch(s.light, s.chroma, s.hue)), color: store.color, duties, duties_on: v.duties, usable, remind: v.remind, again: v.again, todos: v.todos, overdue: v.overdue, by_weeks: v.by_weeks, one_click: v.one_click, peek: v.peek, tray_date: v.tray_date, tray_opens: v.tray_opens, keys: self.keys.get(), listens: None, shield: v.shield, several, backups: store.backups().into_iter().map(|c| shown::Backup { day: c.day, before: c.before, file: c.file.to_string_lossy().into() }).collect(), file: None, span: 0,
             trash: store.trash().unwrap_or_else(|e| { eprintln!("trash not read: {e}"); Vec::new() }).into_iter().map(|t| shown::Gone { id: t.id, title: if !v.veil { t.title } else if t.date.is_some() { "일정".into() } else { "할 일".into() }, date: t.date, repeats: t.repeats, left: t.left }).collect(), ask, version: env!("CARGO_PKG_VERSION").into(),
         }
     }
@@ -909,8 +926,9 @@ impl App {
             Act::Terms(on) => self.set("terms", on as u32, |v| v.terms = on),
             Act::Ddays(on) => self.set("ddays", on as u32, |v| v.ddays = on),
             Act::SaturdayBlue(on) => self.set("saturday_blue", on as u32, |v| v.saturday_blue = on),
-            // An opacity was chosen for a theme, not for all
-            Act::Theme(n) => { if n != self.view.get().theme { self.save("opacity", "0"); self.set("theme", n as u32, |v| (v.theme, v.opacity) = (n, 0)) } }
+            Act::Theme(n) => self.wear(n),
+            Act::Own(id) => self.wear_own(&id),
+            Act::Daily(on) => { self.set_daily(on, self.view.get().today); settings::refresh(self) }
             Act::Follow(on) => self.set("follow", on as u32, |v| v.follow = on),
             Act::Accent(n) => self.set("accent", n.map_or(0, |n| n as u32 + 1), |v| v.accent = n),
             Act::Opacity(n) => self.set("opacity", n, |v| v.opacity = n),
@@ -951,7 +969,7 @@ impl App {
             }
             Act::EmptyTrash => { self.change(|s| s.clear_trash(true)); }
             Act::Source => { show(env!("CARGO_PKG_REPOSITORY")); }
-            Act::Part(_) | Act::Kind(_) | Act::Face(_) | Act::Page(_) | Act::Close | Act::Order { .. } | Act::Ask(_) | Act::Restore(_) | Act::Listen(_) | Act::Import | Act::TakeIn | Act::Leave | Act::Span(_) | Act::Export { .. } => {}
+            Act::Themes(_) | Act::NewTheme | Act::PhotoTheme | Act::EditTheme | Act::TakeTheme | Act::DropTheme(_) | Act::Part(_) | Act::Kind(_) | Act::Face(_) | Act::Page(_) | Act::Close | Act::Order { .. } | Act::Ask(_) | Act::Restore(_) | Act::Listen(_) | Act::Import | Act::TakeIn | Act::Leave | Act::Span(_) | Act::Export { .. } => {}
         }
     }
     /// Shows a value of a slider without storing it. Returns whether it is another one.
@@ -985,6 +1003,7 @@ impl App {
         if !editor::close() { return }
         let r = self.store.borrow_mut().restore(std::path::Path::new(file), minute().0, |key| !key.starts_with("duty_") && key != "memo").map_err(|e| e.to_string());
         *self.duties.borrow_mut() = duties(&self.store.borrow());
+        self.read_mine();
         self.reload();
         self.wait_for_reminder();
         if let Err(e) = r { let lost = self.store.borrow().lost();
@@ -1100,7 +1119,7 @@ impl App {
         }
     }
     pub fn week_start(&self) -> u32 { self.view.get().week_start }
-    fn settings(&self) { if let Err(e) = settings::open(self, self.place(), self.scale()) { message(None, &format!("설정을 열 수 없음\n{e}")) } }
+    pub fn settings(&self) { if maker::raise() { return } if let Err(e) = settings::open(self, self.place(), self.scale()) { message(None, &format!("설정을 열 수 없음\n{e}")) } }
     /// Clicks pass through a locked calendar. It is unlocked from the notification area.
     fn set_locked(&self, locked: bool) { unsafe {
         self.view.set(View { locked, ..self.view.get() });
@@ -1430,7 +1449,7 @@ impl App {
             2 => self.set_locked(!self.view.get().locked),
             3 | 4 => self.undo(id == 4),
             5 => self.bring(),
-            6 => if editor::close() && slip::close() && looks::close() { search::close(); settings::close(); quick::close(false); corner::close(); months::close(); peek::hide(); sticker::close(); unsafe { let _ = DestroyWindow(self.calendar.get()); let _ = DestroyWindow(self.hub); } },
+            6 => if editor::close() && slip::close() && looks::close() && maker::leave(self) { search::close(); settings::close(); quick::close(false); corner::close(); months::close(); peek::hide(); sticker::close(); unsafe { let _ = DestroyWindow(self.calendar.get()); let _ = DestroyWindow(self.hub); } },
             7 => self.search(),
             8 => self.settings(),
             9 => self.quick(),

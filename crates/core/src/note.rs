@@ -53,41 +53,6 @@ pub fn quick(line: &str, day: Date, near: Near) -> Quick {
     Quick { date: line.span.map(|s| s.0).or(date), line }
 }
 
-pub fn format(line: &Line, day: Date) -> String { write(line, day).0 }
-
-/// Changes what a line says besides its title, which may be missing. Returns the line and the position after the title.
-pub fn edit(line: &str, day: Date, change: impl FnOnce(&mut Line)) -> (String, usize) {
-    let mut l = read(&tidy(line), day, None).0;
-    change(&mut l);
-    write(&l, day)
-}
-
-/// The same line with nothing recognised in it but the check box.
-pub fn as_text(line: &str) -> String {
-    let (done, rest) = check_box(line.trim_start());
-    let rest = rest.trim_start().replace(GUARD, "");
-    mark(done) + &GUARD.to_string() + &rest
-}
-
-/// The same line with its check box added or removed.
-pub fn toggle_box(line: &str) -> String {
-    match check_box(line.trim_start()) {
-        (Some(_), rest) => rest.trim_start().to_string(),
-        (None, rest) => format!("{OPEN} {rest}"),
-    }
-}
-
-/// Which line of a text each line of the edited text was: lines above and below the change stay,
-/// the ones in it are taken in their order.
-pub fn follow(old: &[String], new: &[String]) -> Vec<Option<usize>> {
-    let most = old.len().min(new.len());
-    let above = (0..most).take_while(|i| old[*i] == new[*i]).count();
-    let below = (0..most - above).take_while(|i| old[old.len() - 1 - i] == new[new.len() - 1 - i]).count();
-    (0..new.len()).map(|i| {
-        if i + below >= new.len() { Some(old.len() - (new.len() - i)) } else { Some(i).filter(|i| i + below < old.len()) }
-    }).collect()
-}
-
 /// `30분 전`, `1일 전`; `at` stands for no time before.
 pub fn before(minutes: u16, at: &str) -> String {
     match minutes {
@@ -102,8 +67,8 @@ pub fn before(minutes: u16, at: &str) -> String {
 fn mark(done: Option<bool>) -> String { done.map_or(String::new(), |d| format!("{} ", if d { DONE } else { OPEN })) }
 
 /// The shortest way to write a line that is read back as the same.
-fn write(l: &Line, day: Date) -> (String, usize) {
-    let mut last = (String::new(), 0);
+pub fn format(l: &Line, day: Date) -> String {
+    let mut last = String::new();
     for (years, guard) in [(false, false), (true, false), (false, true), (true, true)] {
         let name = |d: Date| { let (y, m, d) = d.ymd(); if years { format!("{y}/{m}/{d}") } else { format!("{m}/{d}") } };
         let mut out = mark(l.done);
@@ -116,15 +81,14 @@ fn write(l: &Line, day: Date) -> (String, usize) {
         if let Some((h, m)) = l.time { out += &format!("{h:02}:{m:02} ") }
         if guard { out.push(GUARD) }
         out += &l.title;
-        let end = out.len();
         if !l.remind.is_empty() {
             if guard { out.push(GUARD) }
             let at = if l.time.is_some() { "정각" } else { "당일" };
             let list: Vec<_> = l.remind.iter().map(|m| before(*m, at)).collect();
             out += &format!(" {} 알림", list.join(", "));
         }
-        last = (out, end);
-        if read(&tidy(&last.0), day, None).0 == *l { break }
+        last = out;
+        if read(&tidy(&last), day, None).0 == *l { break }
     }
     last
 }
@@ -173,9 +137,6 @@ fn read(clean: &str, day: Date, near: Option<Near>) -> (Line, Option<Date>) {
     l.title = tidy(&l.title);
     (l, date)
 }
-
-/// The text without its check box.
-pub fn unmarked(line: &str) -> &str { check_box(line.trim()).1.trim() }
 
 fn check_box(s: &str) -> (Option<bool>, &str) {
     for (mark, done) in [("☐", false), ("☑", true), ("[ ]", false), ("[]", false), ("[x]", true), ("[X]", true)] {

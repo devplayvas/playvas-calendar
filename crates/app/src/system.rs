@@ -4,7 +4,7 @@ use playvas_calendar_render::{Canvas, Fonts, Picture};
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::{Com::*, Registry::*, SystemInformation::GetLocalTime};
+use windows::Win32::System::{Com::*, Registry::*, SystemInformation::GetLocalTime, Threading::*};
 use windows::Win32::UI::{Accessibility::*, HiDpi::*, Shell::*, WindowsAndMessaging::*};
 use windows::core::*;
 
@@ -249,4 +249,38 @@ pub fn high_contrast() -> Option<Theme> { unsafe {
     if (h.dwFlags & HCF_HIGHCONTRASTON).0 == 0 { return None }
     let c = |n| rgb(GetSysColor(n));
     Some(tone::plain(&Plain { back: c(COLOR_WINDOW), ink: c(COLOR_WINDOWTEXT), sub: c(COLOR_WINDOWTEXT), mark: c(COLOR_HIGHLIGHT), on_mark: c(COLOR_HIGHLIGHTTEXT) }))
+} }
+
+/// The program that a window belongs to.
+fn owner(hwnd: HWND, rights: PROCESS_ACCESS_RIGHTS) -> Result<Owned<HANDLE>> { unsafe {
+    let mut id = 0;
+    GetWindowThreadProcessId(hwnd, Some(&mut id));
+    Ok(Owned::new(OpenProcess(rights, false, id)?))
+} }
+const VERSION: PCWSTR = w!("PlayvasCalendarVersion");
+/// The number of this version, larger for later ones.
+fn version() -> usize { [env!("CARGO_PKG_VERSION_MAJOR"), env!("CARGO_PKG_VERSION_MINOR"), env!("CARGO_PKG_VERSION_PATCH")].iter().fold(0, |n, p| n * 1000 + p.parse::<usize>().unwrap_or(0)) }
+/// Lets later ones know which version runs.
+pub fn number_window(hub: HWND) { unsafe { let _ = SetPropW(hub, VERSION, Some(HANDLE(version() as *mut _))); } }
+/// Whether a calendar that runs is an older version than this one. Of the same version the later file is the newer one: files keep their time when they are copied.
+pub fn is_older(hub: HWND) -> bool {
+    let runs = unsafe { GetPropW(hub, VERSION) }.0 as usize;
+    if runs != version() { return runs < version() }
+    let file = || unsafe {
+        let mut name = [0u16; 1024];
+        let mut n = name.len() as u32;
+        QueryFullProcessImageNameW(*owner(hub, PROCESS_QUERY_LIMITED_INFORMATION).ok()?, PROCESS_NAME_WIN32, PWSTR(name.as_mut_ptr()), &mut n).ok()?;
+        Some(PathBuf::from(String::from_utf16_lossy(&name[..n as usize])))
+    };
+    let time = |p: PathBuf| p.metadata().and_then(|m| m.modified()).ok();
+    // Drives do not all keep the time to the same fraction
+    match (file().and_then(time), std::env::current_exe().ok().and_then(time)) { (Some(a), Some(b)) => b.duration_since(a).is_ok_and(|d| d.as_secs() >= 3), _ => false }
+}
+/// Asks a calendar to store what is being written and to leave, as Windows does when it shuts down. Returns whether it has left.
+pub fn end(hub: HWND) -> bool { unsafe {
+    let Ok(program) = owner(hub, PROCESS_SYNCHRONIZE) else { return false };
+    let mut ready = 0;
+    let answered = SendMessageTimeoutW(hub, WM_QUERYENDSESSION, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 5000, Some(&mut ready)).0 != 0;
+    if !answered || ready == 0 { let _ = PostMessageW(Some(hub), WM_ENDSESSION, WPARAM(0), LPARAM(0)); return false }
+    PostMessageW(Some(hub), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok() && WaitForSingleObject(*program, 10_000) == WAIT_OBJECT_0
 } }

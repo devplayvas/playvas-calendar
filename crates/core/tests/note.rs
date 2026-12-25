@@ -49,13 +49,6 @@ fn writing_a_line_and_reading_it_back() {
     }
 }
 
-#[test]
-fn check_box_on_and_off() {
-    assert_eq!(toggle_box("장보기"), "☐ 장보기");
-    assert_eq!(toggle_box("☑ 장보기"), "장보기");
-    assert_eq!(toggle_box(""), "☐ ");
-}
-
 fn rule(text: &str) -> String {
     let Some(l) = parse(&format!("{text} 일정")) else { return "nothing".into() };
     match l.repeat { Some(r) => format!("{r}{} | {}", r.until.map_or(String::new(), |u| format!(" ~{:?}", u.ymd())), l.title), None => format!("- | {}", l.title) }
@@ -149,26 +142,6 @@ fn every_entry_can_be_written_and_read_back() {
     }
     assert!(guarded > 1000, "titles that look like something else were tried: {guarded}");
     assert!(!format(&parse("매주 수 21:00 기타 연습 30분 전 알림").unwrap()).contains(GUARD));
-}
-
-#[test]
-fn recognised_parts_can_be_turned_back_into_text() {
-    let l = parse(&as_text("☐ 매일 신문 30분 전 알림")).unwrap();
-    assert_eq!(l, Line { done: Some(false), title: "매일 신문 30분 전 알림".into(), ..Default::default() });
-    assert_eq!(parse(&format(&l)), Some(l.clone()));
-    assert_eq!(parse(&as_text(&as_text("매일 신문"))).unwrap().title, "매일 신문");
-}
-
-#[test]
-fn parts_are_changed_from_the_menu() {
-    let set = |text: &str, f: fn(&mut Line)| { let (s, at) = edit(text, day(), f); (s[..at].to_string(), s[at..].to_string()) };
-    assert_eq!(set("오후 9시 기타 연습", |l| l.repeat = Some(Repeat::new(On::Week(8)))), ("매주 수 21:00 기타 연습".into(), String::new()));
-    assert_eq!(set("매주 수 기타", |l| l.repeat = None), ("기타".into(), String::new()));
-    assert_eq!(set("☐ 기타 30분 전 알림", |l| l.span = Some((d(2026, 12, 23), d(2026, 12, 25)))), ("☐ 12/23~12/25 기타".into(), " 30분 전 알림".into()));
-    // An empty line waits for its title
-    let (text, at) = edit("", day(), |l| { l.repeat = Some(Repeat::new(On::Day)); l.remind = vec![10] });
-    assert_eq!((&text[..at], &text[at..]), ("매일 ", " 10분 전 알림"));
-    assert_eq!(parse(&format!("{}약{}", &text[..at], &text[at..])).unwrap().title, "약");
 }
 
 #[test]

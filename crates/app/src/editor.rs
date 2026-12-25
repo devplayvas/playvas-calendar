@@ -1,500 +1,421 @@
-//! Entry window of one day: one line per entry, saved when it closes.
-use crate::{app::{App, SCOPE_NAMES, SCOPES, app}, detail, pick::{self, Pick}, sheet::{field_colors, finish_syllable}, system::load_font};
-use playvas_calendar_core::{date::Date, note::{self, Line}, panel::Shade, place::{self, Area}, repeat::{Holidays, On, Repeat, WORKDAYS}, theme::PALETTE};
-use playvas_calendar_render::{FONT_BOLD, FONT_REGULAR};
-use playvas_calendar_store::{COLOR, Entry, Key, Mark, Scope, match_lines};
+//! The window of a day: its entries, and one that is written or changed. Saved when it closes.
+use crate::{app::{App, SCOPES, app, listed}, sheet::{self, Field}, system::{area, message, show, work_areas}};
+use playvas_calendar_core::{date::Date, day::{self, Around, FIRST, LINK, MEMO, PLACE, ROW, ROWS, SECOND, TITLE, View, WIDTH}, form::{Do, Draft, Ends, Form, List, Sort}, more::{self, MEMO as LETTERS}, place::{self, Area}};
+use playvas_calendar_store::{Entry, Key, Scope};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::{Dwm::*, Gdi::*};
-use windows::Win32::System::{LibraryLoader::GetModuleHandleW, SystemInformation::GetTickCount64};
-use windows::Win32::UI::{Controls::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::SystemInformation::GetTickCount64;
+use windows::Win32::UI::{Controls::EM_SETSEL, HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
 use windows::core::*;
 
 const CLASS: PCWSTR = w!("PlayvasCalendarEditor");
+/// Another window is used now.
 const DONE: u32 = WM_APP + 3;
-const DETAILS: u32 = WM_APP + 4;
-const SIZE: (f32, f32) = (436.0, 232.0);
-const HEAD: f32 = 30.0;
-const FOOT: f32 = 34.0;
-/// Column with what was recognised in each line.
-const SIDE: f32 = 132.0;
-/// At its right end, the button for the details of the line with the cursor.
-const GO: f32 = 22.0;
-/// Row that asks which days of a repeating entry a change is for.
-const BAR: f32 = 32.0;
-const WEEKDAYS: [&str; 7] = ["일", "월", "화", "수", "목", "금", "토"];
+/// `Enter` in one of its text controls, and in which.
+const ENTER: u32 = WM_APP + 4;
 
 struct Editor {
-    hwnd: HWND,
-    text: HWND,
-    date: Date,
-    /// The day in the calendar it stands next to
-    cell: Area,
-    scale: f32,
-    shade: &'static Shade,
-    /// Entries as they were when the window opened
-    saved: Vec<Entry>,
-    /// Every line, with the entry it was and the colour that was chosen for it here
-    lines: RefCell<(Vec<String>, Vec<Mark>)>,
-    /// Lines without a title that were written by the program. They are not saved.
-    drafts: RefCell<Vec<String>>,
-    chosen: Cell<Option<Scope>>,
-    /// The entry it was opened at
-    at: RefCell<Option<Key>>,
-    /// Whether the row for the scope is shown
-    asks: Cell<bool>,
-    /// Where the recognised parts were drawn, with the number of their line
-    chips: RefCell<Vec<(usize, RECT)>>,
-    /// Where the button for the details is
-    go: Cell<Option<RECT>>,
-    closing: Cell<bool>,
-    /// The text control handles its own messages here
-    before: WNDPROC,
-    loaded: [HANDLE; 2],
-    font: HFONT, bold: HFONT, small: HFONT, symbols: HFONT, cross: HFONT,
+    hwnd: HWND, scale: Cell<f32>, date: Date, fields: Vec<Field>,
+    /// Where it stands while the screen is high enough
+    top: Cell<i32>,
+    form: RefCell<Form>,
+    /// The entries of the day, and the one that is changed
+    entries: RefCell<Vec<Entry>>, entry: RefCell<Option<Entry>>,
+    view: RefCell<Option<View>>,
+    first: Cell<usize>,
+    /// An entry the mouse holds, where it took it, and the place it would go to.
+    grip: Cell<Option<(usize, f32, Option<usize>)>>,
+    wheel: Cell<i32>,
+    /// The control of a list that was written into since its value was taken.
+    typed: Cell<Option<usize>>,
+    /// What the calendar shows of it.
+    seen: RefCell<Option<Draft>>,
+    /// The text controls are being filled, a message is shown, the window is being saved.
+    fills: Cell<bool>, tells: Cell<bool>, closing: Cell<bool>,
+    /// The text controls that were written into meanwhile, one bit for each.
+    missed: Cell<u8>,
 }
 thread_local! { static OPEN: RefCell<Option<Rc<Editor>>> = const { RefCell::new(None) }; }
+fn scale_of(hwnd: HWND) -> f32 { unsafe { GetDpiForWindow(hwnd).max(96) as f32 / 96.0 } }
 fn current() -> Option<Rc<Editor>> { OPEN.with(|o| o.borrow().clone()) }
+pub fn is_open() -> bool { current().is_some() }
+/// The day of the open window, the entry that is changed in it, and what it says now when that is to be seen in the calendar.
+pub fn preview() -> Option<(Date, Option<Key>, Option<Draft>)> {
+    let e = current().filter(|e| !e.closing.get())?;
+    let key = e.entry.borrow().as_ref().map(|e| e.key());
+    let form = e.form.try_borrow().ok()?;
+    Some((e.date, key, form.result().filter(|_| form.changed())))
+}
 
-#[derive(Clone, Copy, PartialEq)]
-enum Part { Close, Todo, Dday, Span, Repeat, Remind, Remove, Color(u8), Chip(usize), Scope(usize), Detail }
+pub fn register(instance: HINSTANCE) { sheet::register(instance, CLASS, Some(editor_proc)) }
 
-pub fn register(instance: HINSTANCE) { unsafe {
-    RegisterClassExW(&WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(editor_proc), hInstance: instance, hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), lpszClassName: CLASS, ..Default::default() });
-} }
-
-/// Opens next to the cell. `at` = the entry the cursor goes to, otherwise a new line at the end, which begins with `draft`.
-pub fn open(app: &App, date: Date, at: Option<&Key>, draft: Option<String>, cell: Area, scale: f32) -> Result<()> { unsafe {
+/// Opens next to the cell. `at` = the entry that is changed, `days` = those of a new one.
+pub fn open(app: &App, date: Date, at: Option<&Key>, days: Option<(Date, Date)>, cell: Area) -> Result<()> { unsafe {
     if !close() { return Ok(()) }
-    let saved = app.store.borrow().range(date, date).map_err(|e| Error::new(E_FAIL, e.to_string()))?;
-    let px = |v: f32| (v * scale).round() as i32;
-    let (w, h) = (px(SIZE.0), px(SIZE.1));
-    let gap = px(4.0);
-    let work = place::home(cell, &crate::system::work_areas());
+    let work = place::home(cell, &work_areas());
+    // The scale of the monitor is known once the window is there
+    let hwnd = sheet::window(CLASS, w!("Playvas Calendar"), WS_EX_TOOLWINDOW | WS_EX_TOPMOST, work.x + work.w / 2, work.y + work.h / 2, 10, 10)?;
+    let scale = scale_of(hwnd);
+    let (w, gap) = ((WIDTH * scale).round() as i32, (4.0 * scale).round() as i32);
     // To the right of the cell, or to the left when there is no room
     let x = if cell.right() + gap + w <= work.right() { cell.right() + gap } else { cell.x - gap - w };
-    let x = x.min(work.right() - w).max(work.x);
-    let y = cell.y.min(work.bottom() - h).max(work.y);
-    let instance = GetModuleHandleW(None)?.into();
-    let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, CLASS, w!("Playvas Calendar"), WS_POPUP | WS_CLIPCHILDREN, x, y, w, h, None, None, Some(instance), None)?;
-    app.guard(hwnd);
-    let corner = DWMWCP_ROUND;
-    let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as *const _, size_of_val(&corner) as u32);
-    let style = WS_CHILD | WS_VISIBLE | WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL) as u32);
-    let mut lines: Vec<String> = saved.iter().map(|s| note::format(&s.line, date)).collect();
-    let line = at.and_then(|k| saved.iter().position(|e| e.key() == *k));
-    if line.is_none() && (!lines.is_empty() || draft.is_some()) { lines.push(draft.clone().unwrap_or_default()) }
-    // A window that is not filled in must never be saved: it is only registered below, once it has its text
-    let text = CreateWindowExW(Default::default(), w!("EDIT"), None, style, px(11.0), px(HEAD + 8.0), px(SIZE.0 - 11.0 - SIDE - 14.0), px(SIZE.1 - HEAD - FOOT - 14.0), Some(hwnd), None, Some(instance), None)
-        .and_then(|t| SetWindowTextW(t, &HSTRING::from(lines.join("\r\n"))).map(|_| t))
-        .inspect_err(|_| { let _ = DestroyWindow(hwnd); })?;
-    let loaded = [load_font(FONT_REGULAR), load_font(FONT_BOLD)];
-    let font = |name: &str, size: f32, weight: i32| crate::system::font(name, px(size), weight);
-    let before = std::mem::transmute::<isize, WNDPROC>(SetWindowLongPtrW(text, GWLP_WNDPROC, text_proc as *const () as isize));
-    let marks = (0..lines.len()).map(|n| Mark { color: None, was: Some(n).filter(|n| *n < saved.len()) }).collect();
-    let e = Rc::new(Editor {
-        lines: RefCell::new((lines.clone(), marks)),
-        hwnd, text, date, cell, scale, shade: app.shade(), saved, drafts: RefCell::new(draft.iter().map(|d| d.trim().to_string()).collect()), chosen: Cell::new(None), at: RefCell::new(at.cloned()), asks: Cell::new(false), chips: Default::default(), go: Default::default(), closing: Cell::new(false), before, loaded,
-        font: font("Pretendard", 14.0, 400), bold: font("Pretendard", 12.0, 700), small: font("Pretendard", 11.0, 400), symbols: font(&app.symbols(), 14.0, 400), cross: font(&app.symbols(), 10.0, 400),
-    });
+    let _ = SetWindowPos(hwnd, None, x.min(work.right() - w).max(work.x), cell.y.max(work.y), w, 10, SWP_NOZORDER | SWP_NOACTIVATE);
+    let mut fields = Vec::new();
+    for n in 0..6 {
+        let (px, weight, limit) = match n { TITLE => (15.0, 700, 500), MEMO => (13.0, 400, LETTERS), LINK => (13.0, 400, 2000), PLACE => (13.0, 400, 200), _ => (13.0, 400, 30) };
+        fields.push(Field::with(hwnd, "", px, weight, n == MEMO, limit, scale, field_proc).inspect_err(|_| { let _ = DestroyWindow(hwnd); })?);
+    }
+    let e = Rc::new(Editor { hwnd, scale: Cell::new(scale), date, fields, top: Cell::new(cell.y.max(work.y)), form: RefCell::new(Form::new(date, app.count().today, Sort::Event, 0)), entries: Default::default(), entry: Default::default(), view: Default::default(), first: Default::default(), grip: Default::default(), wheel: Default::default(), typed: Default::default(), seen: Default::default(), fills: Default::default(), tells: Default::default(), closing: Default::default(), missed: Default::default() });
     OPEN.with(|o| *o.borrow_mut() = Some(e.clone()));
-    e.send(WM_SETFONT, e.font.0 as usize, 0);
-    e.send(EM_LIMITTEXT, 20_000, 0);
-    e.changed();
-    let upto = line.map_or(lines.len(), |n| n + 1);
-    let end = lines[..upto].iter().map(|l| l.encode_utf16().count() + 2).sum::<usize>().saturating_sub(2);
-    e.send(EM_SETSEL, end, end as isize);
-    e.send(EM_SCROLLCARET, 0, 0);
+    e.read(app);
+    e.turn_to(app, at);
+    if let Some((a, b)) = days { let mut f = e.form.borrow_mut(); *f = f.clone().over(a, b) }
+    e.arrange(app, None);
     let _ = ShowWindow(hwnd, SW_SHOW);
     let _ = SetForegroundWindow(hwnd);
-    let _ = SetFocus(Some(text));
+    e.focus(TITLE, false);
     Ok(())
 } }
-
-pub fn is_open() -> bool { current().is_some() }
 /// Saves and closes. `false` when saving failed; the window then stays open with its text.
-pub fn close() -> bool {
-    if !detail::close() { return false }
-    let Some(e) = current() else { return true };
-    if e.closing.replace(true) { return false }
-    if !e.save() { e.closing.set(false); return false }
+pub fn close() -> bool { finish(true) }
+fn finish(save: bool) -> bool {
+    let (Some(e), Some(app)) = (current(), app()) else { return true };
+    if e.closing.get() { return false }
+    // The last syllable is still taken as written
+    if save { e.settle() }
+    e.closing.set(true);
+    if save && !e.store(&app) { e.reopen(&app); return false }
     OPEN.with(|o| o.borrow_mut().take());
-    unsafe {
-        SetWindowLongPtrW(e.text, GWLP_WNDPROC, std::mem::transmute::<WNDPROC, isize>(e.before));
-        let _ = DestroyWindow(e.hwnd);
-        for f in [e.font, e.bold, e.small, e.symbols, e.cross] { let _ = DeleteObject(f.into()); }
-        for f in e.loaded { let _ = RemoveFontMemResourceEx(f); }
-    }
+    for f in &e.fields { f.release() }
+    unsafe { let _ = DestroyWindow(e.hwnd); }
+    // Without the day it stood for
+    app.redraw(None);
     true
 }
 
-/// The details of an entry were closed. The window reads its day again, as they may have changed.
-pub fn again(app: &App) {
-    let Some(e) = current() else { return };
-    let (date, cell, scale) = (e.date, e.cell, e.scale);
-    // The entry it was at may have gone to another day
-    let key = e.at.borrow().clone();
-    drop(e);
-    if let Err(e) = open(app, date, key.as_ref(), None, cell, scale) { eprintln!("entry window not opened again: {e}") }
-}
-/// The same after another window was chosen: it may be this one.
-pub fn follow(app: &App) { if let Some(e) = current() { if unsafe { GetForegroundWindow() } == e.hwnd { again(app) } else { close(); } } }
-/// Stores the lines and shows the details of the one with the cursor.
-fn details(app: &App) {
-    let Some(e) = current() else { return };
-    e.finish_syllable();
-    let Some((n, ..)) = e.line() else { return };
-    let lines = e.parsed();
-    let Some(at) = lines.iter().position(|l| l.0 == n) else { return };
-    let line = lines[at].1.clone();
-    // The same line may be there more than once
-    let before = lines[..at].iter().filter(|l| l.1 == line).count();
-    let (date, cell, scale) = (e.date, e.cell, e.scale);
-    drop(e);
-    if !close() { return }
-    let Ok(day) = app.store.borrow().range(date, date) else { return };
-    let same = |f: &dyn Fn(&Entry) -> bool| day.iter().filter(|e| f(e)).nth(before).cloned();
-    // A rule may have moved the entry to its first day
-    let other = |e: &Entry| lines.iter().enumerate().any(|(n, l)| n != at && l.1 == e.line);
-    let Some(entry) = same(&|e| e.line == line).or_else(|| day.iter().find(|e| e.line.title == line.title && !other(e)).cloned()) else { return app.go(line.repeat.and_then(|r| r.first(date)).unwrap_or(date)) };
-    if let Err(e) = open(app, date, Some(&entry.key()), None, cell, scale) { return eprintln!("entry window not opened again: {e}") }
-    let Some(e) = current() else { return };
-    let mut r = RECT::default();
-    unsafe { let _ = GetWindowRect(e.hwnd, &mut r); }
-    drop(e);
-    if let Err(e) = detail::open(app, entry, crate::system::area(&r), scale) { crate::system::message(None, &format!("상세 창을 열 수 없음\n{e}")) }
-}
-
 impl Editor {
-    fn px(&self, v: f32) -> i32 { (v * self.scale).round() as i32 }
-    fn send(&self, msg: u32, w: usize, l: isize) -> isize { unsafe { SendMessageW(self.text, msg, Some(WPARAM(w)), Some(LPARAM(l))).0 } }
-    fn content(&self) -> Vec<u16> { unsafe {
-        let mut buffer = vec![0u16; GetWindowTextLengthW(self.text) as usize + 1];
-        let n = GetWindowTextW(self.text, &mut buffer) as usize;
-        buffer.truncate(n);
-        buffer
-    } }
-    /// Position of the first character and text of every line.
-    fn lines(&self) -> Vec<(usize, String)> {
-        let mut at = 0;
-        self.content().split(|c| *c == 10).map(|l| {
-            let start = at;
-            at += l.len() + 1;
-            (start, String::from_utf16_lossy(l.strip_suffix(&[13]).unwrap_or(l)))
-        }).collect()
+    fn read(&self, app: &App) {
+        let r = app.store.borrow().range(self.date, self.date);
+        match r { Ok(l) => { self.entries.replace(l); } Err(e) => eprintln!("entries not read: {e}") }
     }
-    fn cursor(&self) -> usize {
-        let mut from = 0u32;
-        self.send(EM_GETSEL, &mut from as *mut _ as usize, 0);
-        from as usize
-    }
-    /// Number, position and text of the cursor's line.
-    fn line(&self) -> Option<(usize, usize, String)> {
-        let at = self.cursor();
-        self.lines().into_iter().enumerate().rev().find(|(_, l)| l.0 <= at).map(|(n, (at, text))| (n, at, text))
-    }
-    fn read(&self, text: &str) -> Option<Line> {
-        if self.drafts.borrow().iter().any(|d| d == note::unmarked(text)) { None } else { note::parse(text, self.date) }
-    }
-    /// Lines that become entries, with their numbers.
-    fn parsed(&self) -> Vec<(usize, Line)> { self.lines().iter().enumerate().filter_map(|(n, l)| Some((n, self.read(&l.1)?))).collect() }
-    fn marks(&self, numbers: &[usize]) -> Vec<Mark> { let l = self.lines.borrow(); numbers.iter().map(|n| l.1.get(*n).copied().unwrap_or_default()).collect() }
-    fn color(&self) -> u8 {
-        let Some((n, ..)) = self.line() else { return COLOR };
-        let usual = app().map_or(COLOR, |a| a.store.borrow().color);
-        if let Some(c) = self.lines.borrow().1.get(n).and_then(|m| m.color) { return c }
-        let (numbers, lines): (Vec<usize>, Vec<Line>) = self.parsed().into_iter().unzip();
-        let entry = numbers.iter().position(|k| *k == n).and_then(|i| match_lines(&self.saved, &lines, &self.marks(&numbers))[i]);
-        entry.map_or(usual, |k| self.saved[k].color)
-    }
-    /// The scope for the lines as they are now, and whether a rule was changed. `None` = there is nothing to ask.
-    fn scope(&self) -> Option<(Scope, bool)> {
-        let (numbers, lines): (Vec<usize>, Vec<Line>) = self.parsed().into_iter().unzip();
-        let rule = Scope::needed(&self.saved, &lines, &self.marks(&numbers))?;
-        Some((self.chosen.get().filter(|c| !(rule && *c == Scope::This)).unwrap_or(if rule { Scope::Later } else { Scope::This }), rule))
-    }
-    /// Called after every change of the text.
-    fn changed(&self) {
-        let now: Vec<String> = self.lines().into_iter().map(|l| l.1).collect();
-        {
-            let mut l = self.lines.borrow_mut();
-            let marks = note::follow(&l.0, &now).into_iter().map(|k| k.map(|k| l.1[k]).unwrap_or_default()).collect();
-            *l = (now, marks);
-        }
-        let asks = self.scope().is_some();
-        if self.asks.replace(asks) != asks {
-            let bar = if asks { BAR } else { 0.0 };
-            unsafe { let _ = SetWindowPos(self.text, None, 0, 0, self.px(SIZE.0 - 11.0 - SIDE - 14.0), self.px(SIZE.1 - HEAD - FOOT - 14.0 - bar), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE); }
-            self.send(EM_SCROLLCARET, 0, 0);
-        }
-        self.refresh();
-    }
-
-    /// A Korean syllable may still be in composition.
-    fn finish_syllable(&self) { finish_syllable(self.text) }
-    fn save(&self) -> bool {
-        self.finish_syllable();
-        if self.content().is_empty() && unsafe { GetWindowTextLengthW(self.text) } > 0 { return false }
-        let Some(app) = app() else { return false };
-        self.changed();
-        let (numbers, lines): (Vec<usize>, Vec<Line>) = self.parsed().into_iter().unzip();
-        let marks = self.marks(&numbers);
-        let scope = self.scope().map_or(Scope::This, |s| s.0);
-        let Some(changed) = app.change(|s| s.set_day(self.date, &self.saved, &lines, &marks, scope)) else { return false };
-        if changed { app.edited.set(unsafe { GetTickCount64() }) }
-        true
-    }
-    fn replace(&self, from: usize, to: usize, with: &str) {
-        let with = crate::system::wide(with);
-        self.send(EM_SETSEL, from, to as isize);
-        self.send(EM_REPLACESEL, 1, with.as_ptr() as isize);
-    }
-
-    fn parts(&self) -> Vec<(Part, RECT)> {
-        let (w, h) = (self.px(SIZE.0), self.px(SIZE.1));
-        let head = self.px(HEAD);
-        let foot = self.px(FOOT);
-        let mut all = vec![(Part::Close, RECT { left: w - self.px(34.0), top: 0, right: w, bottom: head })];
-        for (i, p) in [Part::Todo, Part::Dday, Part::Span, Part::Repeat, Part::Remind, Part::Remove].into_iter().enumerate() {
-            let left = self.px(6.0 + 29.0 * i as f32);
-            all.push((p, RECT { left, top: h - foot, right: left + self.px(29.0), bottom: h }));
-        }
-        let step = self.px(19.0);
-        for i in 0..7 {
-            let left = w - self.px(9.0) - step * (7 - i);
-            all.push((Part::Color(i as u8), RECT { left, top: h - foot, right: left + step, bottom: h }));
-        }
-        if self.asks.get() {
-            let wide = self.px(76.0);
-            let top = h - foot - self.px(BAR - 4.0);
-            for i in 0..3 { let left = self.px(11.0) + wide * i as i32; all.push((Part::Scope(i), RECT { left, top, right: left + wide, bottom: top + self.px(24.0) })) }
-        }
-        if let Some(r) = self.go.get() { all.push((Part::Detail, r)) }
-        all.extend(self.chips.borrow().iter().map(|(n, r)| (Part::Chip(*n), *r)));
-        all
-    }
-    fn part(&self, x: i32, y: i32) -> Option<Part> { self.parts().into_iter().find(|(_, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|p| p.0) }
-    fn press(&self, p: Part) {
-        self.finish_syllable();
-        match p {
-            Part::Close => { close(); }
-            Part::Todo => if let Some((_, at, text)) = self.line() { self.rewrite(at, &text, &note::toggle_box(&text)) },
-            Part::Dday => if let Some((_, at, text)) = self.line() { self.apply(at, &text, |l| l.dday = !l.dday) },
-            Part::Chip(n) => if let Some((at, text)) = self.lines().into_iter().nth(n) && let Some(l) = self.read(&text) {
-                let box_only = l.time.is_none() && l.span.is_none() && l.repeat.is_none() && l.remind.is_empty() && !l.dday;
-                self.rewrite(at, &text, &if box_only { note::toggle_box(&text) } else { note::as_text(&text) });
-            },
-            Part::Remove => if let Some((_, at, text)) = self.line() {
-                let end = at + text.encode_utf16().count();
-                let all = self.content().len();
-                // The line break after it goes too, or the one before it on the last line
-                let (from, to) = if end + 2 <= all { (at, end + 2) } else { (at.saturating_sub(2), end) };
-                self.replace(from, to, "");
-            },
-            Part::Color(c) => if let Some((n, ..)) = self.line() && let Some(to) = self.lines.borrow_mut().1.get_mut(n) { to.color = Some(c) },
-            Part::Scope(i) => if self.scope().is_some_and(|(_, rule)| !(rule && SCOPES[i] == Scope::This)) { self.chosen.set(Some(SCOPES[i])) },
-            Part::Detail => {}
-            Part::Span => self.choose(p, Pick::Span),
-            Part::Repeat => self.choose(p, Pick::Repeat),
-            Part::Remind => self.choose(p, Pick::Remind),
-        }
-        self.refresh();
-    }
-    fn rewrite(&self, at: usize, old: &str, new: &str) { self.replace(at, at + old.encode_utf16().count(), new) }
-
-    /// Shows a menu for the cursor's line and writes the choice into it.
-    fn choose(&self, p: Part, menu: Pick) {
-        let Some((_, at, text)) = self.line() else { return };
-        let mut now = Line::default();
-        note::edit(&text, self.date, |l| now = l.clone());
-        let Some((_, r)) = self.parts().into_iter().find(|q| q.0 == p) else { return };
-        let mut corner = POINT { x: r.left, y: r.top };
-        unsafe { let _ = ClientToScreen(self.hwnd, &mut corner); }
-        // The window may be closed while the menu is open, for example when Windows shuts down
-        let Some(f) = pick::ask(self.hwnd, menu, &now, self.date, corner) else { return };
-        if self.closing.get() { return }
-        self.apply(at, &text, f);
-    }
-    /// Changes what a line says besides its title.
-    fn apply(&self, at: usize, text: &str, f: impl Fn(&mut Line)) {
-        let mut draft = false;
-        let (new, end) = note::edit(text, self.date, |l| { f(l); draft = l.title.is_empty() && l.time.is_none() });
-        if draft { self.drafts.borrow_mut().push(note::unmarked(&new).into()) }
-        self.rewrite(at, text, &new);
-        let end = at + new[..end].encode_utf16().count();
-        self.send(EM_SETSEL, end, end as isize);
-    }
-    fn refresh(&self) { unsafe { let _ = InvalidateRect(Some(self.hwnd), None, false); } }
-
-    fn paint(&self) { unsafe {
-        let mut ps = PAINTSTRUCT::default();
-        let screen = BeginPaint(self.hwnd, &mut ps);
-        let (w, h) = (self.px(SIZE.0), self.px(SIZE.1));
-        // Drawn off screen first, so that it does not flicker while typing
-        let dc = CreateCompatibleDC(Some(screen));
-        let sheet = CreateCompatibleBitmap(screen, w, h);
-        let old = SelectObject(dc, sheet.into());
-        let bgr = |c: u32| COLORREF((c & 0xff) << 16 | (c & 0xff00) | c >> 16);
-        let fill = |r: RECT, c: u32| { let b = CreateSolidBrush(bgr(c)); FillRect(dc, &r, b); let _ = DeleteObject(b.into()); };
-        let frame = |r: RECT, back: u32, line: u32, round: f32| {
-            let (b, p) = (CreateSolidBrush(bgr(back)), CreatePen(PS_SOLID, self.px(1.0).max(1), bgr(line)));
-            let (ob, op) = (SelectObject(dc, b.into()), SelectObject(dc, p.into()));
-            let _ = RoundRect(dc, r.left, r.top, r.right, r.bottom, self.px(round), self.px(round));
-            SelectObject(dc, ob); SelectObject(dc, op);
-            let _ = DeleteObject(b.into()); let _ = DeleteObject(p.into());
+    /// Goes on with an entry of the day, or with a new one.
+    fn turn_to(&self, app: &App, key: Option<&Key>) {
+        let today = app.count().today;
+        let at = key.and_then(|k| self.entries.borrow().iter().position(|e| e.key() == *k));
+        let entry = at.map(|n| self.entries.borrow()[n].clone());
+        let form = match &entry {
+            Some(e) => Form::of(self.date, today, Draft { date: e.date, line: e.line.clone(), more: e.more.clone(), color: e.color }, e.origin.is_some()),
+            None => {
+                let store = app.store.borrow();
+                let kind = store.setting("kind").ok().flatten().and_then(|k| Sort::ALL.get(k.parse::<usize>().ok()?).map(|s| s.0));
+                Form::new(self.date, today, kind.unwrap_or(Sort::Event), store.color)
+            }
         };
-        let write = |text: &str, mut r: RECT, font: HFONT, c: u32, how: DRAW_TEXT_FORMAT| -> i32 {
-            let mut t: Vec<u16> = text.encode_utf16().collect();
-            SelectObject(dc, font.into());
-            SetTextColor(dc, bgr(c));
-            let mut size = r;
-            DrawTextW(dc, &mut t, &mut size, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
-            DrawTextW(dc, &mut t, &mut r, how | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
-            size.right - size.left
-        };
-        SetBkMode(dc, TRANSPARENT);
-        let s = self.shade;
-        fill(RECT { left: 0, top: 0, right: w, bottom: h }, s.back);
-        let head = RECT { left: 0, top: 0, right: w, bottom: self.px(HEAD) };
-        fill(head, s.side);
-        fill(RECT { left: 0, top: h - self.px(FOOT), right: w, bottom: h - self.px(FOOT) + self.px(1.0).max(1) }, s.line);
-        let (_, m, d) = self.date.ymd();
-        let holiday = playvas_calendar_core::holiday::name_of(self.date);
-        let red = holiday.is_some() || self.date.is_weekend();
-        let mut r = RECT { left: self.px(11.0), ..head };
-        r.left += write(&format!("{m}월 {d}일 {}", WEEKDAYS[self.date.weekday() as usize]), r, self.bold, if red { s.red } else { s.ink }, DT_LEFT) + self.px(7.0);
-        if let Some(name) = holiday { write(&name, RECT { right: w - self.px(36.0), ..r }, self.small, s.red, DT_LEFT | DT_END_ELLIPSIS); }
-        let color = self.color();
-        let scope = self.scope().filter(|_| self.asks.get());
-        self.chips.borrow_mut().clear();
-        self.go.set(None);
-        let here = self.line().map(|l| l.0);
-        for (p, r) in self.parts() {
-            match p {
-                Part::Close => { write("\u{E8BB}", r, self.cross, s.sub, DT_CENTER); }
-                Part::Todo => { write("\u{E73A}", r, self.symbols, s.sub, DT_CENTER); }
-                Part::Dday => { write("\u{E7C1}", r, self.symbols, s.sub, DT_CENTER); }
-                Part::Span => { write("\u{E787}", r, self.symbols, s.sub, DT_CENTER); }
-                Part::Repeat => { write("\u{E8EE}", r, self.symbols, s.sub, DT_CENTER); }
-                Part::Remind => { write("\u{EA8F}", r, self.symbols, s.sub, DT_CENTER); }
-                Part::Remove => { write("\u{E74D}", r, self.symbols, s.sub, DT_CENTER); }
-                Part::Color(c) => {
-                    let k = self.px(13.0);
-                    let (x, y) = ((r.left + r.right - k) / 2, (r.top + r.bottom - k) / 2);
-                    let around = self.px(3.0);
-                    if color == c { frame(RECT { left: x - around, top: y - around, right: x + k + around, bottom: y + k + around }, s.back, s.ink, 5.0) }
-                    frame(RECT { left: x, top: y, right: x + k, bottom: y + k }, PALETTE[c as usize], PALETTE[c as usize], 4.0);
-                }
-                Part::Scope(i) => if let Some((chosen, rule)) = scope {
-                    let on = SCOPES[i] == chosen;
-                    if on { frame(r, s.tint, s.accent, 5.0) }
-                    write(SCOPE_NAMES[i], r, self.small, if on { s.accent } else if rule && SCOPES[i] == Scope::This { s.off } else { s.sub }, DT_CENTER);
-                },
-                Part::Chip(_) | Part::Detail => {}
-            }
+        let m = form.more_text().clone();
+        let title = form.title().to_string();
+        self.form.replace(form);
+        self.entry.replace(entry);
+        self.typed.set(None);
+        self.fill(TITLE, &title);
+        for (n, text) in [(PLACE, m.place), (LINK, m.link), (MEMO, m.memo.replace('\n', "\r\n"))] { self.fill(n, &text) }
+        let n = at.unwrap_or(self.entries.borrow().len().saturating_sub(1));
+        self.first.set(self.first.get().clamp((n + 1).saturating_sub(ROWS), n));
+    }
+    fn fill(&self, n: usize, text: &str) {
+        if self.fields[n].text() == text { return }
+        self.fills.set(true);
+        self.fields[n].set(text);
+        self.fills.set(false);
+    }
+    /// Takes what was written into a control of the open list last.
+    fn settle(&self) {
+        for f in &self.fields { f.finish_syllable() }
+        if let Some(n) = self.typed.take() { self.form.borrow_mut().write_small(n == SECOND, &self.fields[n].text()) }
+    }
+    /// Stores the entry, if there is something to store.
+    fn store(&self, app: &App) -> bool {
+        self.settle();
+        let (d, changed, new) = { let f = self.form.borrow(); (f.result(), f.changed(), f.was.is_none()) };
+        let Some(d) = d.filter(|_| changed) else { return true };
+        app.edited.set(unsafe { GetTickCount64() });
+        if new {
+            let kind = Sort::ALL.iter().position(|s| s.0 == Sort::of(&d.line)).unwrap_or(0).to_string();
+            let Some(_) = app.change(|s| { if s.setting("kind")?.as_ref() != Some(&kind) { s.set_setting("kind", &kind)? } s.add_all(d.date, d.line, d.more, d.color) }) else { return false };
+            return true;
         }
-        // What was recognised, next to its line
-        let (top, bottom) = (self.px(HEAD), h - self.px(FOOT) - if scope.is_some() { self.px(BAR) } else { 0 });
-        let icon = self.px(14.0);
-        for (n, (at, text)) in self.lines().into_iter().enumerate() {
-            let Some(l) = self.read(&text) else { continue };
-            let y = (self.send(EM_POSFROMCHAR, at, 0) >> 16) as i16 as i32 + self.px(HEAD + 8.0) + self.px(1.0);
-            let row = RECT { left: 0, top: y, right: w - self.px(GO), bottom: y + self.px(15.0) };
-            if row.top < top || row.bottom > bottom { continue }
-            if here == Some(n) {
-                let r = RECT { left: row.right, right: w - self.px(2.0), top: row.top - self.px(3.0), bottom: row.bottom + self.px(3.0) };
-                write("\u{E76C}", r, self.cross, s.sub, DT_CENTER);
-                self.go.set(Some(r));
-            }
-            // The first one is written out, the others only have their sign
-            let mut all: Vec<(&str, String)> = Vec::new();
-            if let Some(r) = &l.repeat { all.push(("\u{E8EE}", Repeat { holidays: if r.on == On::Week(WORKDAYS) { r.holidays } else { Holidays::Keep }, ..r.clone() }.to_string())) }
-            if let Some((a, b)) = l.span { let d = |d: Date| { let (_, m, k) = d.ymd(); format!("{m}/{k}") }; all.push(("\u{E787}", format!("{}~{}", d(a), d(b)))) }
-            if let Some((h, m)) = l.time { all.push(("\u{E823}", format!("{h:02}:{m:02}"))) }
-            if let Some(m) = l.remind.first() { all.push(("\u{EA8F}", note::before(*m, if l.time.is_some() { "정각" } else { "당일" }))) }
-            if l.dday { all.push(("\u{E7C1}", "D-day".into())) }
-            if all.is_empty() && l.done.is_some() { all.push(("\u{E73A}", "할 일".into())) }
-            let Some((_, name)) = all.first().cloned() else { continue };
-            let mut size = RECT::default();
-            let mut t: Vec<u16> = name.encode_utf16().collect();
-            SelectObject(dc, self.small.into());
-            DrawTextW(dc, &mut t, &mut size, DT_CALCRECT | DT_SINGLELINE);
-            let signs = icon * all.len() as i32;
-            let wide = (size.right + self.px(3.0)).min(self.px(SIDE - 10.0) - signs);
-            let r = RECT { left: row.right - wide - signs - self.px(10.0), ..row };
-            frame(r, s.tint, s.tint, 5.0);
-            let mut x = r.left + self.px(4.0);
-            for (i, (sign, _)) in all.iter().enumerate() {
-                write(sign, RECT { left: x, right: x + icon, ..r }, self.cross, s.accent, DT_CENTER);
-                x += icon;
-                if i == 0 { write(&name, RECT { left: x + self.px(2.0), right: x + wide, ..r }, self.small, s.accent, DT_LEFT | DT_END_ELLIPSIS); x += wide }
-            }
-            self.chips.borrow_mut().push((n, r));
+        let scope = self.form.borrow().scope().map_or(Scope::This, |s| SCOPES[s.0]);
+        let Some(e) = self.entry.borrow().clone() else { return true };
+        app.change(|s| s.revise(&e, d.date, &d.line, &d.more, d.color, scope)).is_some()
+    }
+    /// Nothing is being stored any more. What was written while a message told that it failed is taken now.
+    fn reopen(&self, app: &App) {
+        self.closing.set(false);
+        let missed = self.missed.take();
+        for n in (0..self.fields.len()).filter(|n| missed & 1 << n != 0) { self.wrote(app, n) }
+    }
+    /// Stores it and goes on with another one. `false` = that failed, and nothing changes.
+    fn go_on(&self, app: &App, key: Option<&Key>) -> bool {
+        if self.closing.get() { return false }
+        self.settle();
+        self.closing.set(true);
+        let stored = self.store(app);
+        self.reopen(app);
+        if stored { self.read(app); self.turn_to(app, key) }
+        stored
+    }
+    /// Draws it again. `typing` = the control that is being written into, which keeps its text.
+    fn arrange(&self, app: &App, typing: Option<usize>) {
+        let mut r = RECT::default();
+        unsafe { let _ = GetWindowRect(self.hwnd, &mut r); }
+        let at = Area { y: self.top.get(), h: 1, ..area(&r) };
+        let work = place::home(at, &work_areas());
+        let form = self.form.borrow().clone();
+        let entries = self.entries.borrow();
+        let key = self.entry.borrow().as_ref().map(|e| e.key());
+        let theme = app.solid();
+        let head = app.day(self.date, entries.iter().map(|e| listed(e, self.date, &theme)).collect());
+        let around = Around { head: &head, chosen: key.and_then(|k| entries.iter().position(|e| e.key() == k)), first: self.first.get(), moved: self.grip.get().and_then(|g| Some((g.0, g.2?))), week_start: app.week_start() };
+        let v = day::compose(self.scale.get(), &app.fonts, app.shade(), &form, &around, work.h as f32);
+        let small = form.small();
+        if typing != Some(TITLE) { self.fill(TITLE, form.title()) }
+        for (n, text) in [(FIRST, &small[0]), (SECOND, &small[1])] { if typing != Some(n) { self.fill(n, text) } }
+        let lost = v.fields.iter().zip(&self.fields).any(|(r, f)| r.is_none() && unsafe { GetFocus() } == f.hwnd);
+        for (f, r) in self.fields.iter().zip(&v.fields) { f.place(*r) }
+        let h = v.h as i32;
+        let to = if v.fields[TITLE].is_some() { TITLE } else { FIRST };
+        self.view.replace(Some(v));
+        drop(entries);
+        unsafe {
+            let y = at.y.min(work.bottom() - h).max(work.y);
+            if (r.top, r.bottom) != (y, y + h) { let _ = SetWindowPos(self.hwnd, None, r.left, y, r.right - r.left, h, SWP_NOZORDER | SWP_NOACTIVATE); }
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
-        let _ = BitBlt(screen, 0, 0, w, h, Some(dc), 0, 0, SRCCOPY);
-        SelectObject(dc, GetStockObject(SYSTEM_FONT));
-        SelectObject(dc, old);
-        let _ = DeleteObject(sheet.into());
-        let _ = DeleteDC(dc);
-        let _ = EndPaint(self.hwnd, &ps);
+        if lost { self.focus(to, false) }
+        let now = form.result().filter(|_| form.changed());
+        if *self.seen.borrow() != now || !unsafe { IsWindowVisible(self.hwnd) }.as_bool() { self.seen.replace(now); app.redraw(None) }
+    }
+    /// Puts the cursor into a control, at its end or with all of it selected.
+    fn focus(&self, n: usize, all: bool) { unsafe {
+        let _ = SetFocus(Some(self.fields[n].hwnd));
+        let end = if all { (0, -1) } else { let n = self.fields[n].text().encode_utf16().count(); (n, n as isize) };
+        SendMessageW(self.fields[n].hwnd, EM_SETSEL, Some(WPARAM(end.0)), Some(LPARAM(end.1)));
     } }
+    fn hit(&self, (x, y): (f32, f32)) -> Option<Do> { self.view.borrow().as_ref()?.panel.hit(x, y).filter(|h| *h != Do::Nothing) }
+    /// The mouse is over the open list.
+    fn in_list(&self, (x, y): (f32, f32)) -> bool { self.view.borrow().as_ref().and_then(|v| v.list).is_some_and(|r| x >= r.x && x < r.right() && y >= r.y && y < r.bottom()) }
+    fn shown(&self) -> usize { self.view.borrow().as_ref().map_or(0, |v| (v.rows.h / (ROW * self.scale.get())).round() as usize) }
+    fn shut_list(&self, app: &App) { if self.form.borrow().list.is_some() { self.settle(); self.form.borrow_mut().list = None; self.arrange(app, None) } }
+
+    fn press(&self, app: &App, at: (f32, f32)) {
+        self.settle();
+        let Some(what) = self.hit(at) else {
+            if self.in_list(at) { return self.arrange(app, None) }
+            if self.form.borrow().list.is_some() { return self.shut_list(app) }
+            // It is moved by its head
+            if self.view.borrow().as_ref().is_some_and(|v| at.1 < v.rows.y) { unsafe {
+                let mut p = POINT::default();
+                let _ = GetCursorPos(&mut p);
+                SendMessageW(self.hwnd, WM_NCLBUTTONDOWN, Some(WPARAM(HTCAPTION as usize)), Some(LPARAM(((p.y as u16 as isize) << 16) | p.x as u16 as isize)));
+                let mut r = RECT::default();
+                if GetWindowRect(self.hwnd, &mut r).is_ok() { self.top.set(r.top) }
+            } }
+            return;
+        };
+        match what {
+            Do::Close => { close(); return }
+            Do::Save => return self.enter(app),
+            Do::Cancel if !self.form.borrow().removing => { finish(false); return }
+            Do::Remove if self.form.borrow().was.as_ref().is_some_and(|w| !w.1) => return self.remove(app, Scope::This),
+            Do::RemoveScope(i) => return self.remove(app, SCOPES[i]),
+            Do::Row(n) => { self.grip.set(Some((n, at.1, None))); unsafe { SetCapture(self.hwnd); } return }
+            Do::Check(n) => return self.check(app, n),
+            Do::Day(d) => { self.form.borrow_mut().hold(d); unsafe { SetCapture(self.hwnd); } }
+            Do::Open => {
+                let page = more::web(&self.form.borrow().more_text().link);
+                if let Some(page) = page && !show(&page) { self.tells.set(true); message(Some(self.hwnd), "링크를 열 수 없음"); self.tells.set(false) }
+            }
+            _ => {
+                self.form.borrow_mut().press(what);
+                // What is shown now is written next
+                if what == Do::More && self.form.borrow().more { self.arrange(app, None); return self.focus(PLACE, false) }
+            }
+        }
+        self.arrange(app, None);
+    }
+    /// The entry is complete: a new one is followed by the next, and changes close the window.
+    fn enter(&self, app: &App) {
+        let new = self.form.borrow().was.is_none() && self.form.borrow().result().is_some();
+        if !new { close(); return }
+        let day = self.form.borrow().result().map(|d| d.date);
+        if self.go_on(app, None) {
+            self.first.set(self.entries.borrow().len());
+            if let Some(d) = day && d != self.date { app.frame(d) }
+            self.arrange(app, None);
+            self.focus(TITLE, false);
+        }
+    }
+    fn check(&self, app: &App, n: usize) {
+        let Some(e) = self.entries.borrow().get(n).cloned() else { return };
+        let (own, done) = (self.entry.borrow().as_ref().is_some_and(|o| o.key() == e.key()), e.line.done != Some(true));
+        let stored = app.change(|s| s.set_done(&e, done)).is_some();
+        self.read(app);
+        // What is being written about it goes on
+        if own && stored {
+            let now = self.entries.borrow().iter().find(|o| o.key() == e.key()).cloned();
+            if let Some(now) = now { self.entry.replace(Some(now)); self.form.borrow_mut().tick(done) }
+        }
+        self.arrange(app, None);
+    }
+    fn remove(&self, app: &App, scope: Scope) {
+        let Some(e) = self.entry.borrow().clone() else { return };
+        app.edited.set(unsafe { GetTickCount64() });
+        if self.closing.replace(true) { return }
+        let gone = app.change(|s| s.remove(&e, scope)).is_some();
+        self.reopen(app);
+        if gone { finish(false); }
+    }
+    /// The mouse moved with the button held down.
+    fn drag(&self, app: &App, at: (f32, f32)) {
+        if let Some((n, from, to)) = self.grip.get() {
+            if to.is_none() && (at.1 - from).abs() < 5.0 * self.scale.get() { return }
+            let day = self.entries.borrow();
+            // The others have no place of their own
+            if day.get(n).is_none_or(|e| e.origin.is_some() || e.line.span.is_some()) { return }
+            let top = self.view.borrow().as_ref().map_or(0.0, |v| v.rows.y);
+            let new = (self.first.get().min(day.len() - self.shown()) as f32 + (at.1 - top) / (ROW * self.scale.get())).round().clamp(0.0, day.len() as f32) as usize;
+            drop(day);
+            if to != Some(new) { self.grip.set(Some((n, from, Some(new)))); self.arrange(app, None) }
+        } else if self.form.borrow().holds() && let Some(Do::Day(d)) = self.hit(at) && self.form.borrow_mut().reach(d) { self.arrange(app, None) }
+    }
+    fn let_go(&self, app: &App) {
+        let grip = self.grip.take();
+        let held = self.form.borrow().holds();
+        unsafe { if GetCapture() == self.hwnd { let _ = ReleaseCapture(); } }
+        match grip {
+            Some((n, _, None)) => {
+                let key = self.entries.borrow().get(n).map(|e| e.key());
+                if self.entry.borrow().as_ref().map(|e| e.key()) == key || self.go_on(app, key.as_ref()) { self.arrange(app, None); self.focus(TITLE, false) }
+            }
+            Some((n, _, Some(to))) => {
+                let (e, to) = { let day = self.entries.borrow(); (day[n].clone(), day[..to].iter().enumerate().filter(|(i, e)| *i != n && e.origin.is_none() && e.line.span.is_none()).count()) };
+                app.change(|s| s.put_at(&e, to));
+                self.read(app);
+                self.arrange(app, None);
+            }
+            None if held => { self.form.borrow_mut().let_go(); self.arrange(app, None) }
+            None => {}
+        }
+    }
+    fn turn_wheel(&self, app: &App, turned: i32, at: (f32, f32)) {
+        let turned = self.wheel.get() + turned;
+        self.wheel.set(turned % 120);
+        let steps = -(turned / 120);
+        if steps == 0 || self.grip.get().is_some() { return }
+        if self.in_list(at) {
+            if !matches!(self.form.borrow().list, Some(List::Date | List::Last)) { return }
+            self.form.borrow_mut().press(Do::Turn(steps));
+        } else {
+            let most = self.entries.borrow().len() - self.shown();
+            self.first.set(self.first.get().min(most).saturating_add_signed(steps as isize).min(most));
+        }
+        self.arrange(app, None);
+    }
+    /// Something was written.
+    fn wrote(&self, app: &App, n: usize) {
+        let text = |n: usize| self.fields[n].text();
+        match n {
+            TITLE => self.form.borrow_mut().write_title(&text(TITLE)),
+            FIRST | SECOND => {
+                self.typed.set(Some(n));
+                // A day is only taken when it is complete
+                let f = self.form.borrow();
+                if n == SECOND && f.list == Some(List::Repeat) && f.ends() == Ends::Day { return }
+                drop(f);
+                self.form.borrow_mut().write_small(n == SECOND, &text(n));
+            }
+            _ => self.form.borrow_mut().write_more(&text(PLACE), &text(LINK), &text(MEMO)),
+        }
+        self.arrange(app, Some(n));
+    }
 }
 
 unsafe extern "system" fn editor_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT { unsafe {
     let other = || DefWindowProcW(hwnd, msg, w, l);
-    let Some(e) = current().filter(|e| e.hwnd == hwnd) else { return other() };
-    let point = (l.0 as i16 as i32, (l.0 >> 16) as i16 as i32);
+    let (Some(e), Some(app)) = (current().filter(|e| e.hwnd == hwnd), app()) else { return other() };
+    let at = ((l.0 as i16) as f32 + 0.5, ((l.0 >> 16) as i16) as f32 + 0.5);
     match msg {
-        WM_PAINT => e.paint(),
+        WM_PAINT => { let v = e.view.borrow(); if let Some(v) = &*v {
+            let mut shapes = v.panel.shapes.clone();
+            shapes.extend(e.fields.iter().position(|f| f.hwnd == GetFocus()).and_then(|n| v.around(n, e.scale.get(), app.shade())));
+            sheet::paint(&app, hwnd, &shapes, &[], &app.shade().theme(), e.scale.get()) } else { return other() } }
         WM_ERASEBKGND => return LRESULT(1),
-        WM_CTLCOLOREDIT => return field_colors(w, e.shade),
-        WM_COMMAND if matches!((w.0 >> 16) as u32, EN_CHANGE) => e.changed(),
-        WM_COMMAND if (w.0 >> 16) as u32 == EN_VSCROLL => e.refresh(),
-        // The left button must not take the focus from the text
-        // The lines may have changed in the details: they are read again before a button is used
-        WM_LBUTTONDOWN if detail::is_open() => {
-            let closes = e.part(point.0, point.1) == Some(Part::Close);
-            drop(e);
-            if detail::close() { if closes { close(); } else if let Some(app) = app() { again(&app) } }
+        WM_CTLCOLOREDIT => { let s = app.shade(); return sheet::colors(w, s.ink, if e.fields[FIRST..].iter().any(|f| f.hwnd.0 as isize == l.0) { s.chip } else { s.raise }) }
+        WM_COMMAND if e.fills.get() => {}
+        WM_COMMAND if e.closing.get() => if (w.0 >> 16) as u32 == EN_CHANGE && let Some(n) = e.fields.iter().position(|f| f.hwnd.0 as isize == l.0) { e.missed.set(e.missed.get() | 1 << n) },
+        WM_COMMAND => if let Some(n) = e.fields.iter().position(|f| f.hwnd.0 as isize == l.0) { match (w.0 >> 16) as u32 {
+            EN_CHANGE => e.wrote(&app, n),
+            EN_KILLFOCUS if e.typed.get() == Some(n) => { e.settle(); e.arrange(&app, None) }
+            EN_SETFOCUS | EN_KILLFOCUS => { let _ = InvalidateRect(Some(hwnd), None, false); }
+            _ => {}
+        } },
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => e.press(&app, at),
+        WM_MOUSEMOVE if w.0 & 1 != 0 => e.drag(&app, at),
+        WM_LBUTTONUP => e.let_go(&app),
+        // Another window has taken the mouse
+        WM_CAPTURECHANGED if HWND(l.0 as *mut _) != hwnd => if e.grip.take().is_some_and(|g| g.2.is_some()) { e.arrange(&app, None) },
+        WM_MOUSEWHEEL => e.turn_wheel(&app, (w.0 >> 16) as i16 as i32, sheet::mouse(hwnd)),
+        WM_SETCURSOR if HWND(w.0 as *mut _) == hwnd => { SetCursor(LoadCursorW(None, if e.hit(sheet::mouse(hwnd)).is_some() { IDC_HAND } else { IDC_ARROW }).ok()); return LRESULT(1) }
+        WM_DPICHANGED => {
+            let to = &*(l.0 as *const RECT);
+            e.scale.set(scale_of(hwnd));
+            for f in &e.fields { f.scale(e.scale.get()) }
+            let _ = SetWindowPos(hwnd, None, to.left, to.top, (WIDTH * e.scale.get()).round() as i32, to.bottom - to.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            e.top.set(to.top);
+            e.arrange(&app, e.typed.get());
         }
-        WM_LBUTTONDOWN => match e.part(point.0, point.1) {
-            // It closes this window and opens it again
-            Some(Part::Detail) => { drop(e); if let Some(app) = app() { details(&app) } }
-            Some(p) => e.press(p),
-            None => {}
-        },
-        WM_SETCURSOR if HWND(w.0 as *mut _) == hwnd => {
-            let mut p = POINT::default();
-            let _ = GetCursorPos(&mut p);
-            let _ = ScreenToClient(hwnd, &mut p);
-            SetCursor(LoadCursorW(None, if e.part(p.x, p.y).is_some() { IDC_HAND } else { IDC_ARROW }).ok());
-            return LRESULT(1);
+        WM_SETFOCUS => e.focus(TITLE, false),
+        WM_ACTIVATE if w.0 & 0xffff == 0 && !e.closing.get() && !e.tells.get() => { let _ = PostMessageW(Some(hwnd), DONE, WPARAM(0), LPARAM(0)); }
+        ENTER => {
+            let list = e.form.borrow().list;
+            e.settle();
+            match list {
+                Some(List::Remind) if w.0 >= FIRST && e.form.borrow().new_reminder().is_some() => { e.form.borrow_mut().press(Do::AddRemind); e.arrange(&app, None) }
+                Some(_) => e.shut_list(&app),
+                None => e.enter(&app),
+            }
         }
-        WM_SETFOCUS => { let _ = SetFocus(Some(e.text)); }
-        // The details stand next to it and close it in the end
-        WM_ACTIVATE if w.0 & 0xffff == 0 && !e.closing.get() && !detail::is(HWND(l.0 as *mut _)) => { let _ = PostMessageW(Some(hwnd), DONE, WPARAM(0), LPARAM(0)); }
-        DETAILS => { drop(e); if let Some(app) = app() { details(&app) } }
-        DONE | WM_CLOSE => { close(); }
+        DONE => { close(); }
+        // One step back after the other
+        WM_CLOSE => if e.form.borrow().list.is_some() { e.shut_list(&app) } else if e.form.borrow().removing { e.form.borrow_mut().press(Do::Cancel); e.arrange(&app, None) } else { close(); },
         _ => return other(),
     }
     LRESULT(0)
 } }
-
-unsafe extern "system" fn text_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT { unsafe {
-    let Some(e) = current().filter(|e| e.text == hwnd) else { return DefWindowProcW(hwnd, msg, w, l) };
-    let control = || GetKeyState(VK_CONTROL.0 as i32) < 0;
-    let key = VIRTUAL_KEY(w.0 as u16);
+unsafe extern "system" fn field_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT { unsafe {
+    let Some((e, n)) = current().and_then(|e| { let n = e.fields.iter().position(|f| f.hwnd == hwnd)?; Some((e, n)) }) else { return DefWindowProcW(hwnd, msg, w, l) };
+    let held = |k: VIRTUAL_KEY| GetKeyState(k.0 as i32) < 0;
+    let leaves = n != MEMO || held(VK_CONTROL);
     match msg {
-        WM_KEYDOWN if key == VK_ESCAPE || (key == VK_RETURN && control()) => { let _ = PostMessageW(Some(e.hwnd), DONE, WPARAM(0), LPARAM(0)); return LRESULT(0) }
-        WM_KEYDOWN if key == VK_D && control() => { let _ = PostMessageW(Some(e.hwnd), DETAILS, WPARAM(0), LPARAM(0)); return LRESULT(0) }
-        WM_KEYDOWN if key == VK_A && control() => { e.send(EM_SETSEL, 0, -1); return LRESULT(0) }
+        WM_KEYDOWN => match VIRTUAL_KEY(w.0 as u16) {
+            VK_ESCAPE => { let _ = PostMessageW(Some(e.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)); return LRESULT(0) }
+            VK_RETURN if leaves => { let _ = PostMessageW(Some(e.hwnd), ENTER, WPARAM(n), LPARAM(0)); return LRESULT(0) }
+            VK_TAB => {
+                let step = if held(VK_SHIFT) { e.fields.len() - 1 } else { 1 };
+                let mut to = n;
+                loop { to = (to + step) % e.fields.len(); if to == n || IsWindowVisible(e.fields[to].hwnd).as_bool() { break } }
+                e.focus(to, to != MEMO);
+                return LRESULT(0);
+            }
+            VK_A if held(VK_CONTROL) => { SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1))); return LRESULT(0) }
+            _ => {}
+        },
+        // A click into the entry itself shuts the list
+        WM_LBUTTONDOWN if n < FIRST && e.form.borrow().list.is_some() => if let Some(app) = app() { e.shut_list(&app) },
         // Characters of the keys above, which would only beep
-        WM_CHAR if matches!(w.0, 1 | 4 | 27) || (w.0 == 10 && control()) => return LRESULT(0),
+        WM_CHAR if matches!(w.0, 1 | 9 | 27) || (leaves && matches!(w.0, 10 | 13)) => return LRESULT(0),
         _ => {}
     }
-    let r = CallWindowProcW(e.before, hwnd, msg, w, l);
-    // The chosen colour belongs to the line of the cursor
-    if matches!(msg, WM_KEYUP | WM_LBUTTONUP | WM_MOUSEWHEEL) { e.refresh() }
-    r
+    CallWindowProcW(e.fields[n].before, hwnd, msg, w, l)
 } }

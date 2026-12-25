@@ -373,3 +373,42 @@ fn a_large_file_is_taken_in_quickly() {
     let all = day(&s, 24);
     assert!(all.len() == 12_000 && all.is_sorted_by_key(|e| e.line.time) && begin.elapsed().as_secs() < 20);
 }
+#[test]
+fn an_entry_is_added_with_everything_it_says() {
+    let f = Folder::new("all");
+    let mut s = f.open();
+    assert!(s.is_empty().unwrap());
+    add(&mut s, 24, "19:30 헬스");
+    let line = note::parse("17:00 케이크 찾기", d(24)).unwrap();
+    s.add_all(d(24), line, More { until: Some((17, 30)), ..place("성수동") }, 2).unwrap();
+    let e = &day(&s, 24)[0];
+    assert_eq!((&*e.line.title, e.more.until, &*e.more.place, e.color), ("케이크 찾기", Some((17, 30)), "성수동", 2));
+    assert!(!s.is_empty().unwrap());
+    // Every day of a rule has it, and so has an entry over several days
+    s.add_all(d(24), note::parse("매주 금 회의", d(24)).unwrap(), place("3층"), 1).unwrap();
+    assert_eq!([25, 32].map(|k| day(&s, k)[0].more.place.clone()), ["3층", "3층"]);
+    s.add_all(d(28), note::parse("12/28~12/31 휴가", d(28)).unwrap(), place("제주"), 1).unwrap();
+    assert_eq!((day(&s, 30)[0].more.place.clone(), day(&s, 30)[0].date), ("제주".into(), d(28)));
+    for _ in 0..4 { s.undo().unwrap(); }
+    assert!(s.is_empty().unwrap());
+}
+#[test]
+fn the_order_of_a_day_can_be_changed() {
+    let f = Folder::new("put");
+    let mut s = f.open();
+    for t in ["하나", "둘", "셋", "매주 목 21:00 헬스", "12/24~12/25 여행"] { add(&mut s, 24, t) }
+    let titles = |s: &Store| day(s, 24).iter().map(|e| e.line.title.clone()).collect::<Vec<_>>().join(" ");
+    let one = |s: &Store, t: &str| day(s, 24).into_iter().find(|e| e.line.title == t).unwrap();
+    assert_eq!(titles(&s), "여행 하나 둘 셋 헬스");
+    let e = one(&s, "셋");
+    assert!(s.put_at(&e, 0).unwrap());
+    assert_eq!(titles(&s), "여행 셋 하나 둘 헬스");
+    let e = one(&s, "셋");
+    assert!(s.put_at(&e, 9).unwrap());
+    assert!(!s.put_at(&e, 2).unwrap(), "it is there already");
+    assert_eq!(titles(&s), "여행 하나 둘 셋 헬스");
+    // Those have no place of their own
+    for t in ["헬스", "여행"] { let e = one(&s, t); assert!(!s.put_at(&e, 0).unwrap()) }
+    s.undo().unwrap();
+    assert_eq!(titles(&s), "여행 셋 하나 둘 헬스");
+}

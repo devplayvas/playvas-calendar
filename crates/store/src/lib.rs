@@ -279,6 +279,8 @@ impl Store {
         }
         Ok(arrange(out))
     }
+    /// Whether nothing was ever kept: no entry and nothing to do.
+    pub fn is_empty(&self) -> Result<bool> { self.db.query_row("SELECT NOT EXISTS (SELECT 1 FROM entry WHERE deleted = 0) AND NOT EXISTS (SELECT 1 FROM todo WHERE deleted = 0)", [], |r| r.get(0)) }
     /// The entry as it is now. `None` when it is not shown any more.
     pub fn find(&self, (id, origin): &Key) -> Result<Option<Entry>> {
         let Some(r) = self.get(id)?.filter(|r| r.state == State::Live) else { return Ok(None) };

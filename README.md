@@ -21,22 +21,24 @@ A free and open-source desktop calendar for Windows 10 and 11.
 |---|---|
 | **Any size** | From 180 × 140 pixels to the whole screen. Text is laid out again for every size instead of being stretched: a large calendar shows times and titles, a small one shows dates and colour dots, a tall one adds a list of upcoming entries |
 | **On the desktop** | Stays behind all other windows and in front of the wallpaper, also after Win+D. Moves and resizes by dragging, and can be locked so that clicks pass through |
-| **Writing in a day** | Double-click a day, or click its plus sign, and write one line per entry. `15:30 bank` becomes an appointment, `[] milk` a to-do. Entries move to another day by dragging, also across months. Colours, undo and redo |
+| **Adding by clicking** | Double-click a day, or its plus sign, and write a title. Date, time, repetition, reminders, colour and symbol are buttons that open a list to choose from, and the entry is already shown in the calendar while it is written. Enter adds it and leaves the window open for the next one. The entries of the day are listed above, to be changed, checked off or put in another order |
+| **Or by writing** | `15:30 bank` or `매월 25일 rent` in the title sets the time or the repetition, and one button turns this off for a title that should stay as it is |
+| **Moving** | Entries move to another day by dragging, also across months. Undo and redo |
 | **Quick entry from anywhere** | `Ctrl+Alt+N` opens one line over any program. `내일 오후 5시 케이크 찾기` is read as tomorrow at 17:00, shown before it is saved, next to what is already planned for that day. Dates such as `다음 주 화요일`, `말일`, `3일 뒤` and `1/5` are understood |
 | **Calendar at the taskbar** | A click on the icon in the notification area opens a small calendar with the entries of the coming days and a line for a new one, also while windows cover the desktop |
 | **Bring to front** | `Ctrl+Alt+V` lifts the calendar over the other windows and puts it back when another window is used |
 | **Whole day at a glance** | Resting the mouse on a day whose entries do not all fit shows them all. The wheel moves by weeks, with Ctrl by months, and the name of the month opens a choice of months |
 | **Hidden titles** | `Ctrl+Alt+G` replaces titles with bars, in every window and in notifications. The calendar can also be left out of screenshots and shared screens |
 | **Shortcuts** | Can be changed or switched off. One that another program already uses is marked in the settings |
-| **Repeating entries** | `매주 수 21:00 기타` repeats every Wednesday. Daily, weekly, monthly, yearly and lunar rules, with public holidays kept, left out or moved to the next working day. A change applies to one day, to all later days, or to all |
-| **Several days** | `12/28~12/31 휴가` is drawn as one bar across the days. Dragging over empty days creates one, dragging its ends changes the days |
-| **Reminders** | `30분 전 알림` shows a Windows notification with buttons to be reminded again or to check off a to-do. Reminders missed while the computer was off are shown together afterwards |
-| **Details** | `Ctrl+D` or the arrow at the end of a line opens a window for the end time, place, link, memo, symbol and colour of an entry. A large calendar shows the place and the first line of the memo in the day |
-| **To-dos without a day** | A column next to the days, with a memo below. A to-do is dragged onto a day once it is planned. Unfinished ones of past days are listed there too. The window grows by the width of the column, so the days keep their size |
+| **Repeating entries** | The rules that fit the day are offered first, such as every third Wednesday. Daily, weekly, monthly, yearly and lunar rules, with public holidays kept, left out or moved to the next working day. A change applies to one day, to all later days, or to all |
+| **Several days** | An entry with a last day is drawn as one bar across the days. Dragging over empty days creates one, dragging its ends changes the days |
+| **Reminders** | Any number of minutes, hours or days before. A Windows notification has buttons to be reminded again or to check off a to-do. Reminders missed while the computer was off are shown together afterwards |
+| **Details** | A place, a link that opens in the browser, a memo, an end time and a symbol. A large calendar shows the place and the first line of the memo in the day |
+| **To-do sticker** | A sheet of paper on the desktop that is switched on and off, with its own place, size and one of six colours. It holds to-dos without a day and a memo, and lists the to-dos of past days, today, this week and the next. A to-do is dragged onto a day of the calendar once it is planned |
 | **Copies** | Dragging with Ctrl copies an entry to another day |
 | **Trash** | Removed entries can be restored for 30 days |
 | **Import and export** | Reads and writes iCalendar (`.ics`) and CSV files. The number of new entries, the days they cover and everything that cannot be taken over are shown first. Reading the same file again adds nothing twice, and one undo takes all of it back |
-| **Days left** | `D-day 제주 여행` shows the days that are left next to the month. A click on it goes to the day |
+| **Days left** | A D-day shows the days that are left next to the month. A click on it goes to the day |
 | **Shift work** | An order such as `주간 주간 야간 야간 비번 휴무` or `DDEENNOO` is repeated over all days, with a colour for each shift. A new order can apply from today on and leaves the past as it was |
 | **Search** | Finds entries by any part of the title and by initial consonants (`ㅎㅅ` finds `헬스`), separately for appointments, to-dos and counted days. The chosen one is shown in the calendar |
 | **Themes** | Six, each with its own numbers, lines and mark for today. Glass takes its colours from the wallpaper behind it, and Line turns its text dark on a light one. Contrast is computed for the wallpaper, and the sheet gets denser where text would be hard to read. Follows the high contrast mode of Windows |
@@ -84,7 +86,7 @@ The program is a single file, `PlayvasCalendar.exe`. `--data <folder>` keeps the
 | `crates/core` | Dates, holidays, lunar dates, rules for repeating entries and shifts, the text of an entry, matching for the search, the themes and how they follow the wallpaper, iCalendar and CSV files, layout of the calendar, the search and the settings, and the audit that checks layouts for overlaps, cut text and missing entries |
 | `crates/store` | Entries, to-dos and settings, search, undo, the trash, backups, taking in and giving out files |
 | `crates/render` | Direct2D drawing |
-| `crates/app` | The desktop window, the windows for entries, their details, search and settings, notifications and the notification area icon |
+| `crates/app` | The desktop window, the window of a day, the to-do sticker, search and settings, notifications and the notification area icon |
 | `crates/preview` | Command-line tool that renders and checks sizes |
 
 ## License

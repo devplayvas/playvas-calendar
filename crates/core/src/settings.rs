@@ -152,7 +152,7 @@ pub fn page(s: &State, page: usize) -> Vec<Group<Act>> {
         ])],
         ENTRIES => vec![group("", vec![
             row("기본 색", palette(s.color, &Act::Color)),
-            row("할 일 칸", on(s.todos, Act::Todos(!s.todos))),
+            row("할 일 스티커", on(s.todos, Act::Todos(!s.todos))),
             row("알림", on(s.remind, Act::Remind(!s.remind))),
             row("다시 알림", choice(AGAIN.map(|n| (if n == 60 { "1시간".into() } else { format!("{n}분") }, n)), s.again, Act::Again)),
         ])],

@@ -6,7 +6,7 @@
 //! - When space runs out the least important detail goes first: place or memo, number of the week, lunar date, solar term, time, title (colour dots).
 //! - Red dates (Saturdays, Sundays, holidays) stay at the smallest size.
 //! - Text is measured and only placed where it fits. No line is cut in half.
-use crate::{date::{Date, weeks_in_month}, aside::{self, Side, Spot}, duty::Duty, more::Sign};
+use crate::{date::{Date, weeks_in_month}, duty::Duty, more::Sign};
 use std::collections::{HashMap, HashSet};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -46,7 +46,8 @@ pub enum Tone { Outside, Today, Holiday }
 pub enum Icon { Prev, Next, Search, Sync, Lock, Unlock, Settings, More, Close, /// Pages of the settings.
     Screen, Date, Entries, Duties, Controls, Data, About, /// What was read in a line.
     Add, Clock, Bell, Repeat, Flag, /// The details of an entry, and the trash.
-    Link, Memo, Trash, Restore }
+    Link, Memo, Trash, Restore, /// The sheet of sticky paper.
+    Sticker }
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Shape {
@@ -71,6 +72,10 @@ pub enum Shape {
     Sign { rect: Rect, sign: Sign, ink: Ink, faded: bool },
     Icon { rect: Rect, icon: Icon, ink: Ink },
     Outline { rect: Rect, ink: Ink, line: f32, radius: f32 },
+    /// The lower right corner of a sheet, turned up.
+    Fold { rect: Rect, ink: Ink },
+    /// Behind a button of what is switched on.
+    Lit { rect: Rect },
     /// A picture that was drawn before, by its position.
     Picture { rect: Rect, n: usize },
 }
@@ -127,8 +132,6 @@ pub struct Content {
     pub spans: Vec<Span>,
     /// Names and days left, in the order they are shown.
     pub ddays: Vec<(String, i32)>,
-    /// What the column to the right shows, when it is there.
-    pub side: Option<Side>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -164,9 +167,11 @@ pub struct Options {
     pub list_from: Option<Date>,
     /// Titles are hidden. Times and colours stay.
     pub veil: bool,
+    /// The button for the sticker shows that it is there.
+    pub lit: bool,
 }
 impl Default for Options {
-    fn default() -> Self { Options { week_start: 0, weeks: None, lunar: Moon::Main, dim_past: true, week_numbers: false, look: Look::default(), saturday_blue: false, icons: &[Icon::Search, Icon::Sync, Icon::Lock, Icon::Settings], skip: None, start: None, list_from: None, veil: false } }
+    fn default() -> Self { Options { week_start: 0, weeks: None, lunar: Moon::Main, dim_past: true, week_numbers: false, look: Look::default(), saturday_blue: false, icons: &[Icon::Search, Icon::Sync, Icon::Lock, Icon::Settings], skip: None, start: None, list_from: None, veil: false, lit: false } }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -198,8 +203,6 @@ pub enum Hit {
     SpanCheck(Date, usize),
     /// First (`false`) or last (`true`) end of such an entry.
     End(usize, bool),
-    /// The column to the right.
-    Side(Spot),
 }
 #[derive(Clone, Debug)]
 pub struct Placed { pub date: Date, pub rect: Rect, pub shown: usize, pub hidden: usize, /// Places and memos below titles.
@@ -214,8 +217,6 @@ pub struct Layout { pub shapes: Vec<Shape>, pub detail: Detail, pub weeks: u32, 
     pub lunar: bool,
     /// Height of the header.
     pub head: f32,
-    /// The column to the right, and the largest number of rows that can be above it.
-    pub side: Option<(Rect, usize)>,
     hits: Vec<(Rect, Hit)> }
 impl Layout {
     pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
@@ -234,7 +235,7 @@ impl Layout {
     pub fn button(&self, h: Hit) -> Option<Rect> { self.hits.iter().find(|b| b.1 == h).map(|b| b.0) }
     /// Leaves out the buttons that are only needed with the mouse. The lock stays while it is closed.
     pub fn rest(&mut self) {
-        self.shapes.retain(|s| !matches!(s, Shape::Icon { icon, .. } if !matches!(icon, Icon::Prev | Icon::Next | Icon::Lock | Icon::Add)));
+        self.shapes.retain(|s| !matches!(s, Shape::Lit { .. }) && !matches!(s, Shape::Icon { icon, .. } if !matches!(icon, Icon::Prev | Icon::Next | Icon::Lock | Icon::Add)));
     }
     /// Shows that the mouse is on a day: a frame, and a button for a new entry where the line of the date has room.
     pub fn point_at(&mut self, d: Date, s: f32) {
@@ -259,6 +260,21 @@ impl Layout {
         self.shapes.push(Shape::Fill { rect: button, ink: Ink::Accent, radius: 3.0 * s, faded: false });
         self.shapes.push(Shape::Icon { rect: button, icon: Icon::Add, ink: Ink::OnAccent });
         self.hits.push((button, Hit::Add(d)));
+    }
+    /// A button for the first entry of all, below the date of an empty day.
+    pub fn invite(&mut self, d: Date, s: f32, m: &dyn Measure) {
+        let Some(p) = self.days.iter().find(|p| p.date == d && self.detail != Detail::Dots && p.shown + p.hidden == 0).map(|p| p.rect) else { return };
+        let (px, pad) = (self.body_px, (6.0 * s).round());
+        let (w, h) = ((m.width("+ 추가", px, Weight::SemiBold) + pad * 2.0).ceil(), (px * 1.7).round());
+        let mut r = Rect { x: (p.x + 5.0 * s).round(), y: p.y, w, h };
+        // Below everything that stands there
+        while let Some(end) = self.shapes.iter().filter_map(|k| match k {
+            Shape::Text { rect, .. } | Shape::Fill { rect, .. } | Shape::Today { rect, .. } | Shape::Band { rect, .. } | Shape::Bar { rect, .. } if rect.x < r.right() && r.x < rect.right() && rect.y < r.bottom() && r.y < rect.bottom() => Some(rect.bottom()), _ => None,
+        }).reduce(f32::max) { r.y = (end + 2.0 * s).ceil() }
+        if r.right() > p.right() - 3.0 * s || r.bottom() > p.bottom() - 3.0 * s { return }
+        self.shapes.push(Shape::Outline { rect: r, ink: Ink::Accent, line: s.max(1.0), radius: 4.0 * s });
+        self.shapes.push(Shape::Text { rect: Rect { x: r.x + pad, w: w - pad * 2.0, ..r }, text: "+ 추가".into(), px, weight: Weight::SemiBold, ink: Ink::Accent, faded: false, strike: false });
+        self.hits.push((r, Hit::Add(d)));
     }
     /// Whether a day has entries or a name that cannot be read anywhere in the window.
     pub fn hides(&self, d: Date, c: &Content) -> bool {
@@ -421,11 +437,7 @@ fn grid(base: f32, t: f32, s: f32, w: f32, h: f32, want: u32, large: bool) -> Gr
 
 pub fn compose(f: Frame, c: &Content, o: &Options, m: &dyn Measure) -> Layout {
     let s = f.scale;
-    let (whole, h) = ((f.w as f32).max(MIN_WIDTH * s).round(), (f.h as f32).max(MIN_HEIGHT * s).round());
-    // The column is left out before the days are
-    let column = (aside::WIDTH * s).round();
-    let side = c.side.as_ref().filter(|_| whole - column >= (MIN_WIDTH * s).round());
-    let w = if side.is_some() { whole - column } else { whole };
+    let (w, h) = ((f.w as f32).max(MIN_WIDTH * s).round(), (f.h as f32).max(MIN_HEIGHT * s).round());
     let month_weeks = weeks_in_month(c.year, c.month, o.week_start);
     let want = o.start.map(|s| s.1).or(o.weeks).unwrap_or(month_weeks).clamp(1, 8);
 
@@ -522,7 +534,7 @@ pub fn compose(f: Frame, c: &Content, o: &Options, m: &dyn Measure) -> Layout {
     let Grid { mut z, head, wd_h, grid_y, avail, min_cell, rows, mut cell, .. } = g;
     if detail == Detail::Dots { z.num = z.num.min(z.list_num) }
     let body = z.body;
-    let mut pen = Pen { m, veil: o.veil, out: vec![Shape::Sheet { rect: Rect { x: 0.0, y: 0.0, w: whole, h } }], hits: Vec::new() };
+    let mut pen = Pen { m, veil: o.veil, out: vec![Shape::Sheet { rect: Rect { x: 0.0, y: 0.0, w, h } }], hits: Vec::new() };
     header(&mut pen, c, o, w, head, &z);
 
     // Spare height becomes a list of entries below the grid. The days keep four lines and the name of a holiday.
@@ -568,8 +580,7 @@ pub fn compose(f: Frame, c: &Content, o: &Options, m: &dyn Measure) -> Layout {
         let y = row(rows);
         agenda(&mut pen, c, o, Rect { x: 0.0, y, w, h: h - y }, &z)
     } else { Vec::new() };
-    let side = side.map(|k| { let area = Rect { x: w, y: 0.0, w: column, h }; (area, aside::place(&mut pen, k, area, head, s, f.text)) });
-    Layout { side, shapes: pen.out, detail, weeks: rows, want, list, days, agenda: below, body_px: body, skip, last_skip, lunar, head, hits: pen.hits }
+    Layout { shapes: pen.out, detail, weeks: rows, want, list, days, agenda: below, body_px: body, skip, last_skip, lunar, head, hits: pen.hits }
 }
 
 /// How duties are shown in this window.
@@ -632,7 +643,9 @@ fn header(pen: &mut Pen, c: &Content, o: &Options, w: f32, h: f32, z: &Size) {
             x = rect.right();
         }
         for (i, k) in o.icons.iter().enumerate() {
-            icon(pen, w - pad / 2.0 - button * (count - i) as f32, *k, Ink::Normal);
+            let (x, on) = (w - pad / 2.0 - button * (count - i) as f32, *k == Icon::Sticker && o.lit);
+            if on { let gap = s.round(); pen.out.push(Shape::Lit { rect: Rect { x: x.round() + gap, y: by + gap, w: button - gap * 2.0, h: button - gap * 2.0 } }) }
+            icon(pen, x, *k, if on { Ink::Accent } else { Ink::Normal });
         }
     } else if let Some(k) = o.icons.last() {
         icon(pen, w - pad / 2.0 - button, if o.icons.len() > 1 { Icon::More } else { *k }, Ink::Normal);

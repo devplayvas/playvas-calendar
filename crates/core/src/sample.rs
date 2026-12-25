@@ -1,5 +1,5 @@
 //! Made-up entries for tests and previews.
-use crate::{aside::{Side, Task}, date::Date, duty::{self, Duties}, holiday, layout::*, lunar, more::Sign};
+use crate::{date::Date, duty::{self, Duties}, form::{Do, Draft, Ends, Form, List, Sort}, holiday, layout::*, lunar, more::{More, Sign}, note::Line, panel, repeat::{Holidays, On, Repeat}, sticker::{Dated, Group, Sheet, Task}, theme::THEMES};
 use std::collections::HashMap;
 
 pub fn empty(year: i32, month: u32, today: Date) -> Content {
@@ -9,7 +9,7 @@ pub fn empty(year: i32, month: u32, today: Date) -> Content {
         let d = first.add(i);
         info.insert(d, DayInfo { holiday: holiday::name_of(d), term: lunar::term(d).map(Into::into), lunar: lunar::of(d).map(|l| l.to_string()), duty: None });
     }
-    Content { year, month, today, info, items: HashMap::new(), spans: Vec::new(), ddays: Vec::new(), side: None }
+    Content { year, month, today, info, items: HashMap::new(), spans: Vec::new(), ddays: Vec::new() }
 }
 
 /// An ordinary December 2026.
@@ -37,25 +37,22 @@ pub fn december() -> Content {
     c
 }
 
-/// The same content with the column of to-dos.
-pub fn beside(mut c: Content) -> Content {
-    let task = |title: &str, color, done| Task { title: title.into(), color, done };
-    c.side = Some(Side {
-        tasks: vec![task("겨울 이불 꺼내기", None, false), task("연말정산 서류 모으기", Some(1), false), task("책장 정리", None, false), task("여행 사진 고르기", Some(3), false), task("자전거 수리", Some(4), false), task("화분 옮기기", None, true)],
-        late: [(17, "보험 서류 제출"), (19, "우체국")].map(|(d, t)| (Date::new(2026, 12, d).unwrap(), t.into())).into(),
-        memo: "주차 등록 12가 3456\n공유기 비밀번호 바꿈\n1월 목표 세 가지".into(), ..Side::default()
-    });
-    c
+/// What stands on the sticker: a usual one, and one with more than anybody has.
+pub fn sheet() -> Sheet {
+    let dated = |group, title: &str, done, when: &str| Dated { group, title: title.into(), done, when: when.into() };
+    Sheet {
+        tasks: vec![Task { title: "겨울옷 정리".into(), ..Task::default() }, Task { title: "프린터 잉크 주문".into(), color: Some(3), ..Task::default() }],
+        dated: vec![dated(Group::Late, "세탁소 옷 찾기", false, "3일 지남"), dated(Group::Late, "보험 서류 보내기", false, "1일 지남"), dated(Group::Today, "장보기", false, ""), dated(Group::Today, "부장님 회신", false, "18:00"), dated(Group::Today, "택배 반품", true, ""), dated(Group::Week, "관리비 이체", false, "목"), dated(Group::Week, "선물 포장", false, "금")],
+        memo: "주차 등록 12가 3456\n공유기 비밀번호 바꿈".into(), skip: 0,
+    }
 }
-/// As many to-dos as nobody has, with long names and a long memo.
-pub fn beside_much(mut c: Content) -> Content {
+pub fn sheet_much() -> Sheet {
     let long = "부서 전체 분기 실적 발표 및 다음 분기 계획 공유 회의 준비";
-    c.side = Some(Side {
+    Sheet {
         tasks: (0..40).map(|i| Task { title: if i % 3 == 0 { long.into() } else { format!("할 일 {i}\n둘째 줄") }, done: i > 35, color: (i % 2 == 0).then_some((i % 7) as u8) }).collect(),
-        late: (0..12).map(|i| (Date::new(2026, 12, 1 + i).unwrap(), long.into())).collect(),
-        memo: format!("{long} {long}\n\n띄어쓰기없이아주길게이어서쓴제목하나띄어쓰기없이아주길게이어서쓴제목하나\n\t👨‍👩‍👧‍👦 a\n"), ..Side::default()
-    });
-    c
+        dated: (0..24).map(|i| Dated { group: [Group::Late, Group::Today, Group::Week, Group::Next][i / 6], title: long.into(), done: i % 6 == 5, when: ["3일 지남", "18:00", "12:30", "금"][i / 6].into() }).collect(),
+        memo: format!("{long} {long}\n\n띄어쓰기없이아주길게이어서쓴제목하나띄어쓰기없이아주길게이어서쓴제목하나\n\t👨‍👩‍👧‍👦 a\n"), skip: 0,
+    }
 }
 
 /// The same content with duties.
@@ -94,4 +91,36 @@ pub fn crowded(year: i32, month: u32, today: Date) -> Content {
     }
     c.ddays = vec![("아주 긴 이름의 기념일 준비 기간".into(), 1234), ("시험".into(), 0), ("결혼".into(), -365)];
     c
+}
+
+/// Windows of a day in the states they can be in, for images and tests.
+pub fn forms() -> Vec<(&'static str, Form, panel::Day, Option<usize>)> {
+    let d = |k| Date::new(2026, 12, k).unwrap();
+    let entry = |when: &str, title: &str, color: usize, done| panel::Entry { when: when.into(), title: title.into(), color: THEMES[0].mark(color as u8), done, note: String::new() };
+    let head = |entries: Vec<panel::Entry>| panel::Day { number: "24".into(), weekday: "목".into(), lunar: "음 11.16".into(), entries, ..Default::default() };
+    let two = || head(vec![entry("17:00", "케이크 찾기", 1, None), entry("19:30", "헬스", 2, None)]);
+    let many = || panel::Day { number: "25".into(), weekday: "금".into(), red: true, holiday: "성탄절".into(), words: "야간".into(), lunar: "음 11.17".into(), entries: (0..11).map(|i| entry(["", "09:00", "~12/31"][i % 3], ["장보기", "부서 전체 분기 실적 발표 및 다음 분기 계획 공유 회의 자료 정리", "연말 휴가"][i % 3], i % 7, [Some(i % 2 == 0), None, None][i % 3])).collect() };
+    let new = |title: &str, kind, does: &[Do]| { let mut f = Form::new(d(24), d(22), kind, 4); f.write_title(title); for a in does { f.press(*a) } f };
+    let list = |l| Do::List(l);
+    let gym = Draft { date: d(24), line: Line { title: "헬스".into(), time: Some((19, 30)), repeat: Some(Repeat { until: Date::new(2027, 6, 30), holidays: Holidays::Next, ..Repeat::new(On::Week(0b11110)) }), remind: vec![5, 10, 30, 60, 1440], ..Line::default() }, more: More { until: Some((21, 0)), place: "성수동 체육관 3층".into(), link: "https://a.kr/0412".into(), memo: "수건\n물통과 갈아입을 옷, 회원 카드는 가방 앞주머니에 있음".into(), sign: Some(Sign::Heart) }, color: 2 };
+    let old = |does: &[Do]| { let mut f = Form::of(d(24), d(22), gym.clone(), true); for a in does { f.press(*a) } f };
+    let mut held = new("제주 여행", Sort::Event, &[list(List::Date)]);
+    held.hold(d(24));
+    held.reach(d(29));
+    vec![
+        ("new", new("관리비 이체", Sort::Todo, &[list(List::Repeat), Do::Rule(4), list(List::Remind), Do::Remind(2880), list(List::Remind), list(List::Remind)]), two(), None),
+        ("empty", new("", Sort::Event, &[]), head(vec![]), None),
+        ("read", new("내일 오후 6시 30분 저녁 약속 1시간 전 알림", Sort::Event, &[]), many(), None),
+        ("dates", held, two(), None),
+        ("last", { let mut f = new("제주 여행", Sort::Event, &[list(List::Date), Do::Day(d(24)), list(List::Last), Do::Day(d(29)), list(List::Last)]); f.press(Do::Turn(1)); f }, two(), None),
+        ("times", new("저녁 약속", Sort::Event, &[Do::Time((18, 30)), Do::Length(90), list(List::Time)]), two(), None),
+        ("time-off", new("저녁 약속", Sort::Event, &[list(List::Time)]), two(), None),
+        ("rules", new("관리비 이체", Sort::Todo, &[list(List::Repeat), Do::Rule(4), Do::Holidays(Holidays::Next)]), two(), None),
+        ("week", new("운동", Sort::Todo, &[list(List::Repeat), Do::Rule(3), Do::Weekday(1), Do::Ends(Ends::Count)]), two(), None),
+        ("remind", new("관리비 이체", Sort::Dday, &[list(List::Remind), Do::Remind(0), Do::Remind(2880)]), two(), None),
+        ("remind-time", new("회의", Sort::Event, &[Do::Time((9, 0)), list(List::Remind), Do::Remind(30)]), two(), None),
+        ("change", old(&[Do::Color(1), Do::Kind(Sort::Todo)]), two(), Some(1)),
+        ("change-list", old(&[list(List::Repeat)]), many(), Some(7)),
+        ("remove", old(&[Do::Remove]), two(), Some(1)),
+    ]
 }

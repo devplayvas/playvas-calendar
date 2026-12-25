@@ -105,7 +105,7 @@ fn both_shades_can_be_read() {
     for c in [&DARK, &LIGHT] {
         for on in [c.back, c.side, c.tint] { assert!(contrast(c.ink, on) >= 7.0 && contrast(c.sub, on) >= 4.5, "{on:06x}: {} {}", contrast(c.ink, on), contrast(c.sub, on)) }
         assert!(contrast(c.ink, c.chip) >= 7.0 && contrast(c.accent, c.back) >= 4.5 && contrast(c.accent, c.tint) >= 4.0 && contrast(c.on_accent, c.accent) >= 4.5 && contrast(c.on_red, c.red) >= 4.5 && contrast(c.red, c.back) >= 4.5);
-        assert!(contrast(c.off, c.back) >= 2.5 && contrast(c.near, c.back) >= 4.5);
+        assert!(contrast(c.ink, c.raise) >= 7.0 && contrast(c.sub, c.raise) >= 4.5 && contrast(c.red, c.side) >= 4.5 && contrast(c.off, c.back) >= 2.5 && contrast(c.near, c.back) >= 4.5);
     }
 }
 
@@ -222,28 +222,6 @@ fn the_quick_entry_shows_what_it_read() {
 }
 
 #[test]
-fn the_details_of_an_entry_fit() {
-    use playvas_calendar_core::more::Sign;
-    let scopes = |usable: bool| ["이 일정", "이후 모두", "전체"].iter().enumerate().map(|(i, n)| (n.to_string(), i == 1, usable || i > 0)).collect::<Vec<_>>();
-    let few = Details { color: 6, ..Default::default() };
-    let much = Details { done: Some(true), several: true, remind: ["정각", "5분 전", "10분 전", "1시간 30분 전", "7일 전"].map(Into::into).into(), repeat: "매월 셋째 수 공휴일 다음 평일 ~ 2027/12/31 그리고 더".into(), opens: true, sign: Some(Sign::Flag), color: 0, scopes: scopes(false) };
-    for scale in SCALES { for (d, buttons) in [(&few, 15), (&much, 23), (&Details { scopes: scopes(true), ..few.clone() }, 18)] {
-        let (p, fields, h) = detail(scale, &Rough, panel::shade(true), d);
-        let w = (DETAIL * scale).round();
-        check(&p, w, h, 0.0, &format!("details at {scale}"));
-        assert_eq!(fields[LAST].is_some(), d.several);
-        let fields: Vec<Rect> = fields.into_iter().flatten().collect();
-        assert_eq!(fields.len(), 7 + usize::from(d.several));
-        for (i, f) in fields.iter().enumerate() {
-            assert!(f.w >= 30.0 * scale && f.h >= 17.0 * scale && f.x > 0.0 && f.right() < w && f.bottom() < h, "{i} {f:?}");
-            assert!(!fields[i + 1..].iter().any(|g| overlap(f, g)) && !p.hits().iter().any(|(r, _)| overlap(r, f)), "{i}");
-            assert!(!p.shapes.iter().any(|s| matches!(s, Shape::Text { rect, .. } | Shape::Icon { rect, .. } if overlap(rect, f))), "{i}");
-        }
-        assert!(p.hits().len() >= buttons, "{} buttons", p.hits().len());
-    } }
-}
-
-#[test]
 fn long_lists_of_a_file_and_the_trash_fit() {
     let mut s = state("");
     let long = "아주 긴 제목을 가진 일정이라서 한 줄에 다 들어가지 않는 경우".to_string();
@@ -258,4 +236,43 @@ fn long_lists_of_a_file_and_the_trash_fit() {
     // Nothing new: there is nothing to take
     let p = settings::compose(1.0, &Rough, &s, FILES, 0.0);
     assert!(p.hits().iter().any(|h| h.1 == Act::Leave) && !p.hits().iter().any(|h| h.1 == Act::TakeIn));
+}
+#[test]
+fn the_window_of_a_day_holds_everything() {
+    use playvas_calendar_core::{day::{self, Around, WIDTH}, form::*, sample};
+    let inside = |r: &Rect, o: &Rect| r.x >= o.x - 0.6 && r.right() <= o.right() + 0.6 && r.y >= o.y - 0.6 && r.bottom() <= o.bottom() + 0.6;
+    for scale in SCALES { for (name, form, head, chosen) in sample::forms() { for screen in [2000.0, 576.0] {
+        let what = format!("{name} at {scale} on {screen}");
+        let most = (screen * scale as f32).floor();
+        let v = day::compose(scale, &Rough, &DARK, &form, &Around { head: &head, chosen, first: 3, moved: Some((0, 2)), week_start: 1 }, most);
+        for n in 0..6 { if let Some(Shape::Outline { rect, .. }) = v.around(n, scale, &DARK) { assert!(v.panel.shapes.iter().any(|k| matches!(k, Shape::Fill { rect: b, .. } if (b.x - rect.x).abs() < 0.1 && (b.y - rect.y).abs() < 0.1 && (b.w - rect.w).abs() < 0.1 && (b.h - rect.h).abs() < 0.1)), "{n} at {scale}") } }
+        let w = (WIDTH * scale).round();
+        assert!(v.h <= most, "{what}: {} high", v.h);
+        // What was drawn before the list and lies below it is not seen
+        let list = v.list.unwrap_or(Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 });
+        let back = v.list.map_or(0, |l| v.panel.shapes.iter().rposition(|s| matches!(s, Shape::Fill { rect, .. } if *rect == l)).unwrap());
+        let texts: Vec<_> = v.panel.shapes.iter().enumerate().filter_map(|(i, s)| match s { Shape::Text { rect, text, px, weight, .. } if i > back || !overlap(rect, &list) => Some((*rect, text, *px, *weight)), _ => None }).collect();
+        for (i, (r, t, px, weight)) in texts.iter().enumerate() {
+            assert!(r.x >= 0.0 && r.right() <= w + 0.6 && r.y >= 0.0 && r.bottom() <= v.h + 0.6, "{what}: outside {t}");
+            assert!(Rough.width(t, *px, *weight) <= r.w + 0.7 && px * 1.2 <= r.h, "{what}: cut {t}");
+            for (b, u, ..) in &texts[i + 1..] { assert!(!overlap(r, b), "{what}: {t} / {u}") }
+        }
+        // Text controls are free of everything that is drawn as text, and of each other
+        let fields: Vec<Rect> = v.fields.iter().flatten().copied().collect();
+        for (i, f) in fields.iter().enumerate() {
+            assert!(f.w > 20.0 * scale && f.right() <= w && f.bottom() <= v.h, "{what}: control {f:?}");
+            for o in &fields[i + 1..] { assert!(!overlap(f, o), "{what}: controls") }
+            assert!(inside(f, &list) || !overlap(f, &list), "{what}: control over the list");
+            for (r, t, ..) in &texts { assert!(!overlap(f, r), "{what}: control over {t}") }
+        }
+        assert_eq!(v.fields[day::TITLE].is_some() || v.fields[day::FIRST].is_some(), true, "{what}: nothing to write in");
+        // A click in the list never reaches what is below it
+        if v.list.is_some() {
+            let last = v.panel.hits().iter().position(|h| h.1 == Do::Nothing).unwrap();
+            for (r, a) in &v.panel.hits()[last + 1..] { if r.y < list.bottom() { assert!(inside(r, &list), "{what}: {a:?}") } }
+        }
+        let has = |a: Do| v.panel.hits().iter().any(|h| h.1 == a);
+        assert_eq!(has(Do::Save), !form.removing && form.result().is_some() && form.changed(), "{what}");
+        assert!(has(Do::Close) && has(if form.removing { Do::RemoveScope(2) } else { Do::More }), "{what}");
+    } } }
 }

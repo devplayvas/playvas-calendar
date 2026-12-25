@@ -46,27 +46,24 @@ public static class D {
 [void][D]::SetProcessDpiAwarenessContext([IntPtr](-4))
 $id = (Get-Content "$Folder\pid.txt") -as [uint32]
 function win($c) { foreach ($h in [D]::Of($id)) { if ([D]::Class($h) -eq $c) { return $h } }; [IntPtr]::Zero }
-function edit() { $e = win 'PlayvasCalendarEditor'; if ($e -eq [IntPtr]::Zero) { return $e }; [D]::FindWindowExW($e, [IntPtr]::Zero, 'EDIT', [NullString]::Value) }
 function xy($x, $y) { [IntPtr](($y -shl 16) -bor ($x -band 0xffff)) }
 $cal = win 'PlayvasCalendar'
 function rect($h) { $r = New-Object D+R; [void][D]::GetWindowRect($h, [ref]$r); $r }
-function order() { $n = 0; $desk = -1; $me = -1; $below = 0; foreach ($h in [D]::All()) { if (-not [D]::IsWindowVisible($h)) { continue }; $c = [D]::Class($h); if ($h -eq $cal) { $me = $n } elseif ($c -eq 'Progman' -and $desk -lt 0) { $desk = $n } elseif ($me -ge 0 -and $desk -lt 0) { $below++; "    under the calendar: $c" }; $n++ }; "z: calendar $me, desktop $desk, windows between $below, front $([D]::Class([D]::GetForegroundWindow()))" }
+function order() { $n = 0; $desk = -1; $me = -1; $paper = -1; $below = 0; foreach ($h in [D]::All()) { if (-not [D]::IsWindowVisible($h)) { continue }; $c = [D]::Class($h); if ($h -eq $cal) { $me = $n } elseif ($c -eq 'PlayvasCalendarSticker') { $paper = $n } elseif ($c -eq 'Progman' -and $desk -lt 0) { $desk = $n } elseif ($me -ge 0 -and $desk -lt 0) { $below++; "    under the calendar: $c" }; $n++ }; "z: sticker $paper, calendar $me, desktop $desk, windows between $below, front $([D]::Class([D]::GetForegroundWindow()))" }
 foreach ($s in $Steps -split ';') {
   $a = $s.Trim() -split ' ', 4
   switch ($a[0]) {
     'shot' { [D]::Shot($cal, "$Folder\$($a[1]).png") }
-    'eshot' { $e = win 'PlayvasCalendarEditor'; if ($e -ne [IntPtr]::Zero) { [D]::Shot($e, "$Folder\$($a[1]).png") } else { 'no editor' } }
-    'on' { # on <s search, g settings, q quick entry, t small calendar of the taskbar, m months, d day, e details, l field of the to-dos> shot <name> | click <x> <y> | text <text> | key <code> | wheel <by> | slide <x> <y> <to x> | pull <x> <y> <to x>, and for windows with several fields: fill <field> <text> | press <field> <key> | reads
-      $h = win ('PlayvasCalendar' + @{ s = 'Search'; g = 'Settings'; q = 'Quick'; t = 'Corner'; m = 'Months'; d = 'Day'; e = 'Detail'; l = 'Slip' }[$a[1]]); $b = $s.Trim() -split ' ', 5
+    'on' { # on <s search, g settings, q quick entry, t small calendar of the taskbar, m months, d day under the mouse, e window of a day, l field of the to-dos, p sticker> shot <name> | click <x> <y> | text <text> | key <code> | wheel <by> | slide <x> <y> <to x> | pull <x> <y> <to x> | carry <x> <y> <to x> <to y>, and for windows with several fields: fill <field> <text> | press <field> <key> | reads
+      $h = win ('PlayvasCalendar' + @{ s = 'Search'; g = 'Settings'; q = 'Quick'; t = 'Corner'; m = 'Months'; d = 'Day'; e = 'Editor'; l = 'Slip'; p = 'Sticker' }[$a[1]]); $b = $s.Trim() -split ' ', 5
       if ($h -eq [IntPtr]::Zero) { "no window $($a[1])"; break }
       $f = [D]::FindWindowExW($h, [IntPtr]::Zero, 'EDIT', [NullString]::Value)
       switch ($b[2]) {
         'shot' { [D]::Shot($h, "$Folder\$($b[3]).png") }
-        'click' { [void][D]::PostMessageW($h, 0x201, [IntPtr]1, (xy ([int]$b[3]) ([int]$b[4]))) }
-        'text' { [void][D]::SendMessageW($f, 0xB1, [IntPtr]0, [IntPtr](-1)); [void][D]::SendText($f, 0xC2, [IntPtr]1, ((($s.Trim() -split ' ', 4)[3]) -replace '\\n', "`r`n")) }
-        'seen' { $r = rect $h; $m = New-Object Drawing.Bitmap ($r.Rr-$r.L), ($r.B-$r.T); $g = [Drawing.Graphics]::FromImage($m); $g.CopyFromScreen($r.L, $r.T, 0, 0, $m.Size); $m.Save("$Folder\$($b[3]).png"); $g.Dispose(); $m.Dispose() } # as shot, from the screen
-        'read' { $t = New-Object Text.StringBuilder 600; [void][D]::GetText($f, 0xD, [IntPtr]600, $t); "field: $t" }
-        { $_ -in 'fill','press','reads' } {
+        'click' { [void][D]::PostMessageW($h, 0x201, [IntPtr]1, (xy ([int]$b[3]) ([int]$b[4]))); [void][D]::PostMessageW($h, 0x202, [IntPtr]0, (xy ([int]$b[3]) ([int]$b[4]))) }
+        'carry' { $x, $y, $u, $v = [int[]]($b[3..4] -split ' '); foreach ($k in @((0x201, $x, $y), (0x200, [int](($x + $u) / 2), [int](($y + $v) / 2)), (0x200, $u, $v), (0x202, $u, $v))) { [void][D]::SendMessageW($h, $k[0], [IntPtr]1, (xy $k[1] $k[2])) } } # carry <x> <y> <to x> <to y>
+            'seen' { $r = rect $h; $m = New-Object Drawing.Bitmap ($r.Rr-$r.L), ($r.B-$r.T); $g = [Drawing.Graphics]::FromImage($m); $g.CopyFromScreen($r.L, $r.T, 0, 0, $m.Size); $m.Save("$Folder\$($b[3]).png"); $g.Dispose(); $m.Dispose() } # as shot, from the screen
+            { $_ -in 'fill','press','reads' } {
           $all = @(); $c = [IntPtr]::Zero; while (($c = [D]::FindWindowExW($h, $c, 'EDIT', [NullString]::Value)) -ne [IntPtr]::Zero) { $all += $c }
           if ($_ -eq 'reads') { $n = 0; foreach ($c in $all) { $t = New-Object Text.StringBuilder 3000; [void][D]::GetText($c, 0xD, [IntPtr]3000, $t); "  $n$(if ([D]::IsWindowVisible($c)) { '' } else { ' hidden' }): $($t.ToString() -replace "`r`n", ' / ')"; $n++ } }
           else { $c = $all[[int]$b[3]]; [void][D]::SendMessageW($c, 0x201, [IntPtr]1, [IntPtr]0); [void][D]::SendMessageW($c, 0x202, [IntPtr]0, [IntPtr]0) # the click also gives it the focus
@@ -78,7 +75,9 @@ foreach ($s in $Steps -split ';') {
         'slide' { # slide <x> <y> <to x>: takes a slider and lets it go there, in ten steps
           $x, $y, $to = [int[]]($b[3..4] -split ' '); $k = [Diagnostics.Stopwatch]::StartNew(); [void][D]::SendMessageW($h, 0x201, [IntPtr]1, (xy $x $y))
           for ($i = 1; $i -le 10; $i++) { [void][D]::SendMessageW($h, 0x200, [IntPtr]1, (xy ([int]($x + ($to - $x) * $i / 10)) $y)) }; [void][D]::SendMessageW($h, 0x202, [IntPtr]0, (xy $to $y)); "slide: $([math]::Round($k.Elapsed.TotalMilliseconds / 12, 1)) ms each" }
+        'right' { [void][D]::PostMessageW($h, 0x204, [IntPtr]2, (xy ([int]$b[3]) ([int]$b[4]))); [void][D]::PostMessageW($h, 0x205, [IntPtr]0, (xy ([int]$b[3]) ([int]$b[4]))); Start-Sleep -Milliseconds 200 }
         'wheel' { [void][D]::PostMessageW($h, 0x20a, [IntPtr]((([int]$b[3]) -shl 16)), [IntPtr]0) }
+        'put' { $x, $y, $u, $v = [int[]]($b[3..4] -split ' '); [void][D]::SetWindowPos($h, [IntPtr]::Zero, $x, $y, $u, $v, 0x14); [void][D]::SendMessageW($h, 0x232, [IntPtr]0, [IntPtr]0) } # put <x> <y> <width> <height>, as if the user had
         'rect' { $r = rect $h; "window $($r.L),$($r.T) $($r.Rr-$r.L)x$($r.B-$r.T)" } }
       Start-Sleep -Milliseconds 200 }
     'info' { $r = rect $cal; "calendar $($r.L),$($r.T) $($r.Rr-$r.L)x$($r.B-$r.T) dpi $([D]::GetDpiForWindow($cal)) visible $([D]::IsWindowVisible($cal)) ex 0x$('{0:x}' -f [D]::GetWindowLongW($cal,-20))"; order }
@@ -103,13 +102,8 @@ foreach ($s in $Steps -split ';') {
     'roll' { $r = New-Object D+R; [void][D]::GetWindowRect($cal, [ref]$r); [void][D]::SendMessageW($cal, 0x20a, [IntPtr](([int]$a[1]) -shl 16), (xy ($r.L + [int]$a[2]) ($r.T + [int]$a[3]))) } # turns the wheel over a point: roll <n> <x> <y>
     'size' { [void][D]::SetWindowPos($cal, [IntPtr]::Zero, 0, 0, [int]$a[1], [int]$a[2], 0x16) }
     'move' { [void][D]::SetWindowPos($cal, [IntPtr]::Zero, [int]$a[1], [int]$a[2], 0, 0, 0x15) }
-    'text' { $e = edit; [void][D]::SendMessageW($e, 0xB1, [IntPtr]0, [IntPtr](-1)); [void][D]::SendText($e, 0xC2, [IntPtr]1, ($s.Trim().Substring(5) -replace '\\n', "`r`n")) }
-    'go' { [void][D]::PostMessageW((win 'PlayvasCalendarEditor'), 0x201, [IntPtr]1, (xy ([int]$a[1]) ([int]$a[2]))); Start-Sleep -Milliseconds 600 } # a button of the entry window that opens another one
-    'type' { $e = edit; foreach ($c in $s.Trim().Substring(5).ToCharArray()) { [void][D]::SendMessageW($e, 0x102, [IntPtr][int]$c, [IntPtr]1) } }
-    'read' { $e = edit; if ($e -ne [IntPtr]::Zero) { $b = New-Object Text.StringBuilder 4000; [void][D]::GetText($e, 0xD, [IntPtr]4000, $b); "text: $($b.ToString() -replace "`r`n", ' / ')" } else { 'no editor' } }
-    'eclick' { $e = win 'PlayvasCalendarEditor'; [void][D]::PostMessageW($e, 0x201, [IntPtr]1, (xy ([int]$a[1]) ([int]$a[2]))) }
-    'pick' { # chooses from the open menu with keys sent to it: pick <e, f for the details, or hub> <name>[/<name of the submenu>], without a name it only lists
-      $o = if ($a[1] -eq 'e') { win 'PlayvasCalendarEditor' } elseif ($a[1] -eq 'f') { win 'PlayvasCalendarDetail' } else { win 'PlayvasCalendarHub' }; $m = [D]::SendMessageW((win '#32768'), 0x1E1, [IntPtr]0, [IntPtr]0)
+    'pick' { # chooses from the open menu with keys sent to it: pick <hub> <name>[/<name of the submenu>], without a name it only lists
+      $o = win 'PlayvasCalendarHub'; $m = [D]::SendMessageW((win '#32768'), 0x1E1, [IntPtr]0, [IntPtr]0)
       function key($k) { [void][D]::PostMessageW($o, 0x100, [IntPtr]$k, [IntPtr]1); Start-Sleep -Milliseconds 30 }
       $names = [D]::Items($m); "menu: $($names -join ' | ')"
       if ($a.Count -lt 3) { key 0x1B; break }
@@ -119,7 +113,6 @@ foreach ($s in $Steps -split ';') {
       if ($want.Count -gt 1) { key 0x27; for ($k = 0; $k -lt 24; $k++) { $sub = [D]::GetSubMenu($m, $k); if ($sub -ne [IntPtr]::Zero) { $l = [D]::Items($sub); if (($l | ForEach-Object { $_.TrimStart('*','-') }) -contains $want[1]) { break } } }
         "submenu: $($l -join ' | ')"; $n = 0; foreach ($i in $l) { if ($i.TrimStart('*','-') -eq $want[1]) { break }; $n++ }; for ($i = 0; $i -lt $n; $i++) { key 0x28 } }
       key 0x0D; Start-Sleep -Milliseconds 200 }
-    'caret' { $e = edit; [void][D]::SendMessageW($e, 0xB1, [IntPtr]([int]$a[1]), [IntPtr]([int]$a[1])); [void][D]::SendMessageW($e, 0x101, [IntPtr]0x27, [IntPtr]1) }
     'right' { [void][D]::PostMessageW($cal, 0x204, [IntPtr]2, (xy ([int]$a[1]) ([int]$a[2]))); [void][D]::PostMessageW($cal, 0x205, [IntPtr]0, (xy ([int]$a[1]) ([int]$a[2]))); Start-Sleep -Milliseconds 350 }
     'file' { # answers the open dialog for a file: file <path>
       $f = $s.Trim().Substring(5); $o = [IntPtr]::Zero
@@ -129,7 +122,6 @@ foreach ($s in $Steps -split ';') {
       $t = New-Object Text.StringBuilder 300; [void][D]::GetText($script:name, 0xD, [IntPtr]300, $t); "dialog: $t"
       [void][D]::SendText($script:name, 0xC, [IntPtr]0, $f); Start-Sleep -Milliseconds 200; [void][D]::PostMessageW($o, 0x111, [IntPtr]1, [IntPtr]0); Start-Sleep -Milliseconds 1500 }
     'box' { $o = win '#32770'; if ($o -eq [IntPtr]::Zero) { 'no message' } else { $t = [D]::FindWindowExW($o, [IntPtr]::Zero, 'Static', [NullString]::Value); $t = [D]::FindWindowExW($o, $t, 'Static', [NullString]::Value); $b = New-Object Text.StringBuilder 600; [void][D]::GetText($t, 0xD, [IntPtr]600, $b); "message: $b"; [void][D]::PostMessageW($o, 0x111, [IntPtr]2, [IntPtr]0); Start-Sleep -Milliseconds 300 } } # reads a message and closes it
-    'eclose' { [void][D]::PostMessageW((win 'PlayvasCalendarEditor'), 0x10, [IntPtr]0, [IntPtr]0) }
     'hub' { [void][D]::PostMessageW((win 'PlayvasCalendarHub'), [uint32]$a[1], [IntPtr]([int]$a[2]), [IntPtr]([int]$a[3])) }
     'send' { $k = [Diagnostics.Stopwatch]::StartNew(); [void][D]::SendMessageW($cal, [uint32]$a[1], [IntPtr]([int]$a[2]), [IntPtr]([int]$a[3])); "message $($a[1]): $([math]::Round($k.Elapsed.TotalMilliseconds, 1)) ms" }
     'post' { [void][D]::PostMessageW($cal, [uint32]$a[1], [IntPtr]([int]$a[2]), [IntPtr]([int]$a[3])) }
@@ -142,5 +134,5 @@ foreach ($s in $Steps -split ';') {
     'wait' { Start-Sleep -Milliseconds ([int]$a[1]) }
     'mem' { $p = Get-Process -Id $id; "private $([math]::Round($p.PrivateMemorySize64/1MB,1)) MB, working set $([math]::Round($p.WorkingSet64/1MB,1)) MB, cpu $([math]::Round($p.TotalProcessorTime.TotalSeconds,3)) s, handles $($p.HandleCount), threads $($p.Threads.Count)" }
   }
-  if ($a[0] -in 'click','double','wheel','size','eclick','eclose','post','hub') { Start-Sleep -Milliseconds 250 }
+  if ($a[0] -in 'click','double','wheel','size','post','hub') { Start-Sleep -Milliseconds 250 }
 }

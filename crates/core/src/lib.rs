@@ -1,9 +1,10 @@
 //! Calendar rules without any Windows dependency, so they can be tested anywhere.
-pub mod aside;
 pub mod audit;
 pub mod date;
+pub mod day;
 pub mod duty;
 pub mod find;
+pub mod form;
 pub mod holiday;
 pub mod hotkey;
 pub mod ics;
@@ -18,6 +19,7 @@ pub mod remind;
 pub mod repeat;
 pub mod sample;
 pub mod settings;
+pub mod sticker;
 pub mod table;
 pub mod theme;
 pub mod tone;

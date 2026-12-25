@@ -1,4 +1,4 @@
-use playvas_calendar_core::{date::Date, note::{follow, parse}, remind::*, repeat::*};
+use playvas_calendar_core::{date::Date, note::parse, remind::*, repeat::*};
 
 #[test]
 fn a_reminder_says_when() {
@@ -33,15 +33,3 @@ fn choices_are_written_and_read_the_same() {
     assert_eq!(names, ["매일", "평일마다", "매주 수", "격주 수", "매월 23일", "매월 넷째 수", "매년 12/23", "매년 음력 11/15"]);
 }
 
-#[test]
-fn lines_keep_what_belongs_to_them() {
-    let f = |a: &str, b: &str| follow(&a.split('/').map(String::from).collect::<Vec<_>>(), &b.split('/').map(String::from).collect::<Vec<_>>());
-    assert_eq!(f("a/b/c", "a/b/c"), [Some(0), Some(1), Some(2)]);
-    assert_eq!(f("a/b/c", "a/bx/c"), [Some(0), Some(1), Some(2)]);
-    assert_eq!(f("a/b/c", "a/c"), [Some(0), Some(2)]);
-    assert_eq!(f("a/b/c", "a/new/b/c"), [Some(0), None, Some(1), Some(2)]);
-    assert_eq!(f("a/b", "new/a/b"), [None, Some(0), Some(1)]);
-    assert_eq!(f("a", "a/"), [Some(0), None]);
-    assert_eq!(f("a/b/c", ""), [Some(0)]);
-    assert_eq!(f("", "x/y"), [Some(0), None]);
-}

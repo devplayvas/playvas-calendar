@@ -68,8 +68,6 @@ impl Fonts {
             self.system.as_ref().is_some_and(|s| unsafe { s.FindFamilyName(&HSTRING::from(name), &mut i, &mut found).is_ok() }) && found.as_bool()
         })
     }
-    /// Font family with the symbols of this Windows version.
-    pub fn symbols(&self) -> String { self.symbols.to_string() }
     pub fn bundled(&self) -> bool { self.own.is_some() }
     /// Measures with the faces of a theme.
     pub fn of<'a>(&'a self, theme: &'a Theme) -> Dressed<'a> { Dressed { fonts: self, theme } }
@@ -238,9 +236,7 @@ impl Canvas {
                     let low = sheet.is_some_and(|s| rect.bottom() > s.bottom() - 0.5);
                     let corner = |on: bool| if on && low { r } else { 0.0 };
                     let sides = (rect.x < 0.5, sheet.is_some_and(|s| rect.right() > s.right() - 0.5));
-                    // The column to the right goes up to the upper corner
-                    let up = if sides.1 && rect.y < 0.5 { r } else { 0.0 };
-                    self.corners(&rt, rect, [0.0, up, corner(sides.1), corner(sides.0)], paint(rgb, a))?;
+                    self.corners(&rt, rect, [0.0, 0.0, corner(sides.1), corner(sides.0)], paint(rgb, a))?;
                 }
                 Shape::Rule { rect } => fill(rect, 0.0, paint(theme.line.0, theme.line.1)),
                 Shape::Today { rect, ink: i } => self.today(&rt, theme, rect, paint(ink(*i), 1.0), scale)?,
@@ -290,6 +286,16 @@ impl Canvas {
                     let r = Rect { x: rect.x + line / 2.0, y: rect.y + line / 2.0, w: rect.w - line, h: rect.h - line };
                     rt.DrawRoundedRectangle(&round(&r, *radius), paint(ink(*i), 1.0), *line, None);
                 }
+                Shape::Lit { rect } => fill(rect, 4.0 * scale, paint(theme.accent, 0.2)),
+                Shape::Fold { rect: r, ink: i } => {
+                    let path = self.d2d.CreatePathGeometry()?;
+                    let sink = path.Open()?;
+                    sink.BeginFigure(Vector2 { X: r.right(), Y: r.y }, D2D1_FIGURE_BEGIN_FILLED);
+                    for (x, y) in [(r.right(), r.bottom()), (r.x, r.bottom())] { sink.AddLine(Vector2 { X: x, Y: y }) }
+                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                    sink.Close()?;
+                    rt.FillGeometry(&path, paint(ink(*i), 1.0), None);
+                }
                 Shape::Picture { rect: r, n } => if let Some(p) = pictures.get(*n) {
                     let b = rt.CreateBitmapFromWicBitmap(&p.bitmap, None)?;
                     rt.DrawBitmap(&b, Some(&rect(r)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
@@ -297,7 +303,7 @@ impl Canvas {
                 Shape::Icon { rect: r, icon, ink: i } => {
                     let glyph = match icon { Icon::Prev => 0xE76B, Icon::Next => 0xE76C, Icon::Search => 0xE721, Icon::Sync => 0xE753, Icon::Lock => 0xE72E, Icon::Unlock => 0xE785, Icon::Settings => 0xE713, Icon::More => 0xE712, Icon::Close => 0xE8BB,
                         Icon::Screen => 0xE790, Icon::Date => 0xE787, Icon::Entries => 0xE73A, Icon::Duties => 0xE8AB, Icon::Data => 0xE8B7, Icon::About => 0xE946u16, Icon::Controls => 0xE765, Icon::Add => 0xE710, Icon::Clock => 0xE823, Icon::Bell => 0xEA8F, Icon::Repeat => 0xE8EE, Icon::Flag => 0xE7C1,
-                        Icon::Link => 0xE71B, Icon::Memo => 0xE8E4, Icon::Trash => 0xE74D, Icon::Restore => 0xE7A7 };
+                        Icon::Link => 0xE71B, Icon::Memo => 0xE8E4, Icon::Trash => 0xE74D, Icon::Restore => 0xE7A7, Icon::Sticker => 0xE70B };
                     let px = match icon { Icon::Prev | Icon::Next => r.h * 0.42, Icon::Close => r.h * 0.32, _ => r.h * 0.52 };
                     symbol(glyph, r, px, paint(ink(*i), 0.88))?;
                 }

@@ -362,17 +362,30 @@ impl Store {
     pub fn remove(&mut self, e: &Entry, scope: Scope) -> Result<bool> { self.act((e.date, e.date), |w| w.remove(e, scope)) }
 
     /// Adds one entry: with a time before the first later one, otherwise to the end.
-    pub fn add(&mut self, date: Date, line: Line, color: Option<u8>) -> Result<bool> {
-        let base = self.range(date, date)?;
-        let new = Entry { id: String::new(), origin: None, date, line: line.clone(), more: More::default(), color: 0, sort: 0 };
-        // Entries over several days stand apart from the order of the day
-        let (places, own): (Vec<usize>, Vec<Entry>) = base.iter().enumerate().filter(|(_, e)| e.line.span.is_none()).map(|(n, e)| (n, e.clone())).unzip();
-        let at = places.get(place(&own, &new)).copied().unwrap_or(base.len());
-        let mut lines: Vec<Line> = base.iter().map(|e| e.line.clone()).collect();
-        let mut marks: Vec<Mark> = (0..base.len()).map(|n| Mark { color: None, was: Some(n) }).collect();
-        lines.insert(at, line);
-        marks.insert(at, Mark { color, was: None });
-        self.set_day(date, &base, &lines, &marks, Scope::This)
+    pub fn add(&mut self, date: Date, line: Line, color: Option<u8>) -> Result<bool> { let color = color.unwrap_or(self.color); self.add_all(date, line, More::default(), color) }
+    /// The same with everything an entry can say.
+    pub fn add_all(&mut self, date: Date, line: Line, more: More, color: u8) -> Result<bool> {
+        let begin = line.span.map_or(date, |s| s.0);
+        let there = self.range(begin, begin)?;
+        self.act((begin, begin), |w| {
+            let rule = line.repeat.clone();
+            let mut r = Row { id: w.store.new_id()?, date: begin, line: Line { repeat: None, ..line }, more, color, sort: there.len() as i64, state: State::Live, of: None };
+            if let Some(rule) = &rule { match w.begin(r, rule)? { Some(left) => r = left, None => return Ok(()) } }
+            w.settle(r, there)
+        })
+    }
+    /// Puts an entry of one day at another place in the order of its day, counted among those that do not repeat.
+    pub fn put_at(&mut self, e: &Entry, at: usize) -> Result<bool> {
+        let mut day: Vec<Entry> = self.range(e.date, e.date)?.into_iter().filter(|o| o.origin.is_none() && o.line.span.is_none()).collect();
+        let Some(from) = day.iter().position(|o| o.id == e.id) else { return Ok(false) };
+        let mut sort: Vec<i64> = day.iter().map(|o| o.sort).collect();
+        if !sort.is_sorted_by(|a, b| a < b) { sort = (0..day.len() as i64).collect() }
+        let one = day.remove(from);
+        day.insert(at.min(day.len()), one);
+        self.act((e.date, e.date), |w| {
+            for (o, sort) in day.iter().zip(sort) { if let Some(mut r) = w.live(&o.id)? { r.sort = sort; w.put(r)? } }
+            Ok(())
+        })
     }
     /// Moves an entry by a number of days: with a time before the first later one, otherwise to the end.
     /// Of a repeating entry only the day in question is moved.

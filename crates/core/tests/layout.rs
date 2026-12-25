@@ -1,5 +1,4 @@
 use playvas_calendar_core::{audit::audit, date::Date, layout::*, sample};
-use std::collections::HashSet;
 
 /// Approximate widths without a font. The real font is covered by `preview check`.
 struct Rough;
@@ -44,8 +43,7 @@ fn sweep(contents: &[Content], scales: &[f32], texts: &[f32], step: usize) {
 #[test]
 fn no_overlap_or_cut_text_at_any_size() {
     let contents = [sample::december(), sample::crowded(2026, 5, d(2026, 5, 24)), sample::crowded(2026, 2, d(2026, 2, 28)), sample::crowded(2027, 10, d(2027, 1, 1)), sample::empty(2027, 5, d(2027, 5, 1)),
-        sample::on_duty(sample::december(), "주간 주간 야간 야간 비번 휴무"), sample::on_duty(sample::crowded(2026, 5, d(2026, 5, 24)), "D E N O"), sample::on_duty(sample::crowded(2026, 2, d(2026, 2, 28)), "야간당직근무조 오전 오후 휴"),
-        sample::beside(sample::december()), sample::beside_much(sample::december())];
+        sample::on_duty(sample::december(), "주간 주간 야간 야간 비번 휴무"), sample::on_duty(sample::crowded(2026, 5, d(2026, 5, 24)), "D E N O"), sample::on_duty(sample::crowded(2026, 2, d(2026, 2, 28)), "야간당직근무조 오전 오후 휴")];
     sweep(&contents, &[1.0, 1.25, 1.5, 1.75, 2.0, 2.5], &[0.85, 1.0, 1.2, 1.4], 29);
 }
 
@@ -466,9 +464,12 @@ fn the_mouse_changes_nothing_but_the_day_it_is_on() {
 #[test]
 fn buttons_leave_with_the_mouse() {
     let icons = |l: &Layout| l.shapes.iter().filter_map(|k| match k { Shape::Icon { icon, .. } => Some(*icon), _ => None }).collect::<Vec<_>>();
-    let mut l = at(1040, 740);
-    assert_eq!(icons(&l).len(), 6);
+    let lit = Options { lit: true, ..Options::default() };
+    let mut l = compose(Frame { w: 1040, h: 740, scale: 1.0, text: 1.0 }, &sample::december(), &lit, &Rough);
+    assert_eq!(icons(&l).len(), 6 + usize::from(lit.icons.len() > 4));
+    assert_eq!(l.shapes.iter().any(|k| matches!(k, Shape::Lit { .. })), lit.icons.contains(&Icon::Sticker));
     l.rest();
+    assert!(!l.shapes.iter().any(|k| matches!(k, Shape::Lit { .. })));
     assert_eq!(icons(&l), [Icon::Prev, Icon::Next, Icon::Lock]);
     // The month can be clicked at every size
     for (w, h) in [(180, 150), (320, 300), (1040, 740)] { let l = at(w, h); assert_eq!(l.hit(14.0, l.head / 2.0), Some(Hit::Month)) }
@@ -532,37 +533,8 @@ fn a_larger_window_keeps_places() {
 }
 
 #[test]
-fn the_column_leaves_the_days_as_they_are() {
-    use playvas_calendar_core::aside::{Spot, WIDTH};
-    for (w, h) in [(180, 150), (340, 640), (620, 500), (1040, 740)] { for scale in [1.0, 1.5] {
-        let f = |w: f32| Frame { w: (w * scale) as i32, h: (h as f32 * scale) as i32, scale, text: 1.0 };
-        let (c, o) = (sample::december(), Options::default());
-        let alone = compose(f(w as f32), &c, &o, &Rough);
-        let both = compose(f(w as f32 + WIDTH), &sample::beside(c), &o, &Rough);
-        assert_eq!(both.shapes[1..alone.shapes.len()], alone.shapes[1..], "{w}x{h}");
-        assert!(both.side.is_some());
-    } }
-    // Everything in it can be clicked, scrolled to the end as well
-    let f = Frame { w: 1290, h: 500, scale: 1.0, text: 1.0 };
-    let mut c = sample::beside_much(sample::december());
-    let last = compose(f, &c, &Options::default(), &Rough).side.unwrap().1;
-    assert!(last > 40);
-    let mut seen = HashSet::new();
-    for skip in 0..=last + 3 {
-        c.side.as_mut().unwrap().skip = skip;
-        let l = compose(f, &c, &Options::default(), &Rough);
-        assert_eq!(audit(&l, f, &c, &Options::default(), &Rough), Vec::<String>::new());
-        for y in 0..500 { for x in [1045.0, 1200.0, 1280.0] { if let Some(Hit::Side(s)) = l.hit(x, y as f32) { seen.insert(format!("{s:?}")); } } }
-    }
-    for s in [Spot::Add, Spot::Task(0), Spot::TaskCheck(39), Spot::Late(11), Spot::LateCheck(0), Spot::Memo] { assert!(seen.contains(&format!("{s:?}")), "{s:?}") }
-    // Even in a low window there is room to begin a memo
-    c.side = Some(Default::default());
-    for h in [140, 160, 200] { let l = compose(Frame { w: 440, h, scale: 1.0, text: 1.0 }, &c, &Options::default(), &Rough); assert!((0..h).any(|y| l.hit(300.0, y as f32) == Some(Hit::Side(Spot::Memo)))) }
-}
-
-#[test]
 fn long_text_is_broken_between_words() {
-    use playvas_calendar_core::aside::wrap;
+    use playvas_calendar_core::sticker::wrap;
     let all = |t: &str, max| wrap(&Rough, t, 10.0, max);
     assert_eq!(all("가나다 라마바 사아", 45.0), ["가나다", "라마바", "사아"]);
     assert_eq!(all("가나다라마바사", 27.0), ["가나다", "라마바", "사"]);
@@ -592,4 +564,27 @@ fn a_wider_window_keeps_the_notes() {
             }
         }
     } }
+}
+
+#[test]
+fn an_empty_calendar_shows_where_to_begin() {
+    let (mut shown, mut all) = (0, 0);
+    for o in looks() { for scale in [1.0, 1.25, 1.5, 2.0] { for w in (180..1500).step_by(47) { for h in (150..1000).step_by(61) {
+        let f = Frame { w: (w as f32 * scale) as i32, h: (h as f32 * scale) as i32, scale, text: 1.0 };
+        for today in [d(2027, 5, 5), d(2027, 5, 12)] {
+            let c = sample::empty(2027, 5, today);
+            let mut l = compose(f, &c, &o, &Rough);
+            let n = l.shapes.len();
+            l.invite(today, scale, &Rough);
+            all += 1;
+            if l.shapes.len() == n { continue }
+            shown += 1;
+            let day = l.days.iter().find(|p| p.date == today).unwrap().rect;
+            let Some(Shape::Outline { rect: r, .. }) = l.shapes.get(n) else { panic!("{:?}", l.shapes[n]) };
+            assert!(r.x >= day.x && r.right() <= day.right() && r.y >= day.y && r.bottom() <= day.bottom(), "{w}x{h}");
+            assert_eq!(l.hit(r.x + r.w / 2.0, r.y + r.h / 2.0), Some(Hit::Add(today)));
+            for k in &l.shapes[..n] { if let Shape::Text { rect, text, .. } = k { assert!(rect.x >= r.right() || r.x >= rect.right() || rect.y >= r.bottom() || r.y >= rect.bottom(), "over {text}, {w}x{h}") } }
+        }
+    } } } }
+    assert!(shown * 3 > all, "{shown} of {all}");
 }

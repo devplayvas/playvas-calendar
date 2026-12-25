@@ -6,7 +6,7 @@
 //! - When space runs out the least important detail goes first: place or memo, number of the week, lunar date, solar term, time, title (colour dots).
 //! - Red dates (Saturdays, Sundays, holidays) stay at the smallest size.
 //! - Text is measured and only placed where it fits. No line is cut in half.
-use crate::{date::{Date, weeks_in_month}, duty::Duty, more::Sign, style::{Form, Style, Wash, Worn}};
+use crate::{art::corner, date::{Date, weeks_in_month}, duty::Duty, more::Sign, style::{Form, Style, Wash, Worn}};
 use std::collections::{HashMap, HashSet};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -58,6 +58,12 @@ pub enum Shape {
     Sample { rect: Rect, text: String, px: f32, face: crate::typeface::Sample, ink: Ink },
     /// The one sheet everything lies on.
     Sheet { rect: Rect },
+    /// What the theme draws on the sheet, with the lower end of the header and the upper end of the days.
+    Scene { rect: Rect, head: f32, grid: f32 },
+    /// Below a day that has a card, or below the list.
+    Card { rect: Rect },
+    /// Keeps a button apart from what the theme draws there.
+    Plate { rect: Rect, icon: Icon },
     Tint { rect: Rect, tone: Tone },
     /// The colour of a day that the user chose.
     Wash { rect: Rect, wash: Wash, faded: bool },
@@ -103,8 +109,12 @@ impl Today {
 pub struct Look { pub today: Today, /// Lines between the days of a week as well.
     pub columns: bool, /// Large numbers, as on a wall calendar.
     pub large: bool, /// Corners of the sheet, at 100%.
-    pub radius: f32 }
-impl Default for Look { fn default() -> Self { Look { today: Today::Block, columns: false, large: false, radius: 10.0 } } }
+    pub radius: f32, /// Every day lies on a card of its own, without lines.
+    pub cards: bool, /// Room for a frame above, at both sides and below, at 100%.
+    pub margin: [f32; 3], /// Width of a drawing in the upper right corner, at 100%.
+    pub corner: f32 }
+pub const LOOK: Look = Look { today: Today::Block, columns: false, large: false, radius: 10.0, cards: false, margin: [0.0; 3], corner: 0.0 };
+impl Default for Look { fn default() -> Self { LOOK } }
 
 /// Which days show their lunar date.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -264,8 +274,20 @@ impl Layout {
     /// Where a button is, also when it is not drawn.
     pub fn button(&self, h: Hit) -> Option<Rect> { self.hits.iter().find(|b| b.1 == h).map(|b| b.0) }
     /// Leaves out the buttons that are only needed with the mouse. The lock stays while it is closed.
-    pub fn rest(&mut self) {
-        self.shapes.retain(|s| !matches!(s, Shape::Lit { .. }) && !matches!(s, Shape::Icon { icon, .. } if !matches!(icon, Icon::Prev | Icon::Next | Icon::Lock | Icon::Add)));
+    pub fn rest(&mut self, look: &Look, s: f32) {
+        self.shapes.retain(|s| !matches!(s, Shape::Lit { .. }) && !matches!(s, Shape::Icon { icon, .. } | Shape::Plate { icon, .. } if !matches!(icon, Icon::Prev | Icon::Next | Icon::Lock | Icon::Add)));
+        // The lock stands beside the drawing in the corner, not on it
+        if look.corner <= 0.0 { return }
+        let Some(Shape::Sheet { rect: sheet }) = self.shapes.first() else { return };
+        let to = (sheet.w - corner(look, sheet.w, s)).round();
+        self.shapes.retain(|s| !matches!(s, Shape::Plate { .. }));
+        let Some(i) = self.shapes.iter().position(|s| matches!(s, Shape::Icon { icon: Icon::Lock, .. })) else { return };
+        let Shape::Icon { rect, .. } = &mut self.shapes[i] else { return };
+        rect.x = to - rect.w;
+        let (r, head) = (*rect, self.head);
+        // Without room it is seen when the mouse comes
+        let over = |o: &Rect| o.y < head && o.x < r.right() && r.x < o.right() && o.y < r.bottom() && r.y < o.bottom();
+        if self.shapes.iter().any(|s| matches!(s, Shape::Text { rect, .. } | Shape::Icon { rect, icon: Icon::Prev | Icon::Next, .. } if over(rect))) { self.shapes.remove(i); }
     }
     /// Shows that the mouse is on a day: a frame, and a button for a new entry where the line of the date has room.
     pub fn point_at(&mut self, d: Date, s: f32) {
@@ -474,7 +496,46 @@ fn grid(base: f32, t: Sizes, (digit, more): (f32, f32), s: f32, w: f32, h: f32, 
     Grid { z, head, wd_h, grid_y, avail, min_cell, rows, cell }
 }
 
+/// The size without the frame of a theme, and where that part begins. The frame gives way in a very small window.
+pub(crate) fn within(f: Frame, look: &Look) -> (Frame, (f32, f32)) {
+    let s = f.scale;
+    let one = |size: i32, least: f32, before: f32, after: f32| {
+        let (least, before, after) = ((least * s).round(), (before * s).round(), (after * s).round());
+        let size = (size as f32).max(least);
+        let inner = if size - least >= before + after { size - before - after } else { least };
+        (inner as i32, if before + after > 0.0 { ((size - inner) * before / (before + after)).floor() } else { 0.0 })
+    };
+    let ((w, x), (h, y)) = (one(f.w, MIN_WIDTH, look.margin[1], look.margin[1]), one(f.h, MIN_HEIGHT, look.margin[0], look.margin[2]));
+    (Frame { w, h, ..f }, (x, y))
+}
+impl Shape {
+    fn rect_mut(&mut self) -> &mut Rect {
+        use Shape::*;
+        match self {
+            Sheet { rect } | Scene { rect, .. } | Card { rect } | Plate { rect, .. } | Tint { rect, .. } | Wash { rect, .. } | Sticker { rect, .. } | Rule { rect } | Today { rect, .. } | Fill { rect, .. } | Band { rect, .. } | Paper { rect, .. } | Bar { rect, .. }
+            | Text { rect, .. } | Check { rect, .. } | Veil { rect, .. } | Sign { rect, .. } | Icon { rect, .. } | Outline { rect, .. } | Fold { rect, .. } | Lit { rect } | Picture { rect, .. } | Sample { rect, .. } => rect,
+        }
+    }
+}
+impl Layout {
+    /// Moves everything that is on the sheet, whose own size is `whole`.
+    pub(crate) fn shift(&mut self, by: (f32, f32), whole: Rect) {
+        let to = |r: &mut Rect| { r.x += by.0; r.y += by.1 };
+        for s in &mut self.shapes { match s { Shape::Sheet { rect } => *rect = whole, Shape::Scene { rect, head, grid } => { *rect = whole; *head += by.1; *grid += by.1 } s => to(s.rect_mut()) } }
+        for d in self.days.iter_mut().chain(&mut self.agenda) { to(&mut d.rect) }
+        for h in &mut self.hits { to(&mut h.0) }
+        self.head += by.1;
+    }
+}
+
 pub fn compose(f: Frame, c: &Content, o: &Options, m: &dyn Measure) -> Layout {
+    let (inner, by) = within(f, &o.look);
+    let mut l = place(inner, c, o, m);
+    let whole = Rect { x: 0.0, y: 0.0, w: (f.w as f32).max((MIN_WIDTH * f.scale).round()), h: (f.h as f32).max((MIN_HEIGHT * f.scale).round()) };
+    if (inner.w as f32, inner.h as f32) != (whole.w, whole.h) { l.shift(by, whole) }
+    l
+}
+fn place(f: Frame, c: &Content, o: &Options, m: &dyn Measure) -> Layout {
     let s = f.scale;
     let (w, h) = ((f.w as f32).max(MIN_WIDTH * s).round(), (f.h as f32).max(MIN_HEIGHT * s).round());
     let month_weeks = weeks_in_month(c.year, c.month, o.week_start);
@@ -576,7 +637,7 @@ pub fn compose(f: Frame, c: &Content, o: &Options, m: &dyn Measure) -> Layout {
     let Grid { mut z, head, wd_h, grid_y, avail, min_cell, rows, mut cell, .. } = g;
     if detail == Detail::Dots { z.num = z.num.min(z.dot_num) }
     let body = z.body;
-    let mut pen = Pen { m, veil: o.veil, out: vec![Shape::Sheet { rect: Rect { x: 0.0, y: 0.0, w, h } }], hits: Vec::new() };
+    let mut pen = Pen { m, veil: o.veil, out: vec![Shape::Sheet { rect: Rect { x: 0.0, y: 0.0, w, h } }, Shape::Scene { rect: Rect { x: 0.0, y: 0.0, w, h }, head, grid: grid_y }], hits: Vec::new() };
     header(&mut pen, c, o, w, head, &z);
 
     // Spare height becomes a list of entries below the grid. The days keep four lines and the name of a holiday.
@@ -675,6 +736,7 @@ fn header(pen: &mut Pen, c: &Content, o: &Options, w: f32, h: f32, z: &Size) {
     if icons {
         // Some of the header stays free to move the window with
         let mut room = left - 70.0 * s;
+        if o.look.corner > 0.0 { room = room.min(w - x - corner(&o.look, w, s) - if o.icons.contains(&Icon::Lock) { button } else { 0.0 } - 10.0 * s) }
         for (i, (name, n)) in c.ddays.iter().enumerate() {
             let Some((name, _)) = fit(pen.m, name, z.small, Weight::Regular, z.small * 11.0) else { continue };
             let tail = days_left(*n);
@@ -692,9 +754,11 @@ fn header(pen: &mut Pen, c: &Content, o: &Options, w: f32, h: f32, z: &Size) {
         for (i, k) in o.icons.iter().enumerate() {
             let (x, on) = (w - pad / 2.0 - button * (count - i) as f32, *k == Icon::Sticker && o.lit);
             if on { let gap = s.round(); pen.out.push(Shape::Lit { rect: Rect { x: x.round() + gap, y: by + gap, w: button - gap * 2.0, h: button - gap * 2.0 } }) }
+            if o.look.corner > 0.0 { pen.out.push(Shape::Plate { rect: Rect { x: x.round(), y: by, w: button, h: button }, icon: *k }) }
             icon(pen, x, *k, if on { Ink::Accent } else { Ink::Normal });
         }
     } else if let Some(k) = o.icons.last() {
+        if o.look.corner > 0.0 { pen.out.push(Shape::Plate { rect: Rect { x: (w - pad / 2.0 - button).round(), y: by, w: button, h: button }, icon: if o.icons.len() > 1 { Icon::More } else { *k } }) }
         icon(pen, w - pad / 2.0 - button, if o.icons.len() > 1 { Icon::More } else { *k }, Ink::Normal);
     }
 }
@@ -709,6 +773,7 @@ fn week(pen: &mut Pen, c: &Content, o: &Options, start: Date, cells: &[Rect], ca
     let faded = |d: Date| outside(d) || (o.dim_past && d < c.today);
     let ink_of = |d: Date| day_ink(d, info(d).holiday.is_some(), o);
     let line = s.floor().max(1.0);
+    if o.look.cards { pen.out.extend(cells.iter().map(|r| Shape::Card { rect: *r })) }
     for (i, rect) in cells.iter().enumerate() {
         let d = start.add(i as i32);
         // It takes the place of the other colours of a day
@@ -718,7 +783,7 @@ fn week(pen: &mut Pen, c: &Content, o: &Options, start: Date, cells: &[Rect], ca
     }
     let behind = pen.out.len();
     let side = if o.look.columns { 0.0 } else { z.pad };
-    pen.out.push(Shape::Rule { rect: Rect { x: side, y: cells[0].y, w: cells[6].right() - side * 2.0, h: line } });
+    if !o.look.cards { pen.out.push(Shape::Rule { rect: Rect { x: side, y: cells[0].y, w: cells[6].right() - side * 2.0, h: line } }) }
     if o.look.columns { for r in &cells[1..] { pen.out.push(Shape::Rule { rect: Rect { x: r.x, y: r.y + line, w: line, h: r.h - line } }) } }
     let mut spans: Vec<(usize, &Span)> = c.spans.iter().enumerate().filter(|(_, p)| p.from <= end && p.to >= start).collect();
     spans.sort_by_key(|(_, p)| (p.from, -p.to.days_since(p.from)));
@@ -1066,7 +1131,7 @@ fn sign(pen: &mut Pen, sign: Option<Sign>, x: f32, row: &Rect, wide: f32, px: f3
 pub fn until(last: Date, d: Date) -> Option<String> { (last > d).then(|| if last.month() == d.month() { format!("~{}일", last.day()) } else { format!("~{}.{}", last.month(), last.day()) }) }
 fn agenda(pen: &mut Pen, c: &Content, o: &Options, area: Rect, z: &Size) -> Vec<Placed> {
     let s = z.s;
-    pen.out.push(Shape::Rule { rect: Rect { h: s.floor().max(1.0), ..area } });
+    pen.out.push(if o.look.cards { Shape::Card { rect: area } } else { Shape::Rule { rect: Rect { h: s.floor().max(1.0), ..area } } });
     let pad = (8.0 * s).round();
     let col = pen.m.width("30", z.list_num, Weight::Day) + 4.0 * s + pen.m.width("오늘", z.small, Weight::Regular) + 9.0 * s;
     let first = Date::new(c.year, c.month, 1).expect("the 1st exists");

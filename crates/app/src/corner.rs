@@ -1,6 +1,6 @@
 //! The small calendar next to the notification area: a month, what comes next, and a line for a new entry.
 use crate::{app::{App, Loaded, app}, sheet::{self, Field}, system::work_areas};
-use playvas_calendar_core::{date::{Date, days_in_month}, layout::{self, Frame, Hit, Icon, Layout, Look, Options}, note, panel::{self, LINE}, place::{self, Area}, theme::Theme};
+use playvas_calendar_core::{art::{Art, Ground}, date::{Date, days_in_month}, layout::{self, Frame, Hit, Icon, Layout, Look, Options}, note, panel::{self, LINE}, place::{self, Area}, theme::Theme};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows::Win32::Foundation::*;
@@ -83,7 +83,7 @@ impl Corner {
         match app.read(y, m, None) { Ok(d) => { self.data.replace(Some(d)); } Err(e) => eprintln!("month not read: {e}") }
         self.arrange(app);
     }
-    fn theme(&self, app: &App) -> Theme { let t = app.solid(); Theme { look: Look { radius: 0.0, ..t.look }, ..t } }
+    fn theme(&self, app: &App) -> Theme { let t = app.solid(); Theme { look: Look { radius: 0.0, cards: false, margin: [0.0; 3], corner: 0.0, ..t.look }, ground: Ground::Plain, art: [Art::None; 2], ..t } }
     fn size(&self) -> (i32, i32) { let mut r = RECT::default(); let _ = unsafe { GetClientRect(self.hwnd, &mut r) }; (r.right, r.bottom) }
     /// The day and the entry that the line means.
     fn written(&self, app: &App) -> (Date, note::Line) {

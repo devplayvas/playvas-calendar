@@ -1,6 +1,6 @@
 //! Draws a layout with Direct2D on the CPU. No graphics device is created, which keeps memory use low.
 #![cfg(windows)]
-use playvas_calendar_core::{layout::*, more::Sign, panel::PICTURE, style::Wash, typeface::{BODY, DAY, Installed, MONTH, Sample}, theme::{FADED, MARKS, OWN, TEXT, Face, Family, PALETTE, SHADOW, SHOWN, THEMES, Theme}};
+use playvas_calendar_core::{art::{self, Art, Ground, Piece, Scene, Seg}, layout::*, more::Sign, panel::PICTURE, style::Wash, typeface::{BODY, DAY, Installed, MONTH, Sample}, theme::{FADED, MARKS, OWN, TEXT, Face, Family, PALETTE, SHADOW, SHOWN, THEMES, Theme}};
 use std::{cell::RefCell, collections::{HashMap, HashSet}, path::{Path, PathBuf}};
 use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
 use windows::Win32::Graphics::{Direct2D::{Common::*, *}, DirectWrite::*, Dxgi::Common::*, Imaging::*};
@@ -295,7 +295,8 @@ impl Colors {
 /// How much of the sticker of a past day is seen.
 const FAINT: f32 = 0.45;
 pub struct Canvas { d2d: ID2D1Factory, wic: IWICImagingFactory, /// Stickers by their text and height. Letters in colour take a long time to draw.
-    stickers: RefCell<HashMap<(String, u32), Picture>> }
+    stickers: RefCell<HashMap<(String, u32), Picture>>, /// Behind the sheet of a theme with a picture.
+    photo: RefCell<Option<Picture>> }
 /// A picture made small.
 pub struct Small { pub real: (f32, f32), w: u32, h: u32, colors: Vec<u32> }
 impl Small {
@@ -306,6 +307,23 @@ impl Small {
     }
 }
 pub struct Picture { pub w: u32, pub h: u32, bitmap: IWICBitmap }
+/// Makes the corners of a picture round.
+fn cut(bitmap: &IWICBitmap, w: u32, h: u32, radius: f32) -> Result<()> { unsafe {
+    let k = (radius.ceil() as u32).min(w / 2).min(h / 2);
+    if k == 0 { return Ok(()) }
+    let lock = bitmap.Lock(&WICRect { X: 0, Y: 0, Width: w as i32, Height: h as i32 }, WICBitmapLockWrite.0 as u32)?;
+    let stride = lock.GetStride()? as usize;
+    let (mut size, mut data) = (0u32, std::ptr::null_mut());
+    lock.GetDataPointer(&mut size, &mut data)?;
+    let bytes = std::slice::from_raw_parts_mut(data, size as usize);
+    for y in 0..k { for x in 0..k {
+        // Of 16 points in the pixel those within the circle
+        let n = (0..16).filter(|i| { let (a, b) = (radius - x as f32 - (i % 4) as f32 / 4.0 - 0.125, radius - y as f32 - (i / 4) as f32 / 4.0 - 0.125); a <= 0.0 || b <= 0.0 || a * a + b * b <= radius * radius }).count() as u32;
+        if n == 16 { continue }
+        for (x, y) in [(x, y), (w - 1 - x, y), (x, h - 1 - y), (w - 1 - x, h - 1 - y)] { let at = y as usize * stride + x as usize * 4; for b in &mut bytes[at..at + 4] { *b = (*b as u32 * n / 16) as u8 } }
+    } }
+    Ok(())
+} }
 impl Picture {
     /// Premultiplied BGRA, top row first. `out` holds `w * h * 4` bytes.
     pub fn copy_to(&self, out: &mut [u8]) -> Result<()> { unsafe { self.bitmap.CopyPixels(std::ptr::null(), self.w * 4, out) } }
@@ -315,7 +333,7 @@ impl Picture {
 const STICKERS_KEPT: usize = 96;
 impl Canvas {
     pub fn new() -> Result<Canvas> { unsafe {
-        Ok(Canvas { d2d: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?, wic: CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?, stickers: Default::default() })
+        Ok(Canvas { d2d: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?, wic: CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?, stickers: Default::default(), photo: Default::default() })
     } }
 
     fn target(&self, w: u32, h: u32) -> Result<(IWICBitmap, ID2D1RenderTarget)> { self.target_of(&self.d2d, w, h) }
@@ -423,14 +441,25 @@ impl Canvas {
             rt.DrawText(&[glyph], &t, &rect(r), b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
             Ok(())
         };
+        let card = |r: &Rect| { let k = (2.0 * scale).round().min(r.w * 0.06); Rect { x: r.x + k, y: r.y + k, w: r.w - k * 2.0, h: r.h - k * 2.0 } };
         let mut sheet: Option<Rect> = None;
+        // Such a sheet is drawn with square corners, which are cut afterwards
+        let scene = (theme.ground != Ground::Plain || theme.art != [Art::None; 2]) && shapes.iter().any(|s| matches!(s, Shape::Scene { .. }));
         rt.BeginDraw();
         rt.Clear(Some(&color(0, 0.0)));
         for shape in shapes {
             match shape {
-                Shape::Sheet { rect } => { sheet = Some(*rect); fill(rect, theme.look.radius * scale, paint(theme.sheet.0, theme.sheet.1)) }
+                Shape::Sheet { rect } => { sheet = Some(*rect); if !scene { fill(rect, theme.look.radius * scale, paint(theme.sheet.0, theme.sheet.1)) } }
+                Shape::Scene { rect, head, grid } => if scene {
+                    self.ground(&rt, theme, rect, paint(theme.sheet.0, theme.sheet.1))?;
+                    let all = art::drawing(theme, &Scene { w: rect.w, h: rect.h, s: scale, head: *head, grid: *grid });
+                    for p in all.behind.iter().chain(&all.beside) { self.piece(&rt, &brush, rect, p)? }
+                }
+                Shape::Card { rect } => { let (rgb, a) = theme.card(); fill(&card(rect), 6.0 * scale, paint(rgb, a)) }
+                Shape::Plate { rect, .. } => fill(rect, 0.0, paint(if let Ground::Shade { colors, .. } = theme.ground { colors[0] } else { theme.sheet.0 }, 0.8)),
                 Shape::Tint { rect, tone } => {
                     let (rgb, a) = theme.tint(*tone);
+                    if theme.look.cards { fill(&card(rect), 6.0 * scale, paint(rgb, a)); continue }
                     // The days at the lower corners of the sheet have its corners
                     let r = theme.look.radius * scale;
                     let low = sheet.is_some_and(|s| rect.bottom() > s.bottom() - 0.5);
@@ -441,6 +470,7 @@ impl Canvas {
                 Shape::Wash { rect, wash, faded } => {
                     washes.push((*rect, *wash));
                     let (rgb, a) = theme.wash(*wash);
+                    if theme.look.cards { fill(&Rect { x: rect.x + scale, y: rect.y + scale, w: rect.w - 2.0 * scale, h: rect.h - 2.0 * scale }, 6.0 * scale, paint(rgb, a * dim(*faded))); continue }
                     let near = 1.5 * scale.max(1.0);
                     let (low, left, right) = sheet.map_or((false, false, false), |s| (rect.bottom() > s.bottom() - near, rect.x < near, rect.right() > s.right() - near));
                     let corner = |on: bool| if on && low { theme.look.radius.max(3.0) * scale } else { 3.0 * scale };
@@ -548,7 +578,91 @@ impl Canvas {
             rt.DrawRoundedRectangle(&round(&r, (theme.look.radius * scale - line / 2.0).max(0.0)), paint(rgb, a), line, None);
         }
         rt.EndDraw(None, None)?;
+        if scene { cut(&bitmap, w, h, theme.look.radius * scale)? }
         Ok(Picture { w, h, bitmap })
+    } }
+    /// The picture that a theme with one has, as large as it is read.
+    pub fn set_photo(&self, photo: Option<Picture>) { self.photo.replace(photo); }
+    /// Reads a picture, at most so large, and turned as the camera was held.
+    pub fn load(&self, path: &Path, most: u32) -> Result<Picture> { unsafe {
+        let decoder = self.wic.CreateDecoderFromFilename(&HSTRING::from(path.as_os_str()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        let frame = decoder.GetFrame(0)?;
+        let (mut w, mut h) = (0, 0);
+        frame.GetSize(&mut w, &mut h)?;
+        if w == 0 || h == 0 { return Err(Error::empty()) }
+        let by = (most as f32 / w.max(h) as f32).min(1.0);
+        let (w, h) = ((w as f32 * by).round().max(1.0) as u32, (h as f32 * by).round().max(1.0) as u32);
+        let scaler = self.wic.CreateBitmapScaler()?;
+        scaler.Initialize(&frame, w, h, WICBitmapInterpolationModeFant)?;
+        let plain = self.wic.CreateFormatConverter()?;
+        plain.Initialize(&scaler, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+        let turned = frame.GetMetadataQueryReader().ok().and_then(|m| { let mut v = Default::default(); m.GetMetadataByName(w!("System.Photo.Orientation"), &mut v).ok()?; u16::try_from(&v).ok() });
+        let bitmap = match turned {
+            Some(k @ (3 | 6 | 8)) => { let r = self.wic.CreateBitmapFlipRotator()?; r.Initialize(&plain, match k { 3 => WICBitmapTransformRotate180, 6 => WICBitmapTransformRotate90, _ => WICBitmapTransformRotate270 })?; self.wic.CreateBitmapFromSource(&r, WICBitmapCacheOnLoad)? }
+            _ => self.wic.CreateBitmapFromSource(&plain, WICBitmapCacheOnLoad)?,
+        };
+        let (mut w, mut h) = (0, 0);
+        bitmap.GetSize(&mut w, &mut h)?;
+        Ok(Picture { w, h, bitmap })
+    } }
+    fn ground(&self, rt: &ID2D1RenderTarget, theme: &Theme, r: &Rect, sheet: &ID2D1SolidColorBrush) -> Result<()> { unsafe {
+        let whole = D2D_RECT_F { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() };
+        match theme.ground {
+            Ground::Shade { colors, middle, slant } => {
+                let stop = |position: f32, c: u32| D2D1_GRADIENT_STOP { position, color: color(c, 1.0) };
+                let stops = rt.CreateGradientStopCollection(&[stop(0.0, colors[0]), stop(middle, colors[1]), stop(1.0, colors[2])], D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+                let to = Vector2 { X: if slant { r.right() } else { r.x }, Y: r.bottom() };
+                let b = rt.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { X: r.x, Y: r.y }, endPoint: to }, Some(&D2D1_BRUSH_PROPERTIES { opacity: theme.sheet.1, transform: windows_numerics::Matrix3x2::identity() }), &stops)?;
+                rt.FillRectangle(&whole, &b);
+                return Ok(());
+            }
+            Ground::Photo => if let Some(p) = &*self.photo.borrow() {
+                let b = rt.CreateBitmapFromWicBitmap(&p.bitmap, None)?;
+                // The middle of it covers the sheet
+                let by = (r.w / p.w as f32).max(r.h / p.h as f32);
+                let (w, h) = (r.w / by, r.h / by);
+                let (x, y) = ((p.w as f32 - w) / 2.0, (p.h as f32 - h) / 2.0);
+                rt.DrawBitmap(&b, Some(&whole), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, Some(&D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h }));
+            }
+            Ground::Plain => {}
+        }
+        rt.FillRectangle(&whole, sheet);
+        Ok(())
+    } }
+    fn piece(&self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, sheet: &Rect, p: &Piece) -> Result<()> { unsafe {
+        let rect = |r: &Rect| D2D_RECT_F { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() };
+        let paint = |c: &(u32, f32)| { brush.SetColor(&color(c.0, c.1)); brush };
+        match p {
+            Piece::Path { d, paint: c, line } => {
+                let path = self.d2d.CreatePathGeometry()?;
+                let sink = path.Open()?;
+                sink.SetFillMode(D2D1_FILL_MODE_WINDING);
+                let mut open = false;
+                for s in d { match *s {
+                    Seg::Move(x, y) => { if open { sink.EndFigure(D2D1_FIGURE_END_OPEN) } sink.BeginFigure(Vector2 { X: x, Y: y }, if *line > 0.0 { D2D1_FIGURE_BEGIN_HOLLOW } else { D2D1_FIGURE_BEGIN_FILLED }); open = true }
+                    Seg::Line(x, y) => sink.AddLine(Vector2 { X: x, Y: y }),
+                    Seg::Curve([a, b, c, d, x, y]) => sink.AddBezier(&D2D1_BEZIER_SEGMENT { point1: Vector2 { X: a, Y: b }, point2: Vector2 { X: c, Y: d }, point3: Vector2 { X: x, Y: y } }),
+                    Seg::Arc(x, y, r, long, clockwise) => sink.AddArc(&D2D1_ARC_SEGMENT { point: Vector2 { X: x, Y: y }, size: D2D_SIZE_F { width: r, height: r }, rotationAngle: 0.0, sweepDirection: if clockwise { D2D1_SWEEP_DIRECTION_CLOCKWISE } else { D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE }, arcSize: if long { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL } }),
+                    Seg::Close => { sink.EndFigure(D2D1_FIGURE_END_CLOSED); open = false }
+                } }
+                if open { sink.EndFigure(D2D1_FIGURE_END_OPEN) }
+                sink.Close()?;
+                if *line > 0.0 { rt.DrawGeometry(&path, paint(c), *line, None) } else { rt.FillGeometry(&path, paint(c), None) }
+            }
+            Piece::Oval { x, y, rx, ry, paint: c, line } => {
+                let e = D2D1_ELLIPSE { point: Vector2 { X: *x, Y: *y }, radiusX: *rx, radiusY: *ry };
+                if *line > 0.0 { rt.DrawEllipse(&e, paint(c), *line, None) } else { rt.FillEllipse(&e, paint(c)) }
+            }
+            Piece::Box { rect: r, paint: c } => rt.FillRectangle(&rect(r), paint(c)),
+            Piece::Ring { rect: r, radius, paint: c, line } => rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: rect(r), radiusX: *radius, radiusY: *radius }, paint(c), *line, None),
+            Piece::Haze { w, h, colors } => {
+                let bytes: Vec<u8> = colors.iter().flat_map(|(c, a)| { let f = |s: u32| (((c >> s) & 255) as f32 * a).round() as u8; [f(0), f(8), f(16), (a * 255.0).round() as u8] }).collect();
+                let props = D2D1_BITMAP_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0 };
+                let b = rt.CreateBitmap(D2D_SIZE_U { width: *w as u32, height: *h as u32 }, Some(bytes.as_ptr().cast()), *w as u32 * 4, &props)?;
+                rt.DrawBitmap(&b, Some(&rect(sheet)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+            }
+        }
+        Ok(())
     } }
     /// Draws the picture of an entry with lines, `more` pixels thicker than usual.
     fn sign(&self, rt: &ID2D1RenderTarget, sign: Sign, r: &Rect, brush: &ID2D1SolidColorBrush, more: f32) -> Result<()> { unsafe {

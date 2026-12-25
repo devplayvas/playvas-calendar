@@ -1,5 +1,5 @@
 //! Colours that follow the desktop: what lies behind the calendar becomes a few numbers, and these become the colours of a theme.
-use crate::{layout::Look, place::Area, theme::*};
+use crate::{art::{Ground, ends}, layout::Look, place::Area, theme::*};
 
 /// What the desktop looks like where the calendar is.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -74,7 +74,10 @@ pub struct Choice { pub theme: usize, /// Glass takes the colours of the desktop
 
 /// The theme as it is drawn. Without a chosen opacity the sheet gets as dense as readable text needs.
 pub fn dress(c: Choice, seen: Option<&Seen>) -> Theme {
-    let mut t = THEMES[c.theme % THEMES.len()];
+    dress_as(THEMES[c.theme % THEMES.len()], c, seen)
+}
+/// The same for a theme of the user.
+pub fn dress_as(mut t: Theme, c: Choice, seen: Option<&Seen>) -> Theme {
     if let Some(s) = seen.filter(|_| c.follow) {
         // Almost without colour
         let grey = s.chroma < 0.006;
@@ -99,7 +102,9 @@ pub fn dress(c: Choice, seen: Option<&Seen>) -> Theme {
         let dark = t.dark();
         (t.accent, t.on_accent) = (accent(*h, dark, 0.115), if dark { oklch(0.24, 0.04, *h) } else { 0xffffff });
         // Deeper where the sheet is not as light as paper
-        let (mut light, sheet) = (0.47, mix(t.sheet.0, t.accent, t.tint(crate::layout::Tone::Today).1));
+        let (mut light, sheet) = (0.47, mix(t.ends().0, t.accent, t.tint(crate::layout::Tone::Today).1));
+        let (mut bright, over) = (0.84, mix(t.ends().1, t.accent, t.tint(crate::layout::Tone::Today).1));
+        while dark && bright < 0.96 && contrast(t.accent, over) < 4.2 { bright += 0.02; t.accent = oklch(bright, 0.115, *h) }
         while !dark && light > 0.2 && contrast(t.accent, sheet) < 4.6 { light -= 0.02; t.accent = oklch(light, 0.1, *h) }
     }
     if c.opacity > 0 {
@@ -107,6 +112,32 @@ pub fn dress(c: Choice, seen: Option<&Seen>) -> Theme {
     } else {
         let backs = seen.map_or([0, 0xffffff], |s| [s.ends.0, s.ends.1]);
         while t.sheet.1 < 1.0 && backs.iter().any(|b| contrasts(&t, *b).iter().any(|(_, v, least)| v < least)) { t.sheet.1 = (t.sheet.1 + 0.02).min(1.0) }
+    }
+    t
+}
+
+/// The same theme with as little change to the lightness of its colours as readable text needs, also over a desktop of the colours `backs`.
+pub fn readable(mut t: Theme, backs: &[u32]) -> Theme {
+    let step = |c: u32, by: f32| look(&[c]).map_or(c, |s| oklch((s.light + by).clamp(0.0, 1.0), s.chroma, s.hue));
+    for on in [&mut t.on_accent, &mut t.on_red] { if *on == 0 { *on = 0xffffff } }
+    for _ in 0..400 {
+        let away = if t.dark() { 0.01 } else { -0.01 };
+        let low = backs.iter().flat_map(|b| contrasts(&t, *b)).filter(|(_, v, least)| v < least).min_by(|a, b| (a.1 / a.2).total_cmp(&(b.1 / b.2)));
+        let Some((name, ..)) = low else { break };
+        if name.starts_with("number of today") {
+            let (on, mark) = if name.ends_with("red day") { (&mut t.on_red, t.red) } else { (&mut t.on_accent, t.accent) };
+            *on = if contrast(0xffffff, mark) > contrast(0x101010, mark) { 0xffffff } else { 0x101010 };
+            if contrast(*on, mark) >= 4.5 { continue }
+        }
+        let color = match name.rsplit(' ').next() { Some("secondary") => &mut t.sub, Some("accent") => &mut t.accent, Some("red" | "holiday") => &mut t.red, Some("blue") => &mut t.blue, Some("mark" | "bar") => &mut t.sheet.0, _ => &mut t.ink };
+        let before = *color;
+        *color = step(before, if matches!(name, "mark") { -away } else { away });
+        // As far as it goes: now the sheet makes way
+        if *color == before || luminance(before) > 0.97 || luminance(before) < 0.002 || name == "mark" {
+            t.sheet.0 = if name == "mark" { t.sheet.0 } else { step(t.sheet.0, -away) };
+            if let Ground::Shade { colors, .. } = &mut t.ground { for c in colors { *c = step(*c, -away) } }
+            t.ends = Some(ends(&t));
+        }
     }
     t
 }

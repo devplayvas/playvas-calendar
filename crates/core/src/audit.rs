@@ -19,6 +19,14 @@ fn shortened(shown: &str, full: &str) -> bool {
 struct Word<'a> { rect: Rect, text: &'a str, ink: Ink, weight: Weight, faded: bool }
 
 pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) -> Vec<String> {
+    let (inner, by) = within(f, &o.look);
+    if o.look.margin != [0.0; 3] {
+        // Inside its frame a layout is like any other
+        let whole = Rect { x: 0.0, y: 0.0, w: inner.w as f32, h: inner.h as f32 };
+        let mut k = l.clone();
+        k.shift((-by.0, -by.1), whole);
+        return audit(&k, inner, c, &Options { look: Look { margin: [0.0; 3], ..o.look }, ..*o }, m);
+    }
     let mut bad = Vec::new();
     let s = f.scale;
     let text = (f.text * o.sizes.body.max(o.sizes.day)).max(1.0);
@@ -27,6 +35,7 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
     let mut bars: Vec<Rect> = Vec::new();
     let mut bands: Vec<Rect> = Vec::new();
     let mut tints: Vec<(Rect, Tone)> = Vec::new();
+    let mut cards: Vec<Rect> = Vec::new();
     let mut words: Vec<Word> = Vec::new();
     let mut marks: Vec<Rect> = Vec::new();
     let mut veils: Vec<Rect> = Vec::new();
@@ -41,6 +50,9 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
     for shape in &l.shapes {
         let rect = match shape {
             Shape::Sheet { rect } | Shape::Rule { rect } => { if off_grid(rect) { bad.push(format!("off the pixel grid {shape:?}")) } rect }
+            Shape::Scene { rect, .. } => rect,
+            Shape::Card { rect } => { if off_grid(rect) { bad.push(format!("off the pixel grid {shape:?}")) } cards.push(*rect); rect }
+            Shape::Plate { rect, .. } => rect,
             Shape::Tint { rect, tone } => { if off_grid(rect) { bad.push(format!("off the pixel grid {shape:?}")) } tints.push((*rect, *tone)); rect }
             Shape::Today { rect, ink } => { today.push((*rect, *ink)); rect }
             Shape::Bar { rect, .. } => { bars.push(*rect); rect }
@@ -72,6 +84,7 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
         if rect.w <= 0.0 || rect.h <= 0.0 { bad.push(format!("empty shape {shape:?}")) }
         if !inside(rect, &whole) { bad.push(format!("outside the window {shape:?}")) }
     }
+    if o.look.cards && !l.days.iter().all(|d| cards.contains(&d.rect)) { bad.push("day without its card".into()) }
     // Every text belongs to one day, to a bar, to the header or to the line of a month in the list
     let grid = l.days.first().map_or(whole.h, |d| d.rect.y);
     let below = l.days.last().map_or(whole.h, |d| d.rect.bottom());

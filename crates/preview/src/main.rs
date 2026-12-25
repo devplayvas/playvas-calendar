@@ -1,5 +1,5 @@
 //! Renders the calendar at any size without a window, and checks layouts with the real font.
-//!   preview shot <output folder> <name:WxH[:scale[:text[:theme[:order of duties[:desktop picture]]]]]>...
+//!   preview shot <output folder> <name:WxH[:scale[:text[:theme[:order of duties[:desktop picture[:rest]]]]]]>...
 //!   preview icon <output folder>
 //!   preview panel <output folder> [scale]
 //!   preview check [number of a theme]
@@ -27,14 +27,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let theme = p.get(4).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
                 let c = match p.get(5) { None | Some(&"") => sample::december(), Some(&"colours") => sample::colourful(), Some(&"dressed") => sample::dressed(sample::december()), Some(o) => sample::on_duty(sample::december(), o) };
                 // The picture as wide and high as the calendar
-                let back = p.get(6).map(|file| canvas.small(&PathBuf::from(&args[2]).join(file), 1920)).transpose()?;
+                let back = p.get(6).filter(|f| !f.is_empty()).map(|file| canvas.small(&PathBuf::from(&args[2]).join(file), 1920)).transpose()?;
                 let at = |back: &Small, x: i32, y: i32| back.at(tone::source(Fit::Fill, back.real, Area { x: 0, y: 0, w: f.w, h: f.h }, x as f32 + 0.5, y as f32 + 0.5).unwrap_or_default());
                 let seen = back.as_ref().and_then(|b| tone::look(&(0..48 * 48).map(|i| at(b, f.w * (i % 48) / 48, f.h * (i / 48) / 48)).collect::<Vec<_>>()));
                 let theme = &tone::dress(Choice { theme, follow: true, accent: None, opacity: 0 }, seen.as_ref());
                 let (o, fonts) = (Options { look: theme.look, ..o }, fonts.of(theme));
                 let t = Instant::now();
-                let l = compose(f, &c, &o, &fonts);
+                let mut l = compose(f, &c, &o, &fonts);
                 let made = t.elapsed();
+                if p.get(7) == Some(&"rest") { l.rest(&o.look, f.scale) }
                 let pic = canvas.draw(&l, &all, theme, f)?;
                 println!("{:<12} {:>4}x{:<4} {:?} weeks:{} list:{} text:{:.1}px layout:{:.1}ms draw:{:.1}ms problems:{}", p[0], f.w, f.h, l.detail, l.weeks, l.list, l.body_px, made.as_secs_f64() * 1e3, (t.elapsed() - made).as_secs_f64() * 1e3, audit(&l, f, &c, &o, &fonts).len());
                 let mut pixels = vec![0u8; (pic.w * pic.h * 4) as usize];

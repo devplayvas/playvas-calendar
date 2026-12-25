@@ -770,7 +770,7 @@ impl App {
             l.pick(|h| matches!(h, Hit::Item(..) | Hit::Span(..)) && data.entry(h).is_some_and(|e| picked.contains(&e.0.key())), frame.scale);
         }
         if edited.is_none() && self.data.borrow().none { l.invite(v.today, frame.scale, &fonts) }
-        if !self.near.get() { l.rest() } else if self.carry.borrow().is_none() {
+        if !self.near.get() { l.rest(&theme.look, frame.scale) } else if self.carry.borrow().is_none() {
             // Another day may have come under the mouse
             let day = self.mouse.get().and_then(|(x, y)| Some(l.day_at(x as f32 + 0.5, y as f32 + 0.5)?.date));
             if self.over.replace(day) != day { peek::hide(); self.wait_to_show() }

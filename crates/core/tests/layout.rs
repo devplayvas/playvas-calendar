@@ -1,4 +1,4 @@
-use playvas_calendar_core::{audit::audit, date::Date, layout::*, sample};
+use playvas_calendar_core::{art::corner, audit::audit, date::Date, layout::*, sample, theme::THEMES};
 
 /// Approximate widths without a font. The real font is covered by `preview check`.
 struct Rough;
@@ -13,10 +13,11 @@ impl Measure for Rough {
 fn d(y: i32, m: u32, k: u32) -> Date { Date::new(y, m, k).unwrap() }
 
 /// The layouts of the themes, the last one with everything that can be switched on.
-fn looks() -> [Options; 4] {
+fn looks() -> [Options; 5] {
     let o = Options::default();
-    [o, Options { look: Look { today: Today::Pen, columns: true, large: true, radius: 0.0 }, ..o }, Options { look: Look { today: Today::Ring, columns: true, large: false, radius: 14.0 }, lunar: Moon::All, dim_past: false, ..o },
-        Options { look: Look { today: Today::Seal, columns: true, large: false, radius: 1.0 }, lunar: Moon::All, week_numbers: true, week_start: 1, ..o }]
+    [o, Options { look: Look { today: Today::Pen, columns: true, large: true, radius: 0.0, ..LOOK }, ..o }, Options { look: Look { today: Today::Ring, columns: true, large: false, radius: 14.0, ..LOOK }, lunar: Moon::All, dim_past: false, ..o },
+        Options { look: Look { today: Today::Seal, columns: true, large: false, radius: 1.0, ..LOOK }, lunar: Moon::All, week_numbers: true, week_start: 1, ..o },
+        Options { look: Look { cards: true, margin: [8.0, 5.0, 6.0], corner: 206.0, ..LOOK }, lunar: Moon::All, ..o }]
 }
 
 /// Sizes that were chosen for the month, the days and the entries.
@@ -509,9 +510,20 @@ fn buttons_leave_with_the_mouse() {
     let mut l = compose(Frame { w: 1040, h: 740, scale: 1.0, text: 1.0 }, &sample::december(), &lit, &Rough);
     assert_eq!(icons(&l).len(), 6 + usize::from(lit.icons.len() > 4));
     assert_eq!(l.shapes.iter().any(|k| matches!(k, Shape::Lit { .. })), lit.icons.contains(&Icon::Sticker));
-    l.rest();
+    l.rest(&lit.look, 1.0);
     assert!(!l.shapes.iter().any(|k| matches!(k, Shape::Lit { .. })));
     assert_eq!(icons(&l), [Icon::Prev, Icon::Next, Icon::Lock]);
+    let near = |a: &Rect, b: &Rect| a.right().min(b.right()) - a.x.max(b.x) > 0.6 && a.bottom().min(b.bottom()) - a.y.max(b.y) > 0.6;
+    // A drawing in the corner is not covered, nor does the lock cover a word instead
+    for look in THEMES.iter().map(|t| t.look).filter(|l| l.corner > 0.0) { for (w, h, s) in [(180, 150, 1.0), (260, 220, 1.0), (330, 300, 1.0), (620, 490, 1.25), (1040, 740, 1.5), (2400, 1400, 2.0)] {
+        let o = Options { look, ..Options::default() };
+        let mut l = compose(Frame { w, h, scale: s, text: 1.0 }, &sample::december(), &o, &Rough);
+        l.rest(&look, s);
+        assert!(!l.shapes.iter().any(|k| matches!(k, Shape::Plate { .. })));
+        let Some(lock) = l.shapes.iter().find_map(|k| match k { Shape::Icon { rect, icon: Icon::Lock, .. } => Some(*rect), _ => None }) else { assert!(w < 620, "{w}"); continue };
+        assert!(lock.right() <= w as f32 - corner(&look, w as f32, s) + 1.0, "{w} {lock:?}");
+        for k in &l.shapes { if let Shape::Text { rect, text, .. } = k { assert!(!near(rect, &lock), "{text} under the lock in {w}x{h}") } }
+    } }
     // The month can be clicked at every size
     for (w, h) in [(180, 150), (320, 300), (1040, 740)] { let l = at(w, h); assert_eq!(l.hit(14.0, l.head / 2.0), Some(Hit::Month)) }
 }

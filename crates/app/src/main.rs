@@ -4,6 +4,7 @@
 #[cfg(windows)] mod corner;
 #[cfg(windows)] mod editor;
 #[cfg(windows)] mod files;
+#[cfg(windows)] mod looks;
 #[cfg(windows)] mod months;
 #[cfg(windows)] mod peek;
 #[cfg(windows)] mod quick;

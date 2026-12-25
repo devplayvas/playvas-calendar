@@ -1,5 +1,5 @@
 //! Colours and faces of the themes, and the contrast of everything that is written with them.
-use crate::layout::{Look, Today, Tone};
+use crate::{layout::{Look, Today, Tone}, style::Wash, tone};
 
 /// Colour and opacity.
 pub type Rgba = (u32, f32);
@@ -49,8 +49,18 @@ pub const PALETTE: [u32; 7] = [0xb93d2d, 0x94590f, 0x2f7d50, 0x17806d, 0x3169b5,
 const ON_DARK: [u32; 7] = [0xf08a7c, 0xe2ae63, 0x7fca97, 0x5cc9b6, 0x83b4f2, 0xb79cec, 0xa4afbd];
 const ON_LIGHT: [u32; 7] = [0xc23c2b, 0xa3650f, 0x2f7d50, 0x127a69, 0x2c66b4, 0x7450b4, 0x5e6976];
 
+/// A bright colour of the palette, the same in every theme.
+pub fn vivid(color: u8) -> u32 { ON_DARK[color as usize % 7] }
+
 /// Opacity of days outside the month and of past ones.
 pub const FADED: f32 = 0.74;
+/// The contrast of colours that were chosen: for text, and for marks.
+pub const TEXT: f32 = 4.8;
+pub const OWN: f32 = 2.0;
+/// The contrast of the bars and dots of entries on a day with a colour.
+pub const MARKS: f32 = 3.0;
+/// The strongest colour of a day.
+pub const WASH: f32 = 0.6;
 /// How dark the edge around a letter is where the theme has one.
 pub const SHADOW: f32 = 0.45;
 
@@ -66,6 +76,48 @@ impl Theme {
     pub fn mark(&self, color: u8) -> u32 { (if self.dark() { ON_DARK } else { ON_LIGHT })[color as usize % 7] }
     /// Colour behind an entry for the whole day.
     pub fn band(&self, color: u8) -> Rgba { (self.mark(color), if self.dark() { 0.26 } else { 0.17 }) }
+    /// Colour behind an entry for the whole day that has a colour of its own.
+    pub fn banded(&self, color: u32) -> Rgba { (color, self.band(0).1) }
+    /// The sheet over a desktop on which it is hardest to read, as it lies below the text of a day.
+    fn below(&self, wash: Option<Rgba>) -> u32 { let on = self.under(wash); if self.shadow { mix(on, 0, SHADOW) } else { on } }
+    fn under(&self, wash: Option<Rgba>) -> u32 {
+        let sheet = mix(if self.dark() { 0xffffff } else { 0 }, self.sheet.0, self.sheet.1);
+        wash.map_or(sheet, |w| mix(sheet, w.0, w.1))
+    }
+    /// Colour of a day, as strong as was chosen but never so strong that its text could not be read.
+    pub fn wash(&self, w: Wash) -> Rgba {
+        let bare = self.below(None);
+        let marks: Vec<Rgba> = (0..PALETTE.len() as u8).map(|c| self.band(c)).collect();
+        let banded = |on: u32| marks.iter().map(|b| contrast(self.ink, mix(on, b.0, b.1))).fold(f32::MAX, f32::min);
+        let plain = banded(bare);
+        // On a day that is dimmed
+        let dim = |ink: u32, w: Option<Rgba>| { let on = self.under(w); let on = if self.shadow { mix(on, 0, SHADOW * FADED) } else { on }; contrast(mix(on, ink, FADED), on) };
+        let past = dim(self.red, None);
+        let reads = |a: f32| {
+            let on = self.below(Some((w.color, a)));
+            if banded(on) < 4.0f32.min(plain) || dim(self.red, Some((w.color, a * FADED))) < 2.4f32.min(past) { return false }
+            let keeps = |ink: u32, least: f32| contrast(ink, on) >= least.min(contrast(ink, bare));
+            keeps(self.ink, 4.5) && keeps(self.sub, 3.0) && keeps(self.red, 3.0) && keeps(self.note(), 3.0) && keeps(self.blue, 3.0)
+        };
+        let mut most = WASH;
+        while most > 0.02 && !reads(most) { most -= 0.01 }
+        (w.color, most * w.part.min(100) as f32 / 100.0)
+    }
+    /// A colour that was chosen for something on the sheet. Only its lightness is changed, as far as the contrast `least` needs it.
+    pub fn seen(&self, color: u32, wash: Option<Wash>, least: f32) -> u32 {
+        let on = self.below(wash.map(|w| self.wash(w)));
+        let least = least.min(contrast(self.ink, on));
+        let Some(seen) = tone::look(&[color]) else { return color };
+        let (mut c, mut light) = (color, seen.light);
+        // Always on the same side of the sheet as its text
+        let apart = |c: u32| if (luminance(c) > luminance(on)) == self.dark() { contrast(c, on) } else { 1.0 };
+        while apart(c) < least {
+            light += if self.dark() { 0.01 } else { -0.01 };
+            if !(0.0..=1.0).contains(&light) { return self.ink }
+            c = tone::oklch(light, seen.chroma, seen.hue);
+        }
+        c
+    }
     /// Colour of words next to a date. Red is kept for the days off.
     pub fn note(&self) -> u32 { if reddish(self.accent) { self.sub } else { self.accent } }
     /// Stands for a title that is hidden.

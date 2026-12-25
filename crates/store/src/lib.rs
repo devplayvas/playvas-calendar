@@ -5,18 +5,20 @@
 //!
 //! An entry that repeats is one row with a rule. A day that differs from the rule has a row of its own,
 //! which names the entry (`series`) and the day the rule gives (`origin`).
-use playvas_calendar_core::{date::Date, more::{More, Sign}, note::{Line, MORNING, REMIND_MOST}, repeat::Repeat};
+use playvas_calendar_core::{date::Date, more::{More, Sign}, note::{Line, MORNING, REMIND_MOST}, repeat::Repeat, style::Style};
 use rusqlite::{Connection, OptionalExtension, Row as Found, Transaction, params, types::Type};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod change;
+mod decor;
 mod exchange;
 mod look;
 mod todo;
 mod trash;
 pub use change::Scope;
+use decor::Day;
 pub use exchange::Count;
 pub use look::{Kind, Match};
 pub use todo::Todo;
@@ -24,7 +26,7 @@ pub use trash::{KEPT, Trashed};
 pub use rusqlite::Error;
 pub type Result<T> = std::result::Result<T, Error>;
 
-const VERSION: i32 = 4;
+const VERSION: i32 = 5;
 const UNDO_LIMIT: usize = 100;
 const BACKUPS: usize = 7;
 /// Copies kept of what was there before a restore.
@@ -99,14 +101,15 @@ impl Row {
 
 /// Rows before and after one action. `None` = the row did not exist.
 #[derive(Clone)]
-struct Change { rows: Vec<(Option<Row>, Row)>, todos: Vec<(Option<Todo>, Todo)>, /// The day to look at after undo and after redo.
+struct Change { rows: Vec<(Option<Row>, Row)>, todos: Vec<(Option<Todo>, Todo)>, /// What is put on days.
+    decor: Vec<(Option<Day>, Day)>, /// The day to look at after undo and after redo.
     days: Option<(Date, Date)>, /// Entries that are found under another key afterwards.
     keys: Vec<(Key, Key)> }
 
 pub struct Store { /// Colour of new entries.
     pub color: u8, db: Connection, path: PathBuf, undo: Vec<Change>, redo: Vec<Change> }
 
-const COLUMNS: &str = "id, day, minute, title, done, color, sort, deleted, last, repeat, remind, series, origin, dday, until, place, link, memo, mark";
+const COLUMNS: &str = "id, day, minute, title, done, color, sort, deleted, last, repeat, remind, series, origin, dday, until, place, link, memo, mark, style";
 fn row(r: &Found) -> Result<Row> {
     let wrong = |column, what: &str| Error::FromSqlConversionFailure(column, Type::Text, what.into());
     let date = |column| Ok::<_, Error>(r.get::<_, Option<i32>>(column)?.map(Date::from_number));
@@ -123,7 +126,7 @@ fn row(r: &Found) -> Result<Row> {
             remind: remind.split(',').filter(|m| !m.is_empty()).map(|m| m.parse().map_err(|_| wrong(10, "unknown reminder"))).collect::<Result<_>>()?,
             dday: r.get(13)?,
         },
-        more: More { until: clock(14)?, place: r.get(15)?, link: r.get(16)?, memo: r.get(17)?, sign: r.get::<_, Option<u8>>(18)?.and_then(Sign::from_number) },
+        more: More { until: clock(14)?, place: r.get(15)?, link: r.get(16)?, memo: r.get(17)?, sign: r.get::<_, Option<u8>>(18)?.and_then(Sign::from_number), style: Style::from_code(&r.get::<_, String>(19)?) },
         color: r.get(5)?, sort: r.get(6)?,
         state: match r.get(7)? { 0 => State::Live, 2 => State::Skipped, 3 => State::Gone, _ => State::Deleted },
         of: r.get::<_, Option<String>>(11)?.zip(date(12)?),
@@ -135,13 +138,13 @@ fn write(t: &Transaction, r: &Row, now: i64) -> Result<()> {
     let (l, more) = (&r.line, &r.more);
     let minutes = |t: Option<(u8, u8)>| t.map(|(h, m)| h as u16 * 60 + m as u16);
     let remind = l.remind.iter().map(u16::to_string).collect::<Vec<_>>().join(",");
-    t.prepare_cached("INSERT INTO entry (id, day, minute, title, done, color, sort, deleted, last, repeat, remind, series, origin, changed, dday, until, place, link, memo, mark)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
+    t.prepare_cached("INSERT INTO entry (id, day, minute, title, done, color, sort, deleted, last, repeat, remind, series, origin, changed, dday, until, place, link, memo, mark, style)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
         ON CONFLICT (id) DO UPDATE SET day = ?2, minute = ?3, title = ?4, done = ?5, color = ?6, sort = ?7, deleted = ?8, last = ?9, repeat = ?10, remind = ?11, series = ?12, origin = ?13, changed = ?14, dday = ?15,
-        until = ?16, place = ?17, link = ?18, memo = ?19, mark = ?20")?
+        until = ?16, place = ?17, link = ?18, memo = ?19, mark = ?20, style = ?21")?
         .execute(params![r.id, r.date.number(), minutes(l.time), l.title, l.done, r.color, r.sort, r.state as i32, l.span.map(|s| s.1.number()),
             l.repeat.as_ref().map(Repeat::code), remind, r.of.as_ref().map(|o| &o.0), r.of.as_ref().map(|o| o.1.number()), now, l.dday,
-            minutes(more.until), more.place, more.link, more.memo, more.sign.map(|s| s as u8)])?;
+            minutes(more.until), more.place, more.link, more.memo, more.sign.map(|s| s as u8), more.style.code()])?;
     Ok(())
 }
 
@@ -242,7 +245,7 @@ impl Store {
                     CREATE INDEX entry_dday ON entry (id) WHERE dday = 1;")?;
             }
             // `off` is for days off. In `todo`, `done` is the day it was done on.
-            t.execute_batch("
+            if version < 4 { t.execute_batch("
                 ALTER TABLE entry ADD COLUMN until INTEGER;
                 ALTER TABLE entry ADD COLUMN place TEXT NOT NULL DEFAULT '';
                 ALTER TABLE entry ADD COLUMN link TEXT NOT NULL DEFAULT '';
@@ -250,7 +253,14 @@ impl Store {
                 ALTER TABLE entry ADD COLUMN mark INTEGER;
                 ALTER TABLE entry ADD COLUMN off INTEGER NOT NULL DEFAULT 0;
                 CREATE TABLE todo (id TEXT PRIMARY KEY, title TEXT NOT NULL, done INTEGER, color INTEGER, sort INTEGER NOT NULL,
-                    deleted INTEGER NOT NULL, changed INTEGER NOT NULL) STRICT;")?;
+                    deleted INTEGER NOT NULL, changed INTEGER NOT NULL) STRICT;")?; }
+            // In `decor`, `day` is a day, one of every month, or month * 100 + day of every year. `theme` is for those the user makes.
+            t.execute_batch("
+                ALTER TABLE entry ADD COLUMN style TEXT NOT NULL DEFAULT '';
+                ALTER TABLE todo ADD COLUMN style TEXT NOT NULL DEFAULT '';
+                CREATE TABLE decor (every INTEGER NOT NULL, day INTEGER NOT NULL, color INTEGER, part INTEGER NOT NULL, sticker TEXT NOT NULL,
+                    deleted INTEGER NOT NULL, changed INTEGER NOT NULL, PRIMARY KEY (every, day)) STRICT;
+                CREATE TABLE theme (id TEXT PRIMARY KEY, name TEXT NOT NULL, value TEXT NOT NULL, deleted INTEGER NOT NULL, changed INTEGER NOT NULL) STRICT;")?;
             t.pragma_update(None, "user_version", VERSION)?;
             t.commit()?;
         }
@@ -280,7 +290,7 @@ impl Store {
         Ok(arrange(out))
     }
     /// Whether nothing was ever kept: no entry and nothing to do.
-    pub fn is_empty(&self) -> Result<bool> { self.db.query_row("SELECT NOT EXISTS (SELECT 1 FROM entry WHERE deleted = 0) AND NOT EXISTS (SELECT 1 FROM todo WHERE deleted = 0)", [], |r| r.get(0)) }
+    pub fn is_empty(&self) -> Result<bool> { self.db.query_row("SELECT NOT EXISTS (SELECT 1 FROM entry WHERE deleted = 0) AND NOT EXISTS (SELECT 1 FROM todo WHERE deleted = 0) AND NOT EXISTS (SELECT 1 FROM decor WHERE deleted = 0)", [], |r| r.get(0)) }
     /// The entry as it is now. `None` when it is not shown any more.
     pub fn find(&self, (id, origin): &Key) -> Result<Option<Entry>> {
         let Some(r) = self.get(id)?.filter(|r| r.state == State::Live) else { return Ok(None) };
@@ -328,19 +338,20 @@ impl Store {
 
     /// Writes all rows or none. Returns whether anything changed.
     fn apply(&mut self, change: Change) -> Result<bool> {
-        if change.rows.is_empty() && change.todos.is_empty() { return Ok(false) }
-        self.write_all(change.rows.iter().map(|c| c.1.clone()), change.todos.iter().map(|c| c.1.clone()), &change.keys)?;
+        if change.rows.is_empty() && change.todos.is_empty() && change.decor.is_empty() { return Ok(false) }
+        self.write_all(change.rows.iter().map(|c| c.1.clone()), change.todos.iter().map(|c| c.1.clone()), change.decor.iter().map(|c| c.1.clone()), &change.keys)?;
         self.redo.clear();
         self.undo.push(change);
         if self.undo.len() > UNDO_LIMIT { self.undo.remove(0); }
         Ok(true)
     }
-    fn write_all(&mut self, rows: impl Iterator<Item = Row>, todos: impl Iterator<Item = Todo>, keys: &[(Key, Key)]) -> Result<()> {
+    fn write_all(&mut self, rows: impl Iterator<Item = Row>, todos: impl Iterator<Item = Todo>, decor: impl Iterator<Item = Day>, keys: &[(Key, Key)]) -> Result<()> {
         let t = self.db.transaction()?;
         // The same for all, which tells what was removed together
         let now = now();
         for r in rows { write(&t, &r, now)? }
         for r in todos { todo::write(&t, &r, now)? }
+        for r in decor { decor::write(&t, &r, now)? }
         // Reminders that were put off follow their entry
         let number = |o: Option<Date>| o.map_or(NONE, Date::number);
         for (a, b) in keys { t.execute("UPDATE OR REPLACE snooze SET id = ?1, origin = ?2 WHERE id = ?3 AND origin = ?4", params![b.0, number(b.1), a.0, number(a.1)])?; }
@@ -353,13 +364,14 @@ impl Store {
         let Some(change) = self.undo.last().cloned() else { return Ok(None) };
         let back: Vec<(Key, Key)> = change.keys.iter().rev().map(|(a, b)| (b.clone(), a.clone())).collect();
         self.write_all(change.rows.into_iter().map(|(before, after)| before.unwrap_or(Row { state: State::Gone, ..after })),
-            change.todos.into_iter().map(|(before, after)| before.unwrap_or(Todo { state: State::Gone, ..after })), &back)?;
+            change.todos.into_iter().map(|(before, after)| before.unwrap_or(Todo { state: State::Gone, ..after })),
+            change.decor.into_iter().map(|(before, after)| before.unwrap_or(Day { decor: Default::default(), ..after })), &back)?;
         self.redo.extend(self.undo.pop());
         Ok(change.days.map(|d| d.0))
     }
     pub fn redo(&mut self) -> Result<Option<Date>> {
         let Some(change) = self.redo.last().cloned() else { return Ok(None) };
-        self.write_all(change.rows.into_iter().map(|c| c.1), change.todos.into_iter().map(|c| c.1), &change.keys)?;
+        self.write_all(change.rows.into_iter().map(|c| c.1), change.todos.into_iter().map(|c| c.1), change.decor.into_iter().map(|c| c.1), &change.keys)?;
         self.undo.extend(self.redo.pop());
         Ok(change.days.map(|d| d.1))
     }
@@ -378,7 +390,7 @@ impl Store {
         let folder = self.path.with_file_name("backup");
         let (y, m, d) = today.ymd();
         let file = folder.join(format!("calendar-{y:04}{m:02}{d:02}.db"));
-        let empty: bool = self.db.query_row("SELECT NOT EXISTS (SELECT 1 FROM entry) AND NOT EXISTS (SELECT 1 FROM todo) AND NOT EXISTS (SELECT 1 FROM setting WHERE key = 'memo' AND value <> '')", [], |r| r.get(0))?;
+        let empty: bool = self.db.query_row("SELECT NOT EXISTS (SELECT 1 FROM entry) AND NOT EXISTS (SELECT 1 FROM todo) AND NOT EXISTS (SELECT 1 FROM decor) AND NOT EXISTS (SELECT 1 FROM setting WHERE key = 'memo' AND value <> '')", [], |r| r.get(0))?;
         if empty || (!again && file.exists()) { return Ok(false) }
         copy(&self.db, &file)?;
         let mut all: Vec<PathBuf> = std::fs::read_dir(&folder)?.filter_map(|f| Some(f.ok()?.path()))
@@ -475,8 +487,15 @@ fn contents(db: &Connection, keep: &impl Fn(&str) -> bool) -> Result<Vec<Vec<rus
         let n = q.column_count();
         q.query_map([], |r| (0..n).map(|i| r.get(i)).collect())?.collect()
     };
-    let mut out = all("SELECT * FROM entry ORDER BY id")?;
-    out.extend(all("SELECT * FROM todo ORDER BY id")?);
+    // Copies of the version before this one have no looks, which is the same as none
+    let mut out = Vec::new();
+    for t in ["entry", "todo"] {
+        let styled: bool = db.query_row("SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = 'style')", [t], |r| r.get(0))?;
+        out.extend(all(&format!("SELECT *{} FROM {t} ORDER BY id", if styled { "" } else { ", ''" }))?);
+    }
+    // A copy of an older version has none
+    let has = |t: &str| db.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)", [t], |r| r.get::<_, bool>(0));
+    for t in ["decor", "theme"] { if has(t)? { out.extend(all(&format!("SELECT * FROM {t} ORDER BY 1, 2"))?) } }
     out.extend(all("SELECT key, value FROM setting ORDER BY key")?.into_iter().filter(|r| !matches!(&r[0], rusqlite::types::Value::Text(k) if keep(k))));
     Ok(out)
 }

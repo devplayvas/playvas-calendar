@@ -33,7 +33,7 @@ fn what_belongs_to_an_entry_survives_editing_its_line() {
     let mut s = f.open();
     add(&mut s, 24, "17:00 케이크 찾기");
     let e = day(&s, 24)[0].clone();
-    let more = More { until: Some((17, 30)), place: "성수동 제과점".into(), link: "a.kr/0412".into(), memo: "예약 번호 0412\n초 6개".into(), sign: Some(Sign::Gift) };
+    let more = More { until: Some((17, 30)), place: "성수동 제과점".into(), link: "a.kr/0412".into(), memo: "예약 번호 0412\n초 6개".into(), sign: Some(Sign::Gift), ..More::default() };
     assert!(s.revise(&e, d(24), &e.line, &more, 1, Scope::This).unwrap());
     assert_eq!((day(&s, 24)[0].more.clone(), day(&s, 24)[0].color), (more.clone(), 1));
     // The end moves with the beginning
@@ -208,6 +208,10 @@ fn late_to_dos() {
     let next: Vec<_> = s.late(d(23)).unwrap().into_iter().skip(4).map(|e| e.line.title).collect();
     assert!(next.len() == 2 && next.contains(&"정리".to_string()) && next.contains(&"오늘 일".to_string()), "{next:?}");
     assert_eq!(list(&s, 28).matches("분리수거").count(), 0, "the next one has come");
+    // A later day of a repeating one that was moved to a day before today
+    let e = day(&s, 28).into_iter().find(|e| e.line.title == "분리수거").unwrap();
+    s.move_by(&e, -4).unwrap();
+    assert!(list(&s, 25).contains("24 분리수거") && !list(&s, 23).contains("24 분리수거"));
 }
 
 /// A file with entries of every kind, twice the same day in the wrong order.

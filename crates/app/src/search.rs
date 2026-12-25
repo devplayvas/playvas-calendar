@@ -77,7 +77,7 @@ impl Search {
             let (e, (y, mo, d)) = (&m.entry, m.entry.date.ymd());
             let left = e.date.days_since(self.today);
             Found {
-                date: format!("{y}-{mo:02}-{d:02} {}", WEEKDAYS[e.date.weekday() as usize]), title: e.line.title.clone(), at: m.at.clone(), color: theme.mark(e.color),
+                date: format!("{y}-{mo:02}-{d:02} {}", WEEKDAYS[e.date.weekday() as usize]), title: e.line.title.clone(), at: m.at.clone(), color: e.more.style.back.map_or(theme.mark(e.color), |c| theme.seen(c, None, playvas_calendar_core::theme::OWN)),
                 right: if self.kind.get() == Kind::Ddays { playvas_calendar_core::layout::days_left(if e.date <= self.today && self.today <= e.last() { 0 } else { left }) } else { e.line.time.map_or(String::new(), |(h, m)| format!("{h:02}:{m:02}")) },
             }
         }).collect();

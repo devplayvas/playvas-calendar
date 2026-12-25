@@ -14,7 +14,7 @@ fn state(order: &str) -> State {
     duties.set(duty::read(order), today, None);
     State {
         today, start: true, visible: true, locked: false, week_start: 0, text: 100, weeks: 0, dim_past: true, lunar: 1, terms: false, week_numbers: false, ddays: true, saturday_blue: false, theme: 0, follow: true, accent: None, opacity: 0, dense: 86, least: 80, dark: true, desktop: 0x808080, color: 4,
-        duties, duties_on: true, usable: (true, false), remind: true, again: 10, todos: true, shield: false, by_weeks: true, one_click: false, peek: true, tray_date: true, tray_opens: true, keys: [(Some(HOTKEYS[0].2), false), (Some(HOTKEYS[1].2), true), (Some(HOTKEYS[2].2), false), (None, false)], listens: Some(2), several: false, backups: (0..9).map(|n| settings::Backup { day: today.add(-(n % 7)), before: (n > 6).then_some((15, 47)), file: format!("{n}") }).collect(), file: Some(Taken { name: "가족 달력.ics".into(), new: 128, known: 3, days: Some((today, today.add(400))), left: vec![Left { title: "월급날".into(), date: Some(today), why: Why::Rule }], altered: vec![Left { title: "정산".into(), date: Some(today), why: Why::LastDay }], done: false }), span: 0, trash: vec![Gone { id: "a".into(), title: "치과".into(), date: Some(today), repeats: true, left: 30 }, Gone { id: "b".into(), title: "책장 정리".into(), date: None, repeats: false, left: 1 }], ask: Some(Act::Restore("1".into())), version: "0.0.1".into(),
+        duties, duties_on: true, usable: (true, false), remind: true, again: 10, todos: true, overdue: false, shield: false, by_weeks: true, one_click: false, peek: true, tray_date: true, tray_opens: true, keys: [(Some(HOTKEYS[0].2), false), (Some(HOTKEYS[1].2), true), (Some(HOTKEYS[2].2), false), (None, false)], listens: Some(2), several: false, backups: (0..9).map(|n| settings::Backup { day: today.add(-(n % 7)), before: (n > 6).then_some((15, 47)), file: format!("{n}") }).collect(), file: Some(Taken { name: "가족 달력.ics".into(), new: 128, known: 3, days: Some((today, today.add(400))), left: vec![Left { title: "월급날".into(), date: Some(today), why: Why::Rule }], altered: vec![Left { title: "정산".into(), date: Some(today), why: Why::LastDay }], done: false }), span: 0, trash: vec![Gone { id: "a".into(), title: "치과".into(), date: Some(today), repeats: true, left: 30 }, Gone { id: "b".into(), title: "책장 정리".into(), date: None, repeats: false, left: 1 }], ask: Some(Act::Restore("1".into())), version: "0.0.1".into(),
     }
 }
 fn overlap(a: &Rect, b: &Rect) -> bool { a.right().min(b.right()) - a.x.max(b.x) > 0.6 && a.bottom().min(b.bottom()) - a.y.max(b.y) > 0.6 }
@@ -165,7 +165,7 @@ fn keys_are_chosen_and_switched_off_in_the_settings() {
 
 fn entries(n: usize) -> Vec<panel::Entry> {
     let titles = ["송년회", "부서 전체 분기 실적 발표 및 다음 분기 계획 공유 회의 자료 정리와 배포", "", "👨 가족 모임 🇰🇷"];
-    (0..n).map(|i| panel::Entry { when: ["18:30", "", "~12.31"][i % 3].into(), title: titles[i % 4].into(), color: 1, done: (i % 4 == 1).then_some(i % 8 == 1), note: if i % 5 == 0 { "30분 차이".into() } else { String::new() } }).collect()
+    (0..n).map(|i| panel::Entry { when: ["18:30", "", "~12.31"][i % 3].into(), title: titles[i % 4].into(), color: 1, style: Default::default(), done: (i % 4 == 1).then_some(i % 8 == 1), note: if i % 5 == 0 { "30분 차이".into() } else { String::new() } }).collect()
 }
 
 #[test]
@@ -240,11 +240,15 @@ fn long_lists_of_a_file_and_the_trash_fit() {
 #[test]
 fn the_window_of_a_day_holds_everything() {
     use playvas_calendar_core::{day::{self, Around, WIDTH}, form::*, sample};
+    let forms = sample::forms();
+    let (_, form, head, _) = &forms[2];
+    let dressed: Vec<_> = sample::dressings().into_iter().map(|(name, k)| (name, form.clone(), head.clone(), None, Some(k))).collect();
+    let all: Vec<_> = forms.iter().cloned().map(|(name, f, h, n)| (name, f, h, n, None)).chain(dressed).collect();
     let inside = |r: &Rect, o: &Rect| r.x >= o.x - 0.6 && r.right() <= o.right() + 0.6 && r.y >= o.y - 0.6 && r.bottom() <= o.bottom() + 0.6;
-    for scale in SCALES { for (name, form, head, chosen) in sample::forms() { for screen in [2000.0, 576.0] {
+    for scale in SCALES { for (name, form, head, chosen, dressing) in all.clone() { for screen in [2000.0, 576.0] {
         let what = format!("{name} at {scale} on {screen}");
         let most = (screen * scale as f32).floor();
-        let v = day::compose(scale, &Rough, &DARK, &form, &Around { head: &head, chosen, first: 3, moved: Some((0, 2)), week_start: 1 }, most);
+        let v = day::compose(scale, &Rough, &DARK, &form, &Around { head: &head, chosen, first: 3, moved: Some((0, 2)), week_start: 1, dressing: dressing.as_ref() }, most);
         for n in 0..6 { if let Some(Shape::Outline { rect, .. }) = v.around(n, scale, &DARK) { assert!(v.panel.shapes.iter().any(|k| matches!(k, Shape::Fill { rect: b, .. } if (b.x - rect.x).abs() < 0.1 && (b.y - rect.y).abs() < 0.1 && (b.w - rect.w).abs() < 0.1 && (b.h - rect.h).abs() < 0.1)), "{n} at {scale}") } }
         let w = (WIDTH * scale).round();
         assert!(v.h <= most, "{what}: {} high", v.h);
@@ -265,7 +269,13 @@ fn the_window_of_a_day_holds_everything() {
             assert!(inside(f, &list) || !overlap(f, &list), "{what}: control over the list");
             for (r, t, ..) in &texts { assert!(!overlap(f, r), "{what}: control over {t}") }
         }
-        assert_eq!(v.fields[day::TITLE].is_some() || v.fields[day::FIRST].is_some(), true, "{what}: nothing to write in");
+        if let Some(k) = &dressing {
+            let has = |a: Do| v.panel.hits().iter().any(|h| h.1 == a);
+            assert!(v.fields[day::FIRST].is_some() == k.writes && has(Do::Close) && has(Do::Decor) && has(Do::Wash(Some(0xffffff))) && has(Do::Sticker(Some(23))) && has(Do::Save), "{what}");
+            assert_eq!(v.panel.slides().len(), usize::from(k.decor.wash.is_some()));
+            continue;
+        }
+        if form.list != Some(List::Look) { assert!(v.fields[day::TITLE].is_some() || v.fields[day::FIRST].is_some(), "{what}: nothing to write in") }
         // A click in the list never reaches what is below it
         if v.list.is_some() {
             let last = v.panel.hits().iter().position(|h| h.1 == Do::Nothing).unwrap();

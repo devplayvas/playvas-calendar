@@ -1,5 +1,5 @@
 //! The window of a day: its entries, and below them one that is written or changed. The lists that open below a button are drawn in the same window.
-use crate::{date::Date, form::*, holiday, layout::*, more::{self, Sign}, panel::{self, BODY, Entry, Look, Panel, Pen, SMALL, Shade}, repeat::{Holidays, On, Repeat, WORKDAYS}, theme::PALETTE};
+use crate::{date::Date, form::*, holiday, layout::*, more::{self, Sign}, panel::{self, BODY, Entry, Look, Panel, Pen, SMALL, Shade}, repeat::{Holidays, On, Repeat, WORKDAYS}, style::{self, COLORS, Decor, Every, PARTS, STICKERS, Size, Style, Worn}, theme::{TEXT, Theme, contrast}};
 
 pub const WIDTH: f32 = 360.0;
 /// Entries that are visible at once.
@@ -16,7 +16,11 @@ pub const SECOND: usize = 5;
 /// What the window shows besides the entry that is written.
 pub struct Around<'a> { pub head: &'a panel::Day, /// The entry that is changed, and the uppermost visible one.
     pub chosen: Option<usize>, pub first: usize, /// One that is moved to another place, and that place.
-    pub moved: Option<(usize, usize)>, pub week_start: u32 }
+    pub moved: Option<(usize, usize)>, pub week_start: u32, /// What is on the day, while that is chosen.
+    pub dressing: Option<&'a Dressing> }
+/// `writes` = there is a text control for a sticker.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Dressing { pub decor: Decor, pub every: Every, pub writes: bool }
 pub struct View { pub panel: Panel<Do>, pub fields: [Option<Rect>; 6], pub h: f32, /// Where the entries are, and the open list.
     pub rows: Rect, pub list: Option<Rect>, /// Its height without the list.
     plain: f32 }
@@ -107,12 +111,15 @@ fn draw(s: f32, m: &dyn Measure, c: &'static Shade, f: &Form, a: &Around, most: 
     let d = a.head;
     let ink = if d.red { c.red } else { c.ink };
     let mut x = pad;
-    let end = w - p.px(40.0);
+    let end = w - p.px(70.0);
     for (text, px, weight, color) in [(&d.number, 18.0, Weight::Bold, ink), (&d.weekday, SMALL, Weight::SemiBold, ink), (&d.holiday, SMALL, Weight::SemiBold, c.red), (&d.words, SMALL, Weight::Regular, c.sub), (&d.lunar, SMALL, Weight::Regular, c.sub)] {
         let k = p.text(x, 0.0, head, text, px, weight, color, end - x);
         if k > 0.0 { x += k + p.px(7.0) }
     }
     p.close(w, head, Do::Close);
+    let r = Rect { x: w - p.px(68.0), y: 0.0, w: p.px(30.0), h: head };
+    p.out.push(Shape::Icon { rect: r, icon: Icon::Palette, ink: Ink::Rgb(if a.dressing.is_some() { c.accent } else { c.sub }) });
+    p.hits.push((r, Do::Decor));
 
     // Its entries
     let first = a.first.min(entries.len() - shown);
@@ -124,6 +131,13 @@ fn draw(s: f32, m: &dyn Measure, c: &'static Shade, f: &Form, a: &Around, most: 
     }
     p.bar(w, head, head + rows.h, row * (entries.len() - shown) as f32, row * first as f32);
 
+    if let Some(k) = a.dressing {
+        let h = dress(&mut p, k, &d.number, top, w, &mut fields);
+        if let Shape::Fill { rect, .. } = &mut p.out[1] { rect.h = h - top }
+        p.frame(Rect { x: 0.0, y: 0.0, w, h }, c.edge, 1.0);
+        return View { panel: p.done(), fields, h, rows, list: None, plain: h };
+    }
+
     // What kind it is, and its title
     let now = f.shown();
     let mut y = top + p.px(10.0);
@@ -132,7 +146,7 @@ fn draw(s: f32, m: &dyn Measure, c: &'static Shade, f: &Form, a: &Around, most: 
     if let Some(on) = f.reads() { p.button(right, y, p.px(25.0), "자동 인식", if on { Look::Chosen } else { Look::Other }, Some(Do::Read)); }
     y += p.px(33.0);
     let title = Rect { x: pad, y, w: right - pad, h: p.px(34.0) };
-    p.fill(title, c.raise, 4.0);
+    p.fill(title, title_colors(f, c).1, 4.0);
     p.frame(title, c.edge, 1.0);
     fields[TITLE] = Some(Rect { x: title.x + p.px(9.0), y: y + p.px(7.0), w: title.w - p.px(18.0), h: p.px(21.0) });
     y = title.bottom() + p.px(7.0);
@@ -161,9 +175,19 @@ fn draw(s: f32, m: &dyn Measure, c: &'static Shade, f: &Form, a: &Around, most: 
         key(&mut p, left, y + down, c.raise, Some(icon), &value, open(l), usable.then_some(Do::List(l)), right);
         y += line;
     }
-    name(&mut p, y, "모양", None);
-    let (from, to) = (left - p.px(3.0), right + p.px(5.0));
-    looks(&mut p, from, to, y, line, now.color, now.more.sign);
+    name(&mut p, y, "모양", Some(List::Look));
+    let (style, several) = (now.more.style, now.line.span.is_some());
+    let text = if style == Style::default() { "기본" } else if several { "채움" } else { style::Form::ALL.iter().find(|a| a.0 == style.form).map_or("", |a| a.1) };
+    let (tall, k) = (p.px(23.0), p.px(19.0));
+    let wide = (p.wide(text, SMALL, Weight::Regular) + k + p.px(19.0)).ceil();
+    let r = Rect { x: left, y: y + down, w: wide, h: tall };
+    p.fill(r, c.raise, 4.0);
+    if open(List::Look) { p.frame(r, c.accent, 1.3) }
+    let inset = p.px(2.0);
+    let sample = Rect { x: r.x + inset * 2.0, y: r.y + inset, w: k + p.px(3.0), h: k };
+    swatch(&mut p, sample, "가", &style, now.color, now.line.done.is_none(), several);
+    p.text(r.x + k + p.px(12.0), r.y, tall, text, SMALL, Weight::Regular, c.ink, r.w);
+    p.hits.push((r, Do::List(List::Look)));
     y += line;
 
     if f.more {
@@ -179,6 +203,9 @@ fn draw(s: f32, m: &dyn Measure, c: &'static Shade, f: &Form, a: &Around, most: 
             if covered { p.text(inner.x, y + down, tall, value, BODY, Weight::Regular, c.ink, inner.w); } else { fields[n] = Some(inner) }
             y += line;
         }
+        name(&mut p, y, "그림", None);
+        signs(&mut p, left, y, line, now.more.sign);
+        y += line;
         name(&mut p, y, "메모", None);
         let area = Rect { x: left, y: y + down, w: right - left, h: p.px(66.0) };
         let inner = box_(&mut p, area, c.raise, true);
@@ -202,7 +229,9 @@ fn draw(s: f32, m: &dyn Measure, c: &'static Shade, f: &Form, a: &Around, most: 
     let plain = y + foot;
     let mut list = None;
     if let Some(l) = f.list {
-        let mut r = Rect { x: left, y: below, w: w - left - p.px(4.0), h: 0.0 };
+        // The colours need the whole width
+        let from = if l == List::Look { p.px(4.0) } else { left };
+        let mut r = Rect { x: from, y: below, w: w - from - p.px(4.0), h: 0.0 };
         let (back, hit) = (p.out.len(), p.hits.len());
         // Drawn again when it has to lie higher
         loop {
@@ -211,7 +240,7 @@ fn draw(s: f32, m: &dyn Measure, c: &'static Shade, f: &Form, a: &Around, most: 
             p.fill(r, c.back, 4.0);
             // Nothing below it can be clicked
             p.hits.push((r, Do::Nothing));
-            r.h = match l { List::Date | List::Last => days(&mut p, r, f, a.week_start), List::Time => times(&mut p, r, f, &mut fields), List::Repeat => rules(&mut p, r, f, &mut fields), List::Remind => reminders(&mut p, r, f, &mut fields) };
+            r.h = match l { List::Date | List::Last => days(&mut p, r, f, a.week_start), List::Time => times(&mut p, r, f, &mut fields), List::Repeat => rules(&mut p, r, f, &mut fields), List::Remind => reminders(&mut p, r, f, &mut fields), List::Look => { let d = f.shown(); look(&mut p, r, &Looks { style: d.more.style, color: d.color, event: d.line.done.is_none(), several: d.line.span.is_some(), recent: &f.recent }) } };
             let highest = (most - foot - p.px(2.0) - r.h).floor().max(0.0);
             if r.y <= highest { break }
             r.y = highest;
@@ -258,38 +287,187 @@ fn row(p: &mut P, e: &Entry, n: usize, r: Rect, on: bool) {
     let (c, pad) = (p.c, p.px(PAD));
     if on { p.fill(Rect { x: p.px(5.0), w: r.w - p.px(10.0), ..r }, c.tint, 4.0) }
     p.hits.push((r, Do::Row(n)));
-    let k = p.px(13.0);
-    let mid = r.y + ((r.h - k) / 2.0).round();
-    let mut x = pad;
-    match e.done {
-        Some(done) => { p.out.push(Shape::Check { rect: Rect { x, y: mid, w: k, h: k }, done, faded: false, on_bar: false }); p.hits.push((Rect { w: x + k + p.px(4.0), ..r }, Do::Check(n))); x += k + p.px(7.0) }
-        None => { p.fill(Rect { x, y: mid, w: p.px(3.0), h: k }, e.color, 1.0); x += p.px(10.0) }
-    }
+    if e.done.is_some() { p.hits.push((Rect { w: pad + p.px(17.0), ..r }, Do::Check(n))) }
+    let x = p.mark(e, pad, r.y, r.h);
     let wide = p.wide(&e.when, SMALL, Weight::Regular);
     let end = r.w - pad - wide;
     p.text(end, r.y, r.h, &e.when, SMALL, Weight::Regular, c.sub, wide + 0.5);
-    if let Some((text, w)) = fit(p.m, &e.title, BODY * p.s, Weight::Regular, end - x - if wide > 0.0 { p.px(8.0) } else { 0.0 }) {
-        let done = e.done == Some(true);
-        p.out.push(Shape::Text { rect: Rect { x, w, ..r }, text, px: BODY * p.s, weight: Weight::Regular, ink: Ink::Rgb(if done { c.sub } else { c.ink }), faded: false, strike: done });
+    p.title(e, false, x, end - if wide > 0.0 { p.px(8.0) } else { 0.0 }, r);
+}
+/// Text and background of the title while it is written.
+pub fn title_colors(f: &Form, c: &Shade) -> (u32, u32) {
+    let d = f.shown();
+    match d.more.style.worn(d.color) {
+        _ if d.line.span.is_some() && d.more.style != Style::default() => { let (back, ink) = d.more.style.solid(d.color); (ink, back) }
+        Worn::Marker(back, ink) | Worn::Full(back, ink) => (ink, back),
+        _ => (d.more.style.ink.map_or(c.ink, |i| Theme { sheet: (c.raise, 1.0), ..c.theme() }.seen(i, None, TEXT)), c.raise),
     }
 }
-/// Colours and small pictures in one line.
-fn looks(p: &mut P, x: f32, right: f32, y: f32, h: f32, color: u8, sign: Option<Sign>) {
+/// A few letters as a title would look like. `event` = it has a bar in the usual look, `several` = it goes over several days.
+fn swatch(p: &mut P, r: Rect, text: &str, style: &Style, color: u8, event: bool, several: bool) {
+    let worn = if several { let (a, b) = style.solid(color); Worn::Full(a, b) } else { style.worn(color) };
+    let (bar, weight) = (p.px(3.0), style.weight(Weight::SemiBold));
+    let w = p.wide(text, SMALL, weight);
+    let barred = worn == Worn::Bar || (worn == Worn::Usual && event);
+    let x = (r.x + (r.w - w - if barred { bar * 2.0 } else { 0.0 }) / 2.0).round();
+    let ink = match worn {
+        Worn::Marker(back, ink) | Worn::Full(back, ink) => {
+            let side = p.px(5.0).min(((r.w - w) / 2.0).floor());
+            p.out.push(Shape::Paper { rect: Rect { x: x - side, w: (w + side * 2.0).ceil(), ..r }, color: back, faded: false, whole: matches!(worn, Worn::Full(..)) });
+            Ink::Rgb(ink)
+        }
+        _ => style.ink.map_or(Ink::Rgb(p.c.ink), |c| Ink::Free(c, None)),
+    };
+    if barred { let inset = p.px(3.0); p.out.push(Shape::Fill { rect: Rect { x, y: r.y + inset, w: bar, h: r.h - inset * 2.0 }, ink: dot(style, color), radius: p.s, faded: false }) }
+    p.out.push(Shape::Text { rect: Rect { x: x + if barred { bar * 2.0 } else { 0.0 }, w: w + 0.1, ..r }, text: text.into(), px: SMALL * p.s, weight, ink, faded: false, strike: style.strike });
+}
+/// All colours in two rows. Returns their height.
+fn colors(p: &mut P, x: f32, y: f32, on: Option<u32>, does: impl Fn(u32) -> Do) -> f32 {
     let c = p.c;
-    let (dot, step, around) = (p.px(14.0), p.px(20.0), p.px(3.0));
-    for (i, rgb) in PALETTE.iter().enumerate() {
-        let cell = Rect { x: x + step * i as f32, y, w: step, h };
-        let at = Rect { x: cell.x + ((step - dot) / 2.0).round(), y: y + ((h - dot) / 2.0).round(), w: dot, h: dot };
-        if i == color as usize % PALETTE.len() { p.frame(Rect { x: at.x - around, y: at.y - around, w: dot + around * 2.0, h: dot + around * 2.0 }, c.ink, 1.3) }
-        p.fill(at, *rgb, 3.0);
-        p.hits.push((cell, Do::Color(i as u8)));
+    let (dot, step, around) = (p.px(18.0), p.px(25.0), p.px(3.0));
+    let inset = ((step - dot) / 2.0).round();
+    for (i, rgb) in COLORS.into_iter().enumerate() {
+        let cell = Rect { x: x + step * (i % 12) as f32, y: y + step * (i / 12) as f32, w: step, h: step };
+        let at = Rect { x: cell.x + inset, y: cell.y + inset, w: dot, h: dot };
+        if on == Some(rgb) { p.frame(Rect { x: at.x - around, y: at.y - around, w: dot + around * 2.0, h: dot + around * 2.0 }, c.ink, 1.3) }
+        p.fill(at, rgb, 4.0);
+        // One like the window would not be seen
+        if contrast(rgb, c.back) < 1.3 || contrast(rgb, c.side) < 1.3 { p.frame(at, c.edge, 1.0) }
+        p.hits.push((cell, does(rgb)));
     }
+    step * 2.0
+}
+/// A heading with buttons at its right end.
+fn heading(p: &mut P, x: f32, right: f32, y: f32, text: &str, buttons: &[(&str, bool, Do)]) -> f32 {
+    let (h, ink) = (p.px(29.0), p.c.sub);
+    p.text(x, y, h, text, SMALL, Weight::SemiBold, ink, right - x);
+    let mut end = right;
+    for (name, on, does) in buttons.iter().rev() { end = p.button(end, y, h, name, if *on { Look::Chosen } else { Look::Other }, Some(*does)) - p.px(6.0) }
+    h
+}
+/// What the list for a look depends on. `event` = it has a bar in the usual look, `several` = it goes over several days.
+pub struct Looks<'a> { pub style: Style, pub color: u8, pub event: bool, pub several: bool, pub recent: &'a [Style] }
+/// Width of that list in a window of its own.
+pub const LOOK_WIDTH: f32 = 326.0;
+/// The list as a window of its own, and its height.
+pub fn looks(s: f32, m: &dyn Measure, c: &'static Shade, f: &Looks) -> (Panel<Do>, f32) {
+    let mut p: P = Pen::new(m, s, c);
+    let w = p.px(LOOK_WIDTH);
+    p.fill(Rect { x: 0.0, y: 0.0, w, h: 0.0 }, c.back, 0.0);
+    let h = look(&mut p, Rect { x: 0.0, y: 0.0, w, h: 0.0 }, f).ceil();
+    if let Shape::Fill { rect, .. } = &mut p.out[0] { rect.h = h }
+    p.frame(Rect { x: 0.0, y: 0.0, w, h }, c.edge, 1.0);
+    (p.done(), h)
+}
+/// How the title looks.
+fn look(p: &mut P, r: Rect, f: &Looks) -> f32 {
+    let c = p.c;
+    let (now, several) = (f.style, f.several);
+    let pad = p.px(12.0);
+    let (left, right) = (r.x + pad, r.right() - pad);
+    let mut y = r.y + p.px(8.0);
+    // Over several days it is always filled
+    if !several {
+        let (gap, h) = (p.px(6.0), p.px(50.0));
+        let wide = ((right - left - gap * 4.0) / 5.0).floor();
+        for (i, (form, name)) in style::Form::ALL.into_iter().enumerate() {
+            let card = Rect { x: left + (wide + gap) * i as f32, y, w: wide, h };
+            let on = now.form == form;
+            p.fill(card, c.chip, 4.0);
+            if on { p.frame(card, c.accent, 1.5) }
+            swatch(p, Rect { x: card.x, y: y + p.px(7.0), w: wide, h: p.px(19.0) }, "가나다", &now.formed(form), f.color, f.event, false);
+            let ink = if on { c.ink } else { c.sub };
+            centred(p, Rect { y: y + p.px(28.0), h: p.px(18.0), ..card }, name, 11.0, Weight::Regular, ink);
+            p.hits.push((card, Do::Form(form)));
+        }
+        y += h + p.px(4.0);
+    }
+    let own = |c: Option<u32>| c.is_some_and(|c| !COLORS.contains(&c));
+    let back = if several || now.form != style::Form::Bar { "배경색" } else { "막대색" };
+    for (name, on, pick, does) in [("글자색", now.ink, false, (|c| Do::Ink(Some(c))) as fn(u32) -> Do), (back, now.back, true, |c| Do::Back(Some(c)))] {
+        y += heading(p, left, right, y, name, &[("자동", on.is_none(), if pick { Do::Back(None) } else { Do::Ink(None) }), ("직접", own(on), Do::Pick(pick))]);
+        y += colors(p, left - p.px(3.0), y, on, does) + p.px(2.0);
+    }
+    y += p.px(5.0);
+    rule_line(p, r, y);
+    y += p.px(8.0);
+    let (tall, k) = (p.px(23.0), p.px(27.0));
+    let mut x = left;
+    for (on, does, style) in [(now.bold, Do::Bold, Style { bold: true, ..Style::default() }), (now.strike, Do::Strike, Style { strike: true, ..Style::default() })] {
+        let r = Rect { x, y, w: k, h: tall };
+        p.fill(r, if on { c.accent } else { c.chip }, 4.0);
+        let weight = if style.bold { Weight::Bold } else { Weight::Regular };
+        let w = p.wide("가", SMALL, weight);
+        p.out.push(Shape::Text { rect: Rect { x: x + ((k - w) / 2.0).round(), w: w + 0.1, ..r }, text: "가".into(), px: SMALL * p.s, weight, ink: Ink::Rgb(if on { c.on_accent } else { c.ink }), faded: false, strike: style.strike });
+        p.hits.push((r, does));
+        x += k + p.px(6.0);
+    }
+    segments(p, x + p.px(6.0), y - p.px(1.0), c.chip, &Size::ALL.map(|(s, name)| (name, now.size == s, Do::Size(s))));
+    y += p.px(31.0);
+    if !f.recent.is_empty() {
+        small(p, left, y, "최근");
+        let mut x = left + p.px(34.0);
+        for (i, s) in f.recent.iter().take(style::RECENT).enumerate() {
+            let r = Rect { x, y, w: p.px(30.0), h: tall };
+            if *s == now { p.frame(r, c.accent, 1.3) }
+            let inset = p.px(2.0);
+            swatch(p, Rect { x: x + inset, y: y + inset, w: r.w - inset * 2.0, h: tall - inset * 2.0 }, "가", s, f.color, f.event, several);
+            p.hits.push((r, Do::Recent(i)));
+            x += r.w + p.px(6.0);
+        }
+        y += p.px(30.0);
+    }
+    y + p.px(2.0) - r.y
+}
+/// Colour and sticker of the day. Returns where it ends.
+fn dress(p: &mut P, k: &Dressing, number: &str, top: f32, w: f32, fields: &mut [Option<Rect>; 6]) -> f32 {
+    let c = p.c;
+    let (pad, left, line, tall) = (p.px(PAD), p.px(LEFT), p.px(LINE), p.px(23.0));
+    let right = w - pad;
+    let mut y = top + p.px(6.0);
+    let wash = k.decor.wash;
+    let color = wash.map(|w| w.color);
+    y += heading(p, pad, right, y, "칸 배경", &[("없음", wash.is_none(), Do::Wash(None)), ("직접", color.is_some_and(|c| !COLORS.contains(&c)), Do::PickWash)]);
+    y += colors(p, pad - p.px(3.0), y, color, |c| Do::Wash(Some(c))) + p.px(6.0);
+    small(p, pad, y, "진하기");
+    let part = wash.map_or(style::PART, |w| w.part);
+    p.slide(Rect { x: left, y, w: p.px(170.0), h: tall }, PARTS, part as u32, wash.map(|_| (|n| Do::Part(n as u8)) as fn(u32) -> Do));
+    if wash.is_some() { p.text(left + p.px(184.0), y, tall, &format!("{part}%"), SMALL, Weight::Regular, c.ink, right); }
+    y += line;
+    small(p, pad, y, "적용");
+    segments(p, left, y - p.px(1.0), c.raise, &[("이 날", Every::Once), (&*format!("매월 {number}일"), Every::Month), ("매년", Every::Year)].map(|(n, e)| (n, k.every == e, Do::Every(e))));
+    y += line + p.px(2.0);
+    let sticker = &*k.decor.sticker;
+    let own = !sticker.is_empty() && !STICKERS.contains(&sticker);
+    let h = heading(p, pad, right, y, "스티커", &[("없음", sticker.is_empty(), Do::Sticker(None)), ("직접", own || k.writes, Do::Emoji)]);
+    let at = Rect { x: left, y: y + p.px(3.0), w: p.px(23.0), h: tall };
+    if own { p.out.push(Shape::Sticker { rect: at, text: sticker.into(), faint: false }) }
+    if k.writes { fields[FIRST] = Some(box_(p, Rect { x: at.right() + p.px(6.0), w: p.px(54.0), ..at }, c.raise, false)) }
+    y += h + p.px(2.0);
+    let (from, step, tall, size) = (p.px(9.0), ((w - p.px(9.0) * 2.0) / 8.0).floor(), p.px(36.0), p.px(28.0));
+    for (i, text) in STICKERS.into_iter().enumerate() {
+        let cell = Rect { x: from + step * (i % 8) as f32, y: y + tall * (i / 8) as f32, w: step, h: tall };
+        if text == sticker { let g = p.px(1.0); let r = Rect { x: cell.x + g, y: cell.y + g, w: step - g * 2.0, h: tall - g * 2.0 }; p.fill(r, c.raise, 4.0); p.frame(r, c.accent, 1.5) }
+        p.out.push(Shape::Sticker { rect: Rect { x: cell.x + ((step - size) / 2.0).round(), y: cell.y + ((tall - size) / 2.0).round(), w: size, h: size }, text: text.into(), faint: false });
+        p.hits.push((cell, Do::Sticker(Some(i))));
+    }
+    y += tall * 3.0 + p.px(8.0);
+    let wide = (p.wide("완료", SMALL, Weight::SemiBold) + p.px(14.0) * 2.0).ceil();
+    let r = Rect { x: right - wide, y, w: wide, h: p.px(27.0) };
+    p.fill(r, c.accent, 4.0);
+    centred(p, r, "완료", SMALL, Weight::SemiBold, c.on_accent);
+    p.hits.push((r, Do::Save));
+    y + p.px(36.0)
+}
+/// Small pictures in one line.
+fn signs(p: &mut P, x: f32, y: f32, h: f32, sign: Option<Sign>) {
+    let c = p.c;
     let k = p.px(25.0);
-    let from = right - k * Sign::ALL.len() as f32;
     for (i, one) in Sign::ALL.into_iter().enumerate() {
-        let r = Rect { x: from + k * i as f32, y: y + ((h - k) / 2.0).round(), w: k, h: k };
+        let r = Rect { x: x + p.px(29.0) * i as f32, y: y + ((h - k) / 2.0).round(), w: k, h: k };
         let on = sign == Some(one);
-        if on { p.fill(r, c.tint, 4.0); p.frame(r, c.accent, 1.0) }
+        p.fill(r, if on { c.tint } else { c.raise }, 4.0);
+        if on { p.frame(r, c.accent, 1.0) }
         let g = p.px(15.0);
         let inner = ((k - g) / 2.0).round();
         p.out.push(Shape::Sign { rect: Rect { x: r.x + inner, y: r.y + inner, w: g, h: g }, sign: one, ink: Ink::Rgb(if on { c.accent } else { c.sub }), faded: false });
@@ -386,7 +564,7 @@ fn mark(p: &mut P, x: f32, y: f32, h: f32, on: bool, round: bool) {
     let c = p.c;
     let k = p.px(13.0);
     let r = Rect { x, y: y + ((h - k) / 2.0).round(), w: k, h: k };
-    if !round { return p.out.push(Shape::Check { rect: r, done: on, faded: false, on_bar: false }) }
+    if !round { return p.out.push(Shape::Check { rect: r, done: on, faded: false, on: None }) }
     p.out.push(Shape::Outline { rect: r, ink: Ink::Rgb(if on { c.accent } else { c.sub }), line: (1.3 * p.s).max(1.0), radius: k / 2.0 });
     let i = p.px(3.5);
     if on { p.out.push(Shape::Fill { rect: Rect { x: r.x + i, y: r.y + i, w: k - i * 2.0, h: k - i * 2.0 }, ink: Ink::Rgb(c.accent), radius: k / 2.0, faded: false }) }

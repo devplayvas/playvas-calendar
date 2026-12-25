@@ -1,6 +1,6 @@
 //! The window of a day: its entries, and one that is written or changed. Saved when it closes.
 use crate::{app::{App, SCOPES, app, listed}, sheet::{self, Field}, system::{area, message, show, work_areas}};
-use playvas_calendar_core::{date::Date, day::{self, Around, FIRST, LINK, MEMO, PLACE, ROW, ROWS, SECOND, TITLE, View, WIDTH}, form::{Do, Draft, Ends, Form, List, Sort}, more::{self, MEMO as LETTERS}, place::{self, Area}};
+use playvas_calendar_core::{date::Date, day::{self, Around, Dressing, FIRST, LINK, MEMO, PLACE, ROW, ROWS, SECOND, TITLE, View, WIDTH}, form::{Do, Draft, Ends, Form, List, Sort}, more::{self, MEMO as LETTERS}, place::{self, Area}, style::{self, Decor, Every, STICKERS, Wash}};
 use playvas_calendar_store::{Entry, Key, Scope};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -13,6 +13,8 @@ use windows::core::*;
 const CLASS: PCWSTR = w!("PlayvasCalendarEditor");
 /// Another window is used now.
 const DONE: u32 = WM_APP + 3;
+/// Timer: a sticker was written. It may come in several pieces.
+const WRITTEN: usize = 1;
 /// `Enter` in one of its text controls, and in which.
 const ENTER: u32 = WM_APP + 4;
 
@@ -28,12 +30,22 @@ struct Editor {
     /// An entry the mouse holds, where it took it, and the place it would go to.
     grip: Cell<Option<(usize, f32, Option<usize>)>>,
     wheel: Cell<i32>,
+    /// What is on the day, while that is chosen, and as it is stored. The slider that is held.
+    dressing: RefCell<Option<Dressing>>, stored: RefCell<Dressing>, /// What lay on the day every month or year before the window changed it. It stays when the day alone gets something else.
+    under: Cell<Option<Every>>, slide: Cell<Option<usize>>,
+    /// How much of a new colour is seen.
+    part: Cell<u8>,
+    /// It was opened for what is on the day.
+    dresses: Cell<bool>,
+    /// Text and background of the title.
+    title: Cell<(u32, u32)>,
     /// The control of a list that was written into since its value was taken.
     typed: Cell<Option<usize>>,
     /// What the calendar shows of it.
     seen: RefCell<Option<Draft>>,
     /// The text controls are being filled, a message is shown, the window is being saved.
-    fills: Cell<bool>, tells: Cell<bool>, closing: Cell<bool>,
+    fills: Cell<bool>, tells: Cell<bool>, /// It closes once `tells` is over.
+    shut: Cell<bool>, closing: Cell<bool>,
     /// The text controls that were written into meanwhile, one bit for each.
     missed: Cell<u8>,
 }
@@ -49,10 +61,17 @@ pub fn preview() -> Option<(Date, Option<Key>, Option<Draft>)> {
     Some((e.date, key, form.result().filter(|_| form.changed())))
 }
 
+/// What is tried out on the day of the window.
+pub fn decor() -> Option<(Date, Decor)> {
+    let e = current().filter(|e| e.slide.get().is_some())?;
+    let k = e.dressing.try_borrow().ok()?.as_ref()?.decor.clone();
+    Some((e.date, k))
+}
+
 pub fn register(instance: HINSTANCE) { sheet::register(instance, CLASS, Some(editor_proc)) }
 
-/// Opens next to the cell. `at` = the entry that is changed, `days` = those of a new one.
-pub fn open(app: &App, date: Date, at: Option<&Key>, days: Option<(Date, Date)>, cell: Area) -> Result<()> { unsafe {
+/// Opens next to the cell. `at` = the entry that is changed, `days` = those of a new one, `dress` = begins with what is on the day.
+pub fn open(app: &App, date: Date, at: Option<&Key>, days: Option<(Date, Date)>, cell: Area, dress: bool) -> Result<()> { unsafe {
     if !close() { return Ok(()) }
     let work = place::home(cell, &work_areas());
     // The scale of the monitor is known once the window is there
@@ -67,11 +86,12 @@ pub fn open(app: &App, date: Date, at: Option<&Key>, days: Option<(Date, Date)>,
         let (px, weight, limit) = match n { TITLE => (15.0, 700, 500), MEMO => (13.0, 400, LETTERS), LINK => (13.0, 400, 2000), PLACE => (13.0, 400, 200), _ => (13.0, 400, 30) };
         fields.push(Field::with(hwnd, "", px, weight, n == MEMO, limit, scale, field_proc).inspect_err(|_| { let _ = DestroyWindow(hwnd); })?);
     }
-    let e = Rc::new(Editor { hwnd, scale: Cell::new(scale), date, fields, top: Cell::new(cell.y.max(work.y)), form: RefCell::new(Form::new(date, app.count().today, Sort::Event, 0)), entries: Default::default(), entry: Default::default(), view: Default::default(), first: Default::default(), grip: Default::default(), wheel: Default::default(), typed: Default::default(), seen: Default::default(), fills: Default::default(), tells: Default::default(), closing: Default::default(), missed: Default::default() });
+    let e = Rc::new(Editor { hwnd, scale: Cell::new(scale), date, fields, top: Cell::new(cell.y.max(work.y)), form: RefCell::new(Form::new(date, app.count().today, Sort::Event, 0)), entries: Default::default(), entry: Default::default(), view: Default::default(), first: Default::default(), grip: Default::default(), wheel: Default::default(), dressing: Default::default(), stored: Default::default(), slide: Default::default(), part: Cell::new(style::PART), under: Default::default(), shut: Default::default(), dresses: Cell::new(dress), title: Default::default(), typed: Default::default(), seen: Default::default(), fills: Default::default(), tells: Default::default(), closing: Default::default(), missed: Default::default() });
     OPEN.with(|o| *o.borrow_mut() = Some(e.clone()));
     e.read(app);
     e.turn_to(app, at);
     if let Some((a, b)) = days { let mut f = e.form.borrow_mut(); *f = f.clone().over(a, b) }
+    if dress { e.dress(app) }
     e.arrange(app, None);
     let _ = ShowWindow(hwnd, SW_SHOW);
     let _ = SetForegroundWindow(hwnd);
@@ -82,10 +102,13 @@ pub fn open(app: &App, date: Date, at: Option<&Key>, days: Option<(Date, Date)>,
 pub fn close() -> bool { finish(true) }
 fn finish(save: bool) -> bool {
     let (Some(e), Some(app)) = (current(), app()) else { return true };
-    if e.closing.get() { return false }
+    // A window of Windows that belongs to it is waited for
+    if e.closing.get() || e.tells.get() { return false }
     // The last syllable is still taken as written
     if save { e.settle() }
     e.closing.set(true);
+    e.end_slide(&app);
+    e.take_sticker(&app);
     if save && !e.store(&app) { e.reopen(&app); return false }
     OPEN.with(|o| o.borrow_mut().take());
     for f in &e.fields { f.release() }
@@ -93,6 +116,16 @@ fn finish(save: bool) -> bool {
     // Without the day it stood for
     app.redraw(None);
     true
+}
+
+/// Stores what was written before Windows ends, also while a window of Windows that belongs to it is open.
+pub fn leave() -> bool {
+    let (Some(e), Some(app)) = (current(), app()) else { return true };
+    if e.tells.get() { e.go_on(&app, None) } else { close() }
+}
+/// Stores and closes, as soon as a window of Windows that belongs to it is closed.
+pub fn close_soon() {
+    if !close() && let Some(e) = current() && e.tells.get() { e.shut.set(true) }
 }
 
 impl Editor {
@@ -113,6 +146,8 @@ impl Editor {
                 Form::new(self.date, today, kind.unwrap_or(Sort::Event), store.color)
             }
         };
+        let mut form = form;
+        form.recent = app.recent();
         let m = form.more_text().clone();
         let title = form.title().to_string();
         self.form.replace(form);
@@ -139,15 +174,20 @@ impl Editor {
         self.settle();
         let (d, changed, new) = { let f = self.form.borrow(); (f.result(), f.changed(), f.was.is_none()) };
         let Some(d) = d.filter(|_| changed) else { return true };
+        let style = d.more.style;
+        let restyled = style != self.form.borrow().was.as_ref().map_or(Default::default(), |w| w.0.more.style);
         app.edited.set(unsafe { GetTickCount64() });
         if new {
             let kind = Sort::ALL.iter().position(|s| s.0 == Sort::of(&d.line)).unwrap_or(0).to_string();
             let Some(_) = app.change(|s| { if s.setting("kind")?.as_ref() != Some(&kind) { s.set_setting("kind", &kind)? } s.add_all(d.date, d.line, d.more, d.color) }) else { return false };
+            if restyled { app.used(style) }
             return true;
         }
         let scope = self.form.borrow().scope().map_or(Scope::This, |s| SCOPES[s.0]);
         let Some(e) = self.entry.borrow().clone() else { return true };
-        app.change(|s| s.revise(&e, d.date, &d.line, &d.more, d.color, scope)).is_some()
+        let stored = app.change(|s| s.revise(&e, d.date, &d.line, &d.more, d.color, scope)).is_some();
+        if stored && restyled { app.used(style) }
+        stored
     }
     /// Nothing is being stored any more. What was written while a message told that it failed is taken now.
     fn reopen(&self, app: &App) {
@@ -172,15 +212,17 @@ impl Editor {
         let at = Area { y: self.top.get(), h: 1, ..area(&r) };
         let work = place::home(at, &work_areas());
         let form = self.form.borrow().clone();
+        let dressing = self.dressing.borrow().clone();
         let entries = self.entries.borrow();
         let key = self.entry.borrow().as_ref().map(|e| e.key());
-        let theme = app.solid();
-        let head = app.day(self.date, entries.iter().map(|e| listed(e, self.date, &theme)).collect());
-        let around = Around { head: &head, chosen: key.and_then(|k| entries.iter().position(|e| e.key() == k)), first: self.first.get(), moved: self.grip.get().and_then(|g| Some((g.0, g.2?))), week_start: app.week_start() };
+        let head = app.day(self.date, entries.iter().map(|e| listed(e, self.date)).collect());
+        let around = Around { head: &head, chosen: key.and_then(|k| entries.iter().position(|e| e.key() == k)), first: self.first.get(), moved: self.grip.get().and_then(|g| Some((g.0, g.2?))), week_start: app.week_start(), dressing: dressing.as_ref() };
         let v = day::compose(self.scale.get(), &app.fonts, app.shade(), &form, &around, work.h as f32);
         let small = form.small();
         if typing != Some(TITLE) { self.fill(TITLE, form.title()) }
-        for (n, text) in [(FIRST, &small[0]), (SECOND, &small[1])] { if typing != Some(n) { self.fill(n, text) } }
+        if dressing.is_none() { for (n, text) in [(FIRST, &small[0]), (SECOND, &small[1])] { if typing != Some(n) { self.fill(n, text) } } }
+        let title = day::title_colors(&form, app.shade());
+        if self.title.replace(title) != title { unsafe { let _ = InvalidateRect(Some(self.fields[TITLE].hwnd), None, true); } }
         let lost = v.fields.iter().zip(&self.fields).any(|(r, f)| r.is_none() && unsafe { GetFocus() } == f.hwnd);
         for (f, r) in self.fields.iter().zip(&v.fields) { f.place(*r) }
         let h = v.h as i32;
@@ -198,6 +240,8 @@ impl Editor {
     }
     /// Puts the cursor into a control, at its end or with all of it selected.
     fn focus(&self, n: usize, all: bool) { unsafe {
+        // A list may lie over it
+        if self.view.borrow().as_ref().is_none_or(|v| v.fields[n].is_none()) { if GetFocus() != self.hwnd { let _ = SetFocus(Some(self.hwnd)); } return }
         let _ = SetFocus(Some(self.fields[n].hwnd));
         let end = if all { (0, -1) } else { let n = self.fields[n].text().encode_utf16().count(); (n, n as isize) };
         SendMessageW(self.fields[n].hwnd, EM_SETSEL, Some(WPARAM(end.0)), Some(LPARAM(end.1)));
@@ -208,8 +252,83 @@ impl Editor {
     fn shown(&self) -> usize { self.view.borrow().as_ref().map_or(0, |v| (v.rows.h / (ROW * self.scale.get())).round() as usize) }
     fn shut_list(&self, app: &App) { if self.form.borrow().list.is_some() { self.settle(); self.form.borrow_mut().list = None; self.arrange(app, None) } }
 
+    /// Shows what is on the day, or the entry again.
+    fn dress(&self, app: &App) {
+        self.take_sticker(app);
+        if self.dressing.take().is_some() { return }
+        let read = app.store.borrow().decor(self.date);
+        match read {
+            Ok((decor, every)) => {
+                if let Some(w) = decor.wash { self.part.set(w.part) }
+                let now = Dressing { decor, every, writes: false };
+                self.stored.replace(now.clone());
+                self.under.set(Some(every).filter(|e| *e != Every::Once));
+                self.form.borrow_mut().list = None;
+                self.dressing.replace(Some(now));
+            }
+            Err(e) => eprintln!("day not read: {e}"),
+        }
+    }
+    /// Done with what is on the day.
+    fn dressed(&self, app: &App) {
+        if self.dresses.get() { close(); return }
+        self.dress(app);
+        self.arrange(app, None);
+        self.focus(TITLE, false);
+    }
+    /// Stores what was chosen for the day.
+    fn keep_decor(&self, app: &App) {
+        let Some(k) = self.dressing.borrow().clone() else { return };
+        let was = self.stored.borrow().clone();
+        if (&k.decor, k.every) == (&was.decor, was.every) || (k.decor.is_empty() && was.decor.is_empty()) { return }
+        let from = Some(was.every).filter(|e| k.every != Every::Once || self.under.get() != Some(*e));
+        if app.change(|s| s.set_decor(self.date, &k.decor, k.every, from)).is_none() { self.dressing.replace(Some(Dressing { writes: k.writes, ..was })); return }
+        // Another one may lie below the one that was taken away, or above the new one
+        let read = app.store.borrow().decor(self.date);
+        let now = match read { Ok((decor, every)) if !decor.is_empty() => { if every != k.every { self.under.set(Some(every).filter(|e| *e != Every::Once)) } Dressing { decor, every, writes: k.writes } } _ => k };
+        self.stored.replace(now.clone());
+        self.dressing.replace(Some(now));
+    }
+    fn decorate(&self, app: &App, what: Do) {
+        let Some(mut k) = self.dressing.borrow().clone() else { return };
+        match what {
+            Do::Wash(c) => k.decor.wash = c.map(|color| Wash { color, part: self.part.get() }),
+            Do::PickWash => if let Some(color) = self.ask_color(app, k.decor.wash.map(|w| w.color)) { k.decor.wash = Some(Wash { color, part: self.part.get() }) },
+            Do::Part(part) => { self.part.set(part); if let Some(w) = &mut k.decor.wash { w.part = part } }
+            Do::Every(e) => k.every = e,
+            Do::Sticker(n) => { let new = n.map_or("", |n| STICKERS[n]); k.decor.sticker = if k.decor.sticker == new { String::new() } else { new.into() }; k.writes = false }
+            Do::Emoji => k.writes = true,
+            _ => {}
+        }
+        self.dressing.replace(Some(k));
+        if self.slide.get().is_none() { self.keep_decor(app) }
+        self.arrange(app, None);
+        if what == Do::Emoji { self.focus(FIRST, true); app.show_emoji() }
+    }
+    /// Takes the last sign of what was written as the sticker.
+    fn take_sticker(&self, app: &App) {
+        if !self.dressing.borrow().as_ref().is_some_and(|k| k.writes) { return }
+        unsafe { let _ = KillTimer(Some(self.hwnd), WRITTEN); }
+        let text = self.fields[FIRST].text();
+        if text.is_empty() { return }
+        self.fill(FIRST, "");
+        let Some(sticker) = style::sticker(&text) else { return };
+        if let Some(k) = &mut *self.dressing.borrow_mut() { k.decor.sticker = sticker.into() }
+        self.keep_decor(app);
+    }
+    fn ask_color(&self, app: &App, now: Option<u32>) -> Option<u32> {
+        self.tells.set(true);
+        let c = app.pick_color(self.hwnd, now);
+        self.tells.set(false);
+        unsafe { let _ = SetForegroundWindow(self.hwnd); if self.shut.take() { let _ = PostMessageW(Some(self.hwnd), DONE, WPARAM(0), LPARAM(0)); } }
+        c
+    }
+
     fn press(&self, app: &App, at: (f32, f32)) {
         self.settle();
+        self.take_sticker(app);
+        let slide = self.view.borrow().as_ref().and_then(|v| v.panel.slide(at.0, at.1));
+        if slide.is_some() { self.slide.set(slide); unsafe { SetCapture(self.hwnd); } return self.slid(app, at.0) }
         let Some(what) = self.hit(at) else {
             if self.in_list(at) { return self.arrange(app, None) }
             if self.form.borrow().list.is_some() { return self.shut_list(app) }
@@ -225,6 +344,7 @@ impl Editor {
         };
         match what {
             Do::Close => { close(); return }
+            Do::Save if self.dressing.borrow().is_some() => return self.dressed(app),
             Do::Save => return self.enter(app),
             Do::Cancel if !self.form.borrow().removing => { finish(false); return }
             Do::Remove if self.form.borrow().was.as_ref().is_some_and(|w| !w.1) => return self.remove(app, Scope::This),
@@ -235,6 +355,12 @@ impl Editor {
             Do::Open => {
                 let page = more::web(&self.form.borrow().more_text().link);
                 if let Some(page) = page && !show(&page) { self.tells.set(true); message(Some(self.hwnd), "링크를 열 수 없음"); self.tells.set(false) }
+            }
+            Do::Decor => { self.dresses.set(false); self.dress(app); self.arrange(app, None); return self.focus(TITLE, false) }
+            Do::Wash(_) | Do::PickWash | Do::Part(_) | Do::Every(_) | Do::Sticker(_) | Do::Emoji => return self.decorate(app, what),
+            Do::Pick(back) => {
+                let now = { let f = self.form.borrow(); let s = f.shown().more.style; if back { s.back } else { s.ink } };
+                if let Some(c) = self.ask_color(app, now) { self.form.borrow_mut().press(if back { Do::Back(Some(c)) } else { Do::Ink(Some(c)) }) }
             }
             _ => {
                 self.form.borrow_mut().press(what);
@@ -276,8 +402,22 @@ impl Editor {
         self.reopen(app);
         if gone { finish(false); }
     }
+    /// The slider follows the mouse. It is stored when it is let go.
+    fn slid(&self, app: &App, x: f32) {
+        let what = self.slide.get().and_then(|n| Some(self.view.borrow().as_ref()?.panel.slides().get(n)?.at(x)));
+        let Some(Do::Part(part)) = what else { return };
+        let same = self.dressing.borrow().as_ref().and_then(|k| k.decor.wash).is_none_or(|w| w.part == part);
+        if !same { self.decorate(app, Do::Part(part)); app.redraw(None) }
+    }
+    fn end_slide(&self, app: &App) -> bool {
+        if self.slide.take().is_none() { return false }
+        self.keep_decor(app);
+        self.arrange(app, None);
+        true
+    }
     /// The mouse moved with the button held down.
     fn drag(&self, app: &App, at: (f32, f32)) {
+        if self.slide.get().is_some() { return self.slid(app, at.0) }
         if let Some((n, from, to)) = self.grip.get() {
             if to.is_none() && (at.1 - from).abs() < 5.0 * self.scale.get() { return }
             let day = self.entries.borrow();
@@ -290,11 +430,14 @@ impl Editor {
         } else if self.form.borrow().holds() && let Some(Do::Day(d)) = self.hit(at) && self.form.borrow_mut().reach(d) { self.arrange(app, None) }
     }
     fn let_go(&self, app: &App) {
+        if self.end_slide(app) { unsafe { let _ = ReleaseCapture(); } return }
         let grip = self.grip.take();
         let held = self.form.borrow().holds();
         unsafe { if GetCapture() == self.hwnd { let _ = ReleaseCapture(); } }
         match grip {
             Some((n, _, None)) => {
+                self.dressing.take();
+                self.dresses.set(false);
                 let key = self.entries.borrow().get(n).map(|e| e.key());
                 if self.entry.borrow().as_ref().map(|e| e.key()) == key || self.go_on(app, key.as_ref()) { self.arrange(app, None); self.focus(TITLE, false) }
             }
@@ -325,6 +468,7 @@ impl Editor {
     /// Something was written.
     fn wrote(&self, app: &App, n: usize) {
         let text = |n: usize| self.fields[n].text();
+        if self.dressing.borrow().is_some() { if n == FIRST { unsafe { SetTimer(Some(self.hwnd), WRITTEN, 150, None); } } return }
         match n {
             TITLE => self.form.borrow_mut().write_title(&text(TITLE)),
             FIRST | SECOND => {
@@ -351,7 +495,11 @@ unsafe extern "system" fn editor_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             shapes.extend(e.fields.iter().position(|f| f.hwnd == GetFocus()).and_then(|n| v.around(n, e.scale.get(), app.shade())));
             sheet::paint(&app, hwnd, &shapes, &[], &app.shade().theme(), e.scale.get()) } else { return other() } }
         WM_ERASEBKGND => return LRESULT(1),
-        WM_CTLCOLOREDIT => { let s = app.shade(); return sheet::colors(w, s.ink, if e.fields[FIRST..].iter().any(|f| f.hwnd.0 as isize == l.0) { s.chip } else { s.raise }) }
+        WM_CTLCOLOREDIT => {
+            let s = app.shade();
+            if e.fields[TITLE].hwnd.0 as isize == l.0 { let (ink, back) = e.title.get(); return sheet::colors(w, ink, back) }
+            return sheet::colors(w, s.ink, if e.dressing.borrow().is_none() && e.fields[FIRST..].iter().any(|f| f.hwnd.0 as isize == l.0) { s.chip } else { s.raise });
+        }
         WM_COMMAND if e.fills.get() => {}
         WM_COMMAND if e.closing.get() => if (w.0 >> 16) as u32 == EN_CHANGE && let Some(n) = e.fields.iter().position(|f| f.hwnd.0 as isize == l.0) { e.missed.set(e.missed.get() | 1 << n) },
         WM_COMMAND => if let Some(n) = e.fields.iter().position(|f| f.hwnd.0 as isize == l.0) { match (w.0 >> 16) as u32 {
@@ -364,9 +512,9 @@ unsafe extern "system" fn editor_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         WM_MOUSEMOVE if w.0 & 1 != 0 => e.drag(&app, at),
         WM_LBUTTONUP => e.let_go(&app),
         // Another window has taken the mouse
-        WM_CAPTURECHANGED if HWND(l.0 as *mut _) != hwnd => if e.grip.take().is_some_and(|g| g.2.is_some()) { e.arrange(&app, None) },
+        WM_CAPTURECHANGED if HWND(l.0 as *mut _) != hwnd => if e.end_slide(&app) {} else if e.grip.take().is_some_and(|g| g.2.is_some()) { e.arrange(&app, None) },
         WM_MOUSEWHEEL => e.turn_wheel(&app, (w.0 >> 16) as i16 as i32, sheet::mouse(hwnd)),
-        WM_SETCURSOR if HWND(w.0 as *mut _) == hwnd => { SetCursor(LoadCursorW(None, if e.hit(sheet::mouse(hwnd)).is_some() { IDC_HAND } else { IDC_ARROW }).ok()); return LRESULT(1) }
+        WM_SETCURSOR if HWND(w.0 as *mut _) == hwnd => { SetCursor(LoadCursorW(None, if e.hit(sheet::mouse(hwnd)).is_some() || { let (x, y) = sheet::mouse(hwnd); e.view.borrow().as_ref().is_some_and(|v| v.panel.slide(x, y).is_some()) } { IDC_HAND } else { IDC_ARROW }).ok()); return LRESULT(1) }
         WM_DPICHANGED => {
             let to = &*(l.0 as *const RECT);
             e.scale.set(scale_of(hwnd));
@@ -376,7 +524,12 @@ unsafe extern "system" fn editor_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             e.arrange(&app, e.typed.get());
         }
         WM_SETFOCUS => e.focus(TITLE, false),
+        WM_TIMER if w.0 == WRITTEN => { e.take_sticker(&app); e.arrange(&app, None) }
+        // While no text control is visible
+        WM_KEYDOWN if w.0 == VK_ESCAPE.0 as usize => { let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)); }
+        WM_KEYDOWN if w.0 == VK_RETURN.0 as usize => if e.dressing.borrow().is_some() { e.dressed(&app) } else { e.shut_list(&app) },
         WM_ACTIVATE if w.0 & 0xffff == 0 && !e.closing.get() && !e.tells.get() => { let _ = PostMessageW(Some(hwnd), DONE, WPARAM(0), LPARAM(0)); }
+        ENTER if e.dressing.borrow().is_some() => { e.take_sticker(&app); e.arrange(&app, None) }
         ENTER => {
             let list = e.form.borrow().list;
             e.settle();
@@ -388,7 +541,7 @@ unsafe extern "system" fn editor_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         }
         DONE => { close(); }
         // One step back after the other
-        WM_CLOSE => if e.form.borrow().list.is_some() { e.shut_list(&app) } else if e.form.borrow().removing { e.form.borrow_mut().press(Do::Cancel); e.arrange(&app, None) } else { close(); },
+        WM_CLOSE => if e.dressing.borrow().is_some() { e.dressed(&app) } else if e.form.borrow().list.is_some() { e.shut_list(&app) } else if e.form.borrow().removing { e.form.borrow_mut().press(Do::Cancel); e.arrange(&app, None) } else { close(); },
         _ => return other(),
     }
     LRESULT(0)

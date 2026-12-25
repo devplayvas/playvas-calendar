@@ -1,4 +1,4 @@
-use playvas_calendar_core::{date::Date, more::{More, Sign}, note};
+use playvas_calendar_core::{style::*, date::Date, more::{More, Sign}, note};
 use playvas_calendar_store::*;
 use std::path::PathBuf;
 
@@ -287,15 +287,22 @@ fn random_actions_stay_within_their_days() {
         let mut x = seed * 7919;
         let mut pick = |n: u64| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x % n) as usize };
         let state = |s: &Store| s.range(d(-20), d(120)).unwrap();
-        let mut states = vec![state(&s)];
+        // With what is on the days
+        let whole = |s: &Store| { let mut all: Vec<_> = s.decors(d(-20), d(120)).unwrap().into_iter().collect(); all.sort_by_key(|d| d.0); (state(s), all) };
+        let mut states = vec![whole(&s)];
         let rules = ["매일", "매주 월수", "격주 금", "매월 15일", "평일마다", "매월 25일 다음 평일", "3일마다 1/20까지", "매주 토일 공휴일 제외", "매월 셋째 수"];
         for step in 0..400 {
             let before = state(&s);
             let k = pick(45) as i32 + 1;
             let here = day(&s, k);
             let scope = [Scope::This, Scope::Later, Scope::All][pick(3)];
-            let what = pick(13);
-            let changed = if here.is_empty() || what == 0 {
+            let what = pick(15);
+            let changed = if what == 13 {
+                let decor = Decor { wash: [None, Some(Wash { color: COLORS[pick(24)], part: 60 })][pick(2)], sticker: ["", "🎂"][pick(2)].into() };
+                let done = s.set_decor(d(k), &decor, Every::ALL[pick(3)], [None, Some(Every::ALL[pick(3)])][pick(2)]).unwrap();
+                assert_eq!(state(&s), before);
+                done
+            } else if here.is_empty() || what == 0 {
                 let new = format!("{}{}{} {}{step}", ["", "☐ ", "☑ "][pick(3)], ["", "D-day "][pick(2)], ["", rules[pick(9)], "12/20~12/24", rules[pick(9)]][pick(4)], ["", "10:00 "][pick(2)]);
                 let all = format!("{}\n{new}", text(&s, k));
                 let done = write(&mut s, k, &all, scope);
@@ -322,11 +329,12 @@ fn random_actions_stay_within_their_days() {
                     4 => (s.set_color(&e, pick(7) as u8).unwrap(), Scope::All),
                     9 | 10 => {
                         let mut more = e.more.clone();
-                        match pick(5) { 0 => more.place = format!("곳{step}"), 1 => more.memo = format!("글{step}\n둘"), 2 => more.link = format!("a.kr/{step}"), 3 => more.sign = Sign::from_number(pick(6) as u8), _ => more.until = e.line.time.map(|_| (step as u8 % 24, 5)) }
+                        match pick(6) { 5 => more.style = Style { ink: Some(step as u32), bold: pick(2) == 1, ..e.more.style.formed(Form::ALL[pick(5)].0) }, 0 => more.place = format!("곳{step}"), 1 => more.memo = format!("글{step}\n둘"), 2 => more.link = format!("a.kr/{step}"), 3 => more.sign = Sign::from_number(pick(6) as u8), _ => more.until = e.line.time.map(|_| (step as u8 % 24, 5)) }
                         let to = if what == 9 { e.date } else { e.date.add(days) };
                         let line = note::Line { span: e.line.span.map(|(a, b)| (to, to.add(b.days_since(a)))), ..e.line.clone() };
                         (s.revise(&e, to, &line, &more, e.color, scope).unwrap(), scope)
                     }
+                    14 => (s.style_all(std::slice::from_ref(&e), |e| e.more.style.backed(Some(step as u32))).unwrap(), Scope::All),
                     11 => (s.copy_by(&e, days).unwrap(), Scope::This),
                     // Removed and brought back
                     12 => {
@@ -352,13 +360,13 @@ fn random_actions_stay_within_their_days() {
                 for o in &before {
                     let own = o.id == e.id;
                     let meant = own && (o.origin == e.origin || match scope { Scope::This => false, Scope::Later => o.origin >= e.origin, Scope::All => true });
-                    if meant || (what == 4 && own) { continue }
+                    if meant || (matches!(what, 4 | 14) && own) { continue }
                     // A changed rule may start earlier in the same week or month, but never on a day before the previous one
                     assert!(after.iter().any(|a| same(a, o)), "seed {seed} step {step} action {what} {scope:?} on {:?}: lost {:?} {:?}", e.date.ymd(), o.date.ymd(), o.line);
                 }
                 done
             };
-            let after = state(&s);
+            let after = whole(&s);
             assert_eq!(changed, { let last = states.len(); changed || states[last - 1] != after }, "seed {seed} step {step}: a change was not reported");
             if changed { states.push(after) }
             let mut keys: Vec<_> = state(&s).iter().map(Entry::key).collect();
@@ -368,10 +376,10 @@ fn random_actions_stay_within_their_days() {
         }
         // Bringing back takes two of the 100 steps for a moment
         let undo = (states.len() - 1).min(98);
-        for i in 1..=undo { s.undo().unwrap(); assert_eq!(state(&s), states[states.len() - 1 - i], "seed {seed} undo {i}") }
-        for i in (0..undo).rev() { s.redo().unwrap(); assert_eq!(state(&s), states[states.len() - 1 - i], "seed {seed} redo {i}") }
+        for i in 1..=undo { s.undo().unwrap(); assert_eq!(whole(&s), states[states.len() - 1 - i], "seed {seed} undo {i}") }
+        for i in (0..undo).rev() { s.redo().unwrap(); assert_eq!(whole(&s), states[states.len() - 1 - i], "seed {seed} redo {i}") }
         drop(s);
-        assert_eq!(&state(&f.open()), states.last().unwrap());
+        assert_eq!(&whole(&f.open()), states.last().unwrap());
     }); }) }
 }
 /// What is seen of an entry besides its rule, whose last day changes when it is split.

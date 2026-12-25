@@ -1,5 +1,5 @@
 //! A sheet of sticky paper next to the calendar: what is to be done, with a day or without one, and a memo.
-use crate::{date::Date, layout::*, panel::{BODY, Panel, Pen, SMALL, Shade}};
+use crate::{date::Date, layout::*, panel::{BODY, Entry, Panel, Pen, SMALL, Shade}, style::{Form, Style}};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Width and height at 100%: at first, and at least.
@@ -26,7 +26,7 @@ pub static PAPERS: [(&str, Shade); 6] = [
 
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Task { pub title: String, pub done: bool, /// Only when one was chosen.
-    pub color: Option<u8> }
+    pub color: Option<u8>, pub style: Style }
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Group { Late, Today, Week, Next }
 impl Group { fn name(self) -> &'static str { match self { Group::Late => "지난 할 일", Group::Today => "오늘", Group::Week => "이번 주", Group::Next => "다음 주" } } }
@@ -37,7 +37,7 @@ pub fn group(today: Date, week_start: u32, d: Date) -> Option<Group> {
 }
 /// Something that is to be done on a day. `when` stands to its right.
 #[derive(Clone, PartialEq, Debug)]
-pub struct Dated { pub group: Group, pub title: String, pub done: bool, pub when: String }
+pub struct Dated { pub group: Group, pub title: String, pub done: bool, pub when: String, pub color: u8, pub style: Style }
 /// What stands on it. `dated` is in the order of the groups.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Sheet { pub tasks: Vec<Task>, pub dated: Vec<Dated>, pub memo: String, /// Rows above the visible ones.
@@ -138,16 +138,19 @@ pub fn compose(s: f32, m: &dyn Measure, c: &'static Shade, k: &Sheet, (w, h): (f
                 p.hits.push((row, Spot::Add));
             }
             Row::Task(_) | Row::Dated(_) => {
-                let (title, done, when, color, whole, check) = match r {
-                    Row::Task(n) => { let t = &k.tasks[*n]; (&t.title, t.done, "", t.color, Spot::Task(*n), Spot::TaskCheck(*n)) }
-                    Row::Dated(n) => { let d = &k.dated[*n]; (&d.title, d.done, &*d.when, None, Spot::Dated(*n), Spot::DatedCheck(*n)) }
+                let (title, done, when, color, style, own, whole, check) = match r {
+                    // A colour that is seen in the title needs no dot
+                    Row::Task(n) => { let t = &k.tasks[*n]; (&t.title, t.done, "", t.color.filter(|_| t.style.back.is_none()), t.style, t.color.unwrap_or(0), Spot::Task(*n), Spot::TaskCheck(*n)) }
+                    Row::Dated(n) => { let d = &k.dated[*n]; (&d.title, d.done, &*d.when, None, d.style, d.color, Spot::Dated(*n), Spot::DatedCheck(*n)) }
                     _ => unreachable!(),
                 };
                 let q = p.px(14.0);
                 p.hits.push((row, whole));
                 p.hits.push((Rect { w: left + q + p.px(4.0), ..row }, check));
-                p.out.push(Shape::Check { rect: Rect { x: left, y: row.y + ((row.h - q) / 2.0).round(), w: q, h: q }, done, faded: false, on_bar: false });
-                let x = left + p.px(21.0);
+                p.out.push(Shape::Check { rect: Rect { x: left, y: row.y + ((row.h - q) / 2.0).round(), w: q, h: q }, done, faded: false, on: None });
+                let mut x = left + p.px(21.0);
+                let e = Entry { when: String::new(), title: title.clone(), color: own, style, done: Some(done), note: String::new() };
+                if style.form == Form::Bar { let h = p.px(13.0); p.out.push(Shape::Fill { rect: Rect { x, y: row.y + ((row.h - h) / 2.0).round(), w: p.px(3.0), h }, ink: dot(&style, own), radius: s, faded: false }); x += p.px(8.0) }
                 // The title comes before the time
                 let wide = p.wide(when, SMALL, Weight::Regular);
                 let mut end = right;
@@ -157,13 +160,11 @@ pub fn compose(s: f32, m: &dyn Measure, c: &'static Shade, k: &Sheet, (w, h): (f
                     end -= wide + p.px(8.0);
                 }
                 if let Some(color) = color {
-                    let dot = p.px(7.0);
-                    p.fill(Rect { x: right - dot, y: row.y + ((row.h - dot) / 2.0).round(), w: dot, h: dot }, c.theme().mark(color), 3.5);
-                    end -= dot + p.px(8.0);
+                    let k = p.px(7.0);
+                    p.fill(Rect { x: right - k, y: row.y + ((row.h - k) / 2.0).round(), w: k, h: k }, c.theme().mark(color), 3.5);
+                    end -= k + p.px(8.0);
                 }
-                if let Some((text, wide)) = fit(m, title, BODY * s, Weight::Regular, end - x) {
-                    if veil { p.veil(x, row.y, row.h, wide) } else { p.out.push(Shape::Text { rect: Rect { x, w: wide, ..row }, text, px: BODY * s, weight: Weight::Regular, ink: Ink::Rgb(if done { c.sub } else { c.ink }), faded: false, strike: done }) }
-                }
+                p.title(&e, veil, x, end, row);
             }
         }
     }

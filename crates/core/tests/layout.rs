@@ -43,7 +43,8 @@ fn sweep(contents: &[Content], scales: &[f32], texts: &[f32], step: usize) {
 #[test]
 fn no_overlap_or_cut_text_at_any_size() {
     let contents = [sample::december(), sample::crowded(2026, 5, d(2026, 5, 24)), sample::crowded(2026, 2, d(2026, 2, 28)), sample::crowded(2027, 10, d(2027, 1, 1)), sample::empty(2027, 5, d(2027, 5, 1)),
-        sample::on_duty(sample::december(), "주간 주간 야간 야간 비번 휴무"), sample::on_duty(sample::crowded(2026, 5, d(2026, 5, 24)), "D E N O"), sample::on_duty(sample::crowded(2026, 2, d(2026, 2, 28)), "야간당직근무조 오전 오후 휴")];
+        sample::on_duty(sample::december(), "주간 주간 야간 야간 비번 휴무"), sample::on_duty(sample::crowded(2026, 5, d(2026, 5, 24)), "D E N O"), sample::on_duty(sample::crowded(2026, 2, d(2026, 2, 28)), "야간당직근무조 오전 오후 휴"),
+        sample::dressed(sample::december()), sample::dressed(sample::on_duty(sample::crowded(2026, 5, d(2026, 5, 24)), "주간 야간 휴무")), sample::dressed(sample::empty(2027, 5, d(2027, 5, 1)))];
     sweep(&contents, &[1.0, 1.25, 1.5, 1.75, 2.0, 2.5], &[0.85, 1.0, 1.2, 1.4], 29);
 }
 
@@ -144,10 +145,15 @@ fn every_week_shows_the_same_number_of_lines() {
 /// Breaks a good layout on purpose to see that the audit notices.
 #[test]
 fn the_audit_notices_broken_layouts() {
-    let c = sample::december();
+    let c = sample::colourful();
     let o = Options::default();
     type Break = fn(&mut Layout);
-    let cases: [(&str, Break); 22] = [
+    let cases: [(&str, Break); 27] = [
+        ("colour of a title moved", |l| for s in &mut l.shapes { if let Shape::Paper { rect, .. } = s { rect.y += 9.0 } }),
+        ("colours of titles removed", |l| l.shapes.retain(|s| !matches!(s, Shape::Paper { .. }))),
+        ("sticker removed", |l| l.shapes.retain(|s| !matches!(s, Shape::Sticker { .. }))),
+        ("sticker on a number", |l| { let r = l.days[23].rect; for s in &mut l.shapes { if let Shape::Sticker { rect, text, .. } = s && text == "🎂" { (rect.x, rect.y) = (r.x + 2.0, r.y + 2.0) } } }),
+        ("chosen colour removed", |l| l.shapes.retain(|s| !matches!(s, Shape::Wash { .. }))),
         ("places removed", |l| l.shapes.retain(|s| !matches!(s, Shape::Text { text, .. } if text.starts_with("성수동")))),
         ("pictures removed", |l| l.shapes.retain(|s| !matches!(s, Shape::Sign { .. }))),
         ("wrong picture", |l| for s in &mut l.shapes { if let Shape::Sign { sign, .. } = s { *sign = playvas_calendar_core::more::Sign::Heart } }),
@@ -159,7 +165,7 @@ fn the_audit_notices_broken_layouts() {
         ("today not marked", |l| l.shapes.retain(|s| !matches!(s, Shape::Today { .. }))),
         ("a past day not dimmed", |l| for s in &mut l.shapes { if let Shape::Text { faded, .. } = s { *faded = false } }),
         ("no sheet", |l| { l.shapes.remove(0); }),
-        ("bar titles removed", |l| l.shapes.retain(|s| !matches!(s, Shape::Text { ink: Ink::White, .. }))),
+        ("bar titles removed", |l| l.shapes.retain(|s| !matches!(s, Shape::Text { ink: Ink::Rgb(_), .. }))),
         ("check boxes removed", |l| l.shapes.retain(|s| !matches!(s, Shape::Check { .. }))),
         ("month removed", |l| l.shapes.retain(|s| !matches!(s, Shape::Text { text, .. } if text == "12월"))),
         ("weekday colour", |l| for s in &mut l.shapes { if let Shape::Text { text, ink, .. } = s && text == "토" { *ink = Ink::Sub } }),
@@ -215,10 +221,10 @@ fn clicks_find_what_is_drawn() {
                     // Every day of a bar, and its ends
                     for p in l.days.iter().filter(|p| p.rect.y < rect.y && p.rect.bottom() > rect.y && p.rect.x >= rect.x - 9.0 && p.rect.right() <= rect.right() + 9.0) {
                         let Some(Hit::Span(d, n) | Hit::SpanCheck(d, n)) = l.hit(p.rect.x + p.rect.w / 2.0, rect.y + 2.0) else { panic!("no bar on {:?}", p.date) };
-                        assert!(d == p.date && c.spans[n].covers(d) && c.spans[n].color == *k);
+                        assert!(d == p.date && c.spans[n].covers(d) && c.spans[n].style.solid(c.spans[n].color).0 == *k);
                     }
                     let end = |x: f32| matches!(l.hit(x, rect.y + 2.0), Some(Hit::End(..)));
-                    let here = l.days.iter().any(|p| (p.rect.x - rect.x).abs() < 9.0 && p.rect.y < rect.y && p.rect.bottom() > rect.y && c.spans.iter().any(|s| s.color == *k && s.covers(p.date) && !s.covers(p.date.add(-1))));
+                    let here = l.days.iter().any(|p| (p.rect.x - rect.x).abs() < 9.0 && p.rect.y < rect.y && p.rect.bottom() > rect.y && c.spans.iter().any(|s| s.style.solid(s.color).0 == *k && s.covers(p.date) && !s.covers(p.date.add(-1))));
                     assert_eq!(end(rect.x + 1.0), here);
                 }
                 Shape::Text { rect, text, .. } if text == "오늘" && rect.bottom() <= l.head => { let (x, y) = mid(rect); assert_eq!(l.hit(x, y), Some(Hit::Today)) }
@@ -273,7 +279,7 @@ fn a_dragged_entry_stays_inside_the_window() {
             let mut l = l.clone();
             let n = l.shapes.len();
             l.agenda.clear();
-            l.carry(f, &Rough, title, 3, (x as f32, y as f32), Some((l.days[5].date, l.days[5].date)));
+            l.carry(f, &Rough, title, (0x2f7d50, 0xffffff), (x as f32, y as f32), Some((l.days[5].date, l.days[5].date)));
             let [Shape::Outline { rect, .. }, Shape::Fill { rect: label, .. }, Shape::Text { rect: words, text, px, weight, .. }] = &l.shapes[n..] else { panic!("{:?}", &l.shapes[n..]) };
             assert_eq!(*rect, day);
             assert!(label.x >= 0.0 && label.y >= 0.0 && label.right() <= f.w as f32 && label.bottom() <= f.h as f32, "{f:?} {label:?}");
@@ -354,7 +360,7 @@ fn days_left_can_be_clicked() {
 /// Growing the window by one pixel takes nothing away from any single day.
 #[test]
 fn a_wider_window_keeps_every_day_as_it_was() {
-    let months = [sample::december(), sample::empty(2026, 5, d(2026, 5, 3)), sample::empty(2026, 6, d(2026, 6, 3)), sample::empty(2025, 10, d(2025, 10, 3)), sample::on_duty(sample::december(), "주간 야간 비번 휴무"), sample::on_duty(sample::empty(2026, 6, d(2026, 6, 3)), "D N O"), filled(2025, 5, 4), filled(2025, 10, 5)];
+    let months = [sample::december(), sample::empty(2026, 5, d(2026, 5, 3)), sample::empty(2026, 6, d(2026, 6, 3)), sample::empty(2025, 10, d(2025, 10, 3)), sample::on_duty(sample::december(), "주간 야간 비번 휴무"), sample::on_duty(sample::empty(2026, 6, d(2026, 6, 3)), "D N O"), filled(2025, 5, 4), filled(2025, 10, 5), sample::dressed(sample::december())];
     let lost = std::sync::Mutex::new(Vec::new());
     let sizes = [(0, 1.0, 1.0), (0, 1.0, 1.3), (1, 1.0, 1.0), (2, 1.25, 1.2), (0, 1.25, 1.2), (0, 1.25, 1.3), (0, 1.5, 1.0), (0, 1.75, 1.1), (0, 2.0, 1.25), (1, 1.25, 1.3), (1, 1.5, 1.0), (2, 1.0, 1.0), (3, 1.0, 1.3)];
     std::thread::scope(|s| for (k, c) in months.iter().enumerate() { for &(n, scale, text) in &sizes[..if k < 6 { sizes.len() } else { 4 }] {
@@ -395,7 +401,7 @@ fn chosen_weeks_fill_the_window_with_their_days() {
 
 #[test]
 fn a_higher_window_keeps_every_day_as_it_was() {
-    let months = [sample::december(), sample::crowded(2026, 5, d(2026, 5, 24)), sample::on_duty(sample::december(), "주간 야간 비번 휴무")];
+    let months = [sample::december(), sample::crowded(2026, 5, d(2026, 5, 24)), sample::on_duty(sample::december(), "주간 야간 비번 휴무"), sample::dressed(sample::crowded(2026, 5, d(2026, 5, 24)))];
     let lost = std::sync::Mutex::new(Vec::new());
     std::thread::scope(|s| for c in &months { for (n, scale, text) in [(0, 1.0, 1.0), (0, 1.0, 1.3), (0, 1.25, 1.2), (0, 1.5, 1.0), (0, 2.0, 1.25), (1, 1.0, 1.0), (1, 1.0, 1.3), (1, 1.25, 1.2), (1, 1.5, 1.0), (1, 2.0, 1.25), (2, 1.25, 1.0), (3, 1.0, 1.1)] {
         let (lost, o) = (&lost, looks()[n]);
@@ -421,7 +427,7 @@ fn hidden_titles_and_weeks_that_begin_anywhere_fit_as_well() {
     let day = |y, m, k| Some((d(y, m, k), 5));
     let mut busy = sample::on_duty(sample::crowded(2026, 5, d(2026, 5, 24)), "주간 주간 야간 야간 비번 휴무");
     busy.month = 6;
-    let contents = [sample::december(), busy];
+    let contents = [sample::december(), sample::dressed(busy)];
     std::thread::scope(|s| for (c, start) in contents.iter().zip([day(2026, 12, 13), day(2026, 5, 17)]) { for o in looks() { for scale in [1.0, 1.5] { s.spawn(move || {
         let o = Options { start, veil: true, list_from: start.map(|s| s.0.add(2)), ..o };
         for w in (170..2000).step_by(41) { for h in (130..1300).step_by(47) {

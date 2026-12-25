@@ -87,9 +87,9 @@ impl Store {
             if self.is_live("todo", &l.id)? { continue }
             sort += 1;
             // Done on a day that is not known, so not one of today
-            todos.push((self.todo(&l.id)?, Todo { id: l.id.clone(), title: l.title.clone(), done: l.done.then(|| Date::from_number(0)), color: l.color, sort, state: State::Live }));
+            todos.push((self.todo(&l.id)?, Todo { id: l.id.clone(), title: l.title.clone(), done: l.done.then(|| Date::from_number(0)), color: l.color, style: l.style, sort, state: State::Live }));
         }
-        self.apply(Change { rows: rows.all, todos, days: first.map(|d| (d, d)), keys: Vec::new() })
+        self.apply(Change { rows: rows.all, todos, decor: Vec::new(), days: first.map(|d| (d, d)), keys: Vec::new() })
     }
 
     /// Entries with at least one day from `from` to `to`, and what is to be done without a day. Repeating ones are given as a whole.
@@ -108,7 +108,7 @@ impl Store {
             }
             out.push(Read { id: r.id, date: r.date, line: r.line, more: r.more, color: Some(r.color), days, ours: true });
         }
-        let loose = self.todos_where("deleted = 0 ORDER BY sort, id", [])?.into_iter().map(|t| Loose { id: t.id, title: t.title, done: t.done.is_some(), color: t.color }).collect();
+        let loose = self.todos_where("deleted = 0 ORDER BY sort, id", [])?.into_iter().map(|t| Loose { id: t.id, title: t.title, done: t.done.is_some(), color: t.color, style: t.style }).collect();
         Ok((out, loose))
     }
     /// The first and the last day with an entry. Of a repeating entry without an end only the first day counts.

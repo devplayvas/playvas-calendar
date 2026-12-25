@@ -9,21 +9,22 @@ pub struct Todo {
     pub done: Option<Date>,
     /// `None` = none was chosen.
     pub color: Option<u8>,
+    pub style: Style,
     pub(crate) sort: i64,
     pub(crate) state: State,
 }
 
-const COLUMNS: &str = "id, title, done, color, sort, deleted";
+const COLUMNS: &str = "id, title, done, color, sort, deleted, style";
 fn read(r: &Found) -> Result<Todo> {
     Ok(Todo {
-        id: r.get(0)?, title: r.get(1)?, done: r.get::<_, Option<i32>>(2)?.map(Date::from_number), color: r.get(3)?, sort: r.get(4)?,
+        id: r.get(0)?, title: r.get(1)?, done: r.get::<_, Option<i32>>(2)?.map(Date::from_number), color: r.get(3)?, sort: r.get(4)?, style: Style::from_code(&r.get::<_, String>(6)?),
         state: match r.get(5)? { 0 => State::Live, 3 => State::Gone, _ => State::Deleted },
     })
 }
 pub(crate) fn write(t: &Transaction, r: &Todo, now: i64) -> Result<()> {
-    t.prepare_cached("INSERT INTO todo (id, title, done, color, sort, deleted, changed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-        ON CONFLICT (id) DO UPDATE SET title = ?2, done = ?3, color = ?4, sort = ?5, deleted = ?6, changed = ?7")?
-        .execute(params![r.id, r.title, r.done.map(Date::number), r.color, r.sort, r.state as i32, now])?;
+    t.prepare_cached("INSERT INTO todo (id, title, done, color, sort, deleted, changed, style) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        ON CONFLICT (id) DO UPDATE SET title = ?2, done = ?3, color = ?4, sort = ?5, deleted = ?6, changed = ?7, style = ?8")?
+        .execute(params![r.id, r.title, r.done.map(Date::number), r.color, r.sort, r.state as i32, now, r.style.code()])?;
     Ok(())
 }
 
@@ -51,7 +52,7 @@ impl Store {
         let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
         if title.is_empty() { return Ok(false) }
         let sort = self.db.query_row("SELECT ifnull(max(sort), 0) + 1 FROM todo", [], |r| r.get(0))?;
-        let new = Todo { id: self.new_id()?, title, done: None, color, sort, state: State::Live };
+        let new = Todo { id: self.new_id()?, title, done: None, color, style: Style::default(), sort, state: State::Live };
         self.act(None, |w| { w.todos.push((None, new)); Ok(()) })
     }
     /// Another title. Without one it is removed.
@@ -62,7 +63,9 @@ impl Store {
     }
     /// `done` = today, or `None` when it is not done after all.
     pub fn check_todo(&mut self, id: &str, done: Option<Date>) -> Result<bool> { self.act(None, |w| w.todo(id, |t| t.done = done)) }
-    pub fn paint_todo(&mut self, id: &str, color: Option<u8>) -> Result<bool> { self.act(None, |w| w.todo(id, |t| t.color = color)) }
+    /// The colour takes the place of one that was chosen for the look.
+    pub fn paint_todo(&mut self, id: &str, color: Option<u8>) -> Result<bool> { self.act(None, |w| w.todo(id, |t| { t.color = color; t.style.back = None })) }
+    pub fn style_todo(&mut self, id: &str, style: Style) -> Result<bool> { self.act(None, |w| w.todo(id, |t| t.style = style)) }
     pub fn remove_todo(&mut self, id: &str) -> Result<bool> { self.act(None, |w| w.todo(id, |t| t.state = State::Deleted)) }
     /// Gives it a day.
     pub fn plan(&mut self, id: &str, date: Date) -> Result<bool> {
@@ -70,7 +73,7 @@ impl Store {
         let end = self.range(date, date)?.iter().filter(|o| o.origin.is_none() && o.line.span.is_none()).map(|o| o.sort + 1).max().unwrap_or(0);
         self.act((date, date), |w| {
             let line = Line { title: t.title, done: Some(t.done.is_some()), ..Line::default() };
-            w.put(Row { id: w.store.new_id()?, date, line, more: More::default(), color: t.color.unwrap_or(w.store.color), sort: end, state: State::Live, of: None })?;
+            w.put(Row { id: w.store.new_id()?, date, line, more: More { style: t.style, ..More::default() }, color: t.color.unwrap_or(w.store.color), sort: end, state: State::Live, of: None })?;
             w.todo(id, |t| t.state = State::Gone)
         })
     }
@@ -80,7 +83,9 @@ impl Store {
         let mut out: Vec<Entry> = self.rows("done = 0 AND repeat IS NULL AND series IS NULL AND deleted = 0 AND ifnull(last, day) < ?1", [today.number()])?.into_iter().map(Row::single).collect();
         for s in self.series()?.values().filter(|s| s.line.done.is_some()) {
             let Some(rule) = &s.line.repeat else { continue };
-            let Some((origin, _)) = rule.days(s.date, today.add(-400), today).into_iter().max_by_key(|d| d.0) else { continue };
+            // A later one may have been moved to a day before today
+            let moved = self.rows("series = ?1 AND deleted = 0 AND ifnull(last, day) < ?2 AND origin > ?2", params![s.id, today.number()])?.into_iter().filter_map(|r| Some(r.of?.1));
+            let Some(origin) = rule.days(s.date, today.add(-400), today).into_iter().map(|d| d.0).chain(moved).max() else { continue };
             if let Some(e) = self.find(&(s.id.clone(), Some(origin)))? && e.line.done == Some(false) && e.last() < today { out.push(e) }
         }
         out.sort_by(|a, b| (a.last(), a.line.time, &a.id).cmp(&(b.last(), b.line.time, &b.id)));

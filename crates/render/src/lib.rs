@@ -1,7 +1,7 @@
 //! Draws a layout with Direct2D on the CPU. No graphics device is created, which keeps memory use low.
 #![cfg(windows)]
-use playvas_calendar_core::{layout::*, more::Sign, panel::PICTURE, theme::{FADED, Face, Family, PALETTE, SHADOW, SHOWN, THEMES, Theme}};
-use std::{cell::RefCell, collections::HashMap, path::Path};
+use playvas_calendar_core::{layout::*, more::Sign, panel::PICTURE, style::Wash, theme::{FADED, MARKS, OWN, TEXT, Face, Family, PALETTE, SHADOW, SHOWN, THEMES, Theme}};
+use std::{cell::RefCell, collections::{HashMap, HashSet}, path::Path};
 use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
 use windows::Win32::Graphics::{Direct2D::{Common::*, *}, DirectWrite::*, Dxgi::Common::*, Imaging::*};
 use windows::Win32::System::Com::*;
@@ -130,7 +130,17 @@ impl Measure for Dressed<'_> {
     fn width(&self, text: &str, px: f32, weight: Weight) -> f32 { self.fonts.measure(text, px, weight, self.theme) }
 }
 
-pub struct Canvas { d2d: ID2D1Factory, wic: IWICImagingFactory }
+/// Colours of the user as they can be seen in a theme.
+#[derive(Default)]
+struct Colors(HashMap<(u32, Option<Wash>, u32), u32>);
+impl Colors {
+    fn of(&mut self, theme: &Theme, color: u32, wash: Option<Wash>, least: f32) -> u32 { *self.0.entry((color, wash, least.to_bits())).or_insert_with(|| theme.seen(color, wash, least)) }
+}
+
+/// How much of the sticker of a past day is seen.
+const FAINT: f32 = 0.45;
+pub struct Canvas { d2d: ID2D1Factory, wic: IWICImagingFactory, /// Stickers by their text and height. Letters in colour take a long time to draw.
+    stickers: RefCell<HashMap<(String, u32), Picture>> }
 /// A picture made small.
 pub struct Small { pub real: (f32, f32), w: u32, h: u32, colors: Vec<u32> }
 impl Small {
@@ -146,24 +156,53 @@ impl Picture {
     pub fn copy_to(&self, out: &mut [u8]) -> Result<()> { unsafe { self.bitmap.CopyPixels(std::ptr::null(), self.w * 4, out) } }
 }
 
+/// So many pictures of stickers are kept to be drawn again.
+const STICKERS_KEPT: usize = 96;
 impl Canvas {
     pub fn new() -> Result<Canvas> { unsafe {
-        Ok(Canvas { d2d: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?, wic: CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)? })
+        Ok(Canvas { d2d: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?, wic: CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?, stickers: Default::default() })
     } }
 
-    fn target(&self, w: u32, h: u32) -> Result<(IWICBitmap, ID2D1RenderTarget)> { unsafe {
+    fn target(&self, w: u32, h: u32) -> Result<(IWICBitmap, ID2D1RenderTarget)> { self.target_of(&self.d2d, w, h) }
+    fn target_of(&self, d2d: &ID2D1Factory, w: u32, h: u32) -> Result<(IWICBitmap, ID2D1RenderTarget)> { unsafe {
         let bitmap = self.wic.CreateBitmap(w, h, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad)?;
         let props = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
             pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
             dpiX: 96.0, dpiY: 96.0, ..Default::default()
         };
-        let rt = self.d2d.CreateWicBitmapRenderTarget(&bitmap, &props)?;
+        let rt = d2d.CreateWicBitmapRenderTarget(&bitmap, &props)?;
         // ClearType does not work on a transparent window.
         rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         Ok((bitmap, rt))
     } }
 
+    /// Draws the stickers among the shapes that are not kept yet. All at once, with factories of their own: coloured glyphs leave several megabytes in the factories that drew them.
+    fn keep_stickers(&self, shapes: &[Shape]) -> Result<()> { unsafe {
+        let mut all = self.stickers.borrow_mut();
+        let used: HashSet<(String, u32)> = shapes.iter().filter_map(|s| if let Shape::Sticker { rect, text, .. } = s { Some((text.clone(), rect.h.round() as u32)) } else { None }).filter(|k| k.1 > 0).collect();
+        let new: Vec<_> = used.iter().filter(|k| !all.contains_key(*k)).cloned().collect();
+        if new.is_empty() { return Ok(()) }
+        if all.len() + new.len() > STICKERS_KEPT { all.retain(|k, _| used.contains(k)) }
+        let (d2d, dw): (ID2D1Factory, IDWriteFactory) = (D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?, DWriteCreateFactory(DWRITE_FACTORY_TYPE_ISOLATED)?);
+        for (text, h) in new {
+            let t = dw.CreateTextFormat(w!("Segoe UI Emoji"), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, h as f32 * 0.78, w!("ko-kr"))?;
+            let wide: Vec<u16> = text.encode_utf16().collect();
+            let l = dw.CreateTextLayout(&wide, &t, 1000.0, 1000.0)?;
+            let mut m = DWRITE_TEXT_METRICS::default();
+            l.GetMetrics(&mut m)?;
+            // Some are wider than high
+            let w = (m.width.ceil() as u32).clamp(h, h * 2);
+            let (bitmap, rt) = self.target_of(&d2d, w, h)?;
+            rt.BeginDraw();
+            rt.Clear(Some(&color(0, 0.0)));
+            let brush = rt.CreateSolidColorBrush(&color(0x808890, 1.0), None)?;
+            rt.DrawTextLayout(Vector2 { X: (w as f32 - m.width) / 2.0, Y: (h as f32 - m.height) / 2.0 }, &l, &brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+            rt.EndDraw(None, None)?;
+            all.insert((text, h), Picture { w, h, bitmap });
+        }
+        Ok(())
+    } }
     /// Calendar sheet with a day number, for the notification area.
     pub fn day_icon(&self, px: u32, day: Option<u32>, fonts: &Fonts) -> Result<Picture> { unsafe {
         let (bitmap, rt) = self.target(px, px)?;
@@ -203,10 +242,16 @@ impl Canvas {
     /// `pictures` = those that `Shape::Picture` stands for.
     #[allow(clippy::too_many_arguments)]
     pub fn shapes(&self, shapes: &[Shape], pictures: &[Picture], fonts: &Fonts, theme: &Theme, w: u32, h: u32, scale: f32) -> Result<Picture> { unsafe {
+        self.keep_stickers(shapes)?;
         let (bitmap, rt) = self.target(w, h)?;
         let brush = rt.CreateSolidColorBrush(&color(0, 1.0), None)?;
+        // Looked for once for every colour, as it takes some time
+        let mut colors = Colors::default();
+        // The days with a colour, which come before what is on them
+        let mut washes: Vec<(Rect, Wash)> = Vec::new();
         let paint = |rgb: u32, a: f32| { brush.SetColor(&color(rgb, a)); &brush };
-        let ink = |i: Ink| match i {
+        let mut ink = |i: Ink, on: Option<Wash>| match i {
+            Ink::Own(c) => colors.of(theme, c, on, OWN), Ink::Mark(k) if on.is_some() => colors.of(theme, theme.mark(k), on, MARKS), Ink::Free(c, wash) => colors.of(theme, c, wash, TEXT),
             Ink::Normal => theme.ink, Ink::Sub => theme.sub, Ink::Red => theme.red, Ink::Blue => theme.blue,
             Ink::Accent => theme.accent, Ink::Note => theme.note(), Ink::OnAccent => theme.on_accent, Ink::OnRed => theme.on_red, Ink::White => 0xffffff, Ink::Palette(k) | Ink::Duty(k) => PALETTE[k as usize % 7], Ink::Mark(k) => theme.mark(k), Ink::Rgb(c) => c,
         };
@@ -238,20 +283,39 @@ impl Canvas {
                     let sides = (rect.x < 0.5, sheet.is_some_and(|s| rect.right() > s.right() - 0.5));
                     self.corners(&rt, rect, [0.0, 0.0, corner(sides.1), corner(sides.0)], paint(rgb, a))?;
                 }
+                Shape::Wash { rect, wash, faded } => {
+                    washes.push((*rect, *wash));
+                    let (rgb, a) = theme.wash(*wash);
+                    let near = 1.5 * scale.max(1.0);
+                    let (low, left, right) = sheet.map_or((false, false, false), |s| (rect.bottom() > s.bottom() - near, rect.x < near, rect.right() > s.right() - near));
+                    let corner = |on: bool| if on && low { theme.look.radius.max(3.0) * scale } else { 3.0 * scale };
+                    self.corners(&rt, rect, [3.0 * scale, 3.0 * scale, corner(right), corner(left)], paint(rgb, a * dim(*faded)))?;
+                }
+                Shape::Sticker { rect: r, text, faint } => {
+                    let all = self.stickers.borrow();
+                    if let Some(p) = all.get(&(text.clone(), r.h.round() as u32)) {
+                        let b = rt.CreateBitmapFromWicBitmap(&p.bitmap, None)?;
+                        let (x, y) = ((r.x + (r.w - p.w as f32) / 2.0).round(), (r.y + (r.h - p.h as f32) / 2.0).round());
+                        rt.DrawBitmap(&b, Some(&D2D_RECT_F { left: x, top: y, right: x + p.w as f32, bottom: y + p.h as f32 }), if *faint { FAINT } else { 1.0 }, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None);
+                    }
+                }
+                Shape::Paper { rect, color, faded, whole } => fill(rect, if *whole { 3.0 } else { 2.0 } * scale, paint(*color, dim(*faded))),
                 Shape::Rule { rect } => fill(rect, 0.0, paint(theme.line.0, theme.line.1)),
-                Shape::Today { rect, ink: i } => self.today(&rt, theme, rect, paint(ink(*i), 1.0), scale)?,
+                Shape::Today { rect, ink: i } => self.today(&rt, theme, rect, paint(ink(*i, None), 1.0), scale)?,
                 Shape::Fill { rect, ink: i, radius, faded } => {
-                    if theme.shadow && matches!(i, Ink::Mark(_)) {
+                    if theme.shadow && matches!(i, Ink::Mark(_) | Ink::Own(_)) {
                         let far = scale.round().max(1.0);
                         fill(&Rect { x: rect.x - far, y: rect.y - far, w: rect.w + far * 2.0, h: rect.h + far * 2.0 }, *radius + far, paint(0, SHADOW * dim(*faded)));
                     }
-                    let rgb = match i { Ink::Duty(k) if rect.h <= 4.0 * scale => theme.mark(*k), i => ink(*i) };
+                    let (x, y) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+                    let on = washes.iter().find(|(r, _)| x >= r.x && x < r.right() && y >= r.y && y < r.bottom()).map(|w| w.1);
+                    let rgb = ink(match i { Ink::Duty(k) if rect.h <= 4.0 * scale => Ink::Mark(*k), i => *i }, on);
                     fill(rect, *radius, paint(rgb, dim(*faded)));
                 }
-                Shape::Band { rect, color, faded } => { let (rgb, a) = theme.band(*color); fill(rect, 3.0 * scale, paint(rgb, a * dim(*faded))) }
+                Shape::Band { rect, ink, faded } => { let (rgb, a) = match ink { Ink::Mark(k) => theme.band(*k), i => theme.banded(if let Ink::Own(c) | Ink::Rgb(c) = i { *c } else { theme.sub }) }; fill(rect, 3.0 * scale, paint(rgb, a * dim(*faded))) }
                 Shape::Bar { rect, color, faded, open } => {
                     let r = |open: bool| if open { 0.0 } else { 3.0 * scale };
-                    self.corners(&rt, rect, [r(open.0), r(open.1), r(open.1), r(open.0)], paint(PALETTE[*color as usize % 7], dim(*faded)))?;
+                    self.corners(&rt, rect, [r(open.0), r(open.1), r(open.1), r(open.0)], paint(*color, dim(*faded)))?;
                 }
                 Shape::Text { rect, text, px, weight, ink: i, faded, strike } => {
                     let t = fonts.shape(text, *px, *weight, theme)?;
@@ -267,16 +331,16 @@ impl Canvas {
                             rt.DrawTextLayout(Vector2 { X: x + dx * far, Y: y + dy * far }, &t, b, D2D1_DRAW_TEXT_OPTIONS_NONE);
                         }
                     }
-                    rt.DrawTextLayout(Vector2 { X: x, Y: y }, &t, paint(ink(*i), dim(*faded)), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+                    rt.DrawTextLayout(Vector2 { X: x, Y: y }, &t, paint(ink(*i, None), dim(*faded)), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
                 }
                 Shape::Veil { rect, faded } => { let (rgb, a) = theme.veil(); fill(rect, 2.0 * scale, paint(rgb, a * dim(*faded))) }
-                Shape::Check { rect, done, faded, on_bar } => {
+                Shape::Check { rect, done, faded, on } => {
                     let line = (1.3 * scale).max(1.0);
                     let r = Rect { x: rect.x + line / 2.0, y: rect.y + line / 2.0, w: rect.w - line, h: rect.h - line };
-                    let b = paint(if *on_bar { 0xffffff } else { theme.sub }, dim(*faded));
-                    if *done && !on_bar { fill(rect, 2.0 * scale, b) } else { rt.DrawRoundedRectangle(&round(&r, 2.0 * scale), b, line, None) }
+                    let b = paint(on.unwrap_or(theme.sub), if on.is_some() { 1.0 } else { dim(*faded) });
+                    if *done && on.is_none() { fill(rect, 2.0 * scale, b) } else { rt.DrawRoundedRectangle(&round(&r, 2.0 * scale), b, line, None) }
                     if *done {
-                        let b = if *on_bar { b } else { paint(theme.sheet.0, 1.0) };
+                        let b = if on.is_some() { b } else { paint(theme.sheet.0, 1.0) };
                         let p = |x: f32, y: f32| Vector2 { X: rect.x + rect.w * x, Y: rect.y + rect.h * y };
                         rt.DrawLine(p(0.25, 0.52), p(0.44, 0.70), b, line * 1.2, None);
                         rt.DrawLine(p(0.44, 0.70), p(0.76, 0.32), b, line * 1.2, None);
@@ -284,7 +348,7 @@ impl Canvas {
                 }
                 Shape::Outline { rect, ink: i, line, radius } => {
                     let r = Rect { x: rect.x + line / 2.0, y: rect.y + line / 2.0, w: rect.w - line, h: rect.h - line };
-                    rt.DrawRoundedRectangle(&round(&r, *radius), paint(ink(*i), 1.0), *line, None);
+                    rt.DrawRoundedRectangle(&round(&r, *radius), paint(ink(*i, None), 1.0), *line, None);
                 }
                 Shape::Lit { rect } => fill(rect, 4.0 * scale, paint(theme.accent, 0.2)),
                 Shape::Fold { rect: r, ink: i } => {
@@ -294,7 +358,7 @@ impl Canvas {
                     for (x, y) in [(r.right(), r.bottom()), (r.x, r.bottom())] { sink.AddLine(Vector2 { X: x, Y: y }) }
                     sink.EndFigure(D2D1_FIGURE_END_CLOSED);
                     sink.Close()?;
-                    rt.FillGeometry(&path, paint(ink(*i), 1.0), None);
+                    rt.FillGeometry(&path, paint(ink(*i, None), 1.0), None);
                 }
                 Shape::Picture { rect: r, n } => if let Some(p) = pictures.get(*n) {
                     let b = rt.CreateBitmapFromWicBitmap(&p.bitmap, None)?;
@@ -303,13 +367,13 @@ impl Canvas {
                 Shape::Icon { rect: r, icon, ink: i } => {
                     let glyph = match icon { Icon::Prev => 0xE76B, Icon::Next => 0xE76C, Icon::Search => 0xE721, Icon::Sync => 0xE753, Icon::Lock => 0xE72E, Icon::Unlock => 0xE785, Icon::Settings => 0xE713, Icon::More => 0xE712, Icon::Close => 0xE8BB,
                         Icon::Screen => 0xE790, Icon::Date => 0xE787, Icon::Entries => 0xE73A, Icon::Duties => 0xE8AB, Icon::Data => 0xE8B7, Icon::About => 0xE946u16, Icon::Controls => 0xE765, Icon::Add => 0xE710, Icon::Clock => 0xE823, Icon::Bell => 0xEA8F, Icon::Repeat => 0xE8EE, Icon::Flag => 0xE7C1,
-                        Icon::Link => 0xE71B, Icon::Memo => 0xE8E4, Icon::Trash => 0xE74D, Icon::Restore => 0xE7A7, Icon::Sticker => 0xE70B };
+                        Icon::Link => 0xE71B, Icon::Memo => 0xE8E4, Icon::Trash => 0xE74D, Icon::Restore => 0xE7A7, Icon::Sticker => 0xE70B, Icon::Palette => 0xE790, Icon::Smile => 0xE76E };
                     let px = match icon { Icon::Prev | Icon::Next => r.h * 0.42, Icon::Close => r.h * 0.32, _ => r.h * 0.52 };
-                    symbol(glyph, r, px, paint(ink(*i), 0.88))?;
+                    symbol(glyph, r, px, paint(ink(*i, None), 0.88))?;
                 }
                 Shape::Sign { rect: r, sign, ink: i, faded } => {
                     if theme.shadow && !matches!(i, Ink::White | Ink::Rgb(_)) { self.sign(&rt, *sign, r, paint(0, SHADOW * dim(*faded)), 3.0 * scale.round().max(1.0))? }
-                    self.sign(&rt, *sign, r, paint(ink(*i), dim(*faded)), 0.0)?;
+                    self.sign(&rt, *sign, r, paint(ink(*i, None), dim(*faded)), 0.0)?;
                 }
             }
         }

@@ -1,4 +1,4 @@
-use playvas_calendar_core::{date::Date, form::*, more::{More, Sign}, note::{LONGEST, Line, REMIND_MOST}, repeat::*};
+use playvas_calendar_core::{style::{self, Style}, date::Date, form::*, more::{More, Sign}, note::{LONGEST, Line, REMIND_MOST}, repeat::*};
 
 fn d(y: i32, m: u32, k: u32) -> Date { Date::new(y, m, k).unwrap() }
 fn day() -> Date { d(2026, 12, 24) }
@@ -196,7 +196,9 @@ fn a_repeating_entry_asks_which_days_are_meant() {
     let change = |what: &dyn Fn(&mut Form)| { let mut f = old(weekly.clone(), true); what(&mut f); f };
     assert_eq!(change(&|f| f.write_title("  헬스 ")).changed(), false);
     assert_eq!(change(&|f| f.write_title("수영")).scope(), Some((0, [true; 3])));
-    assert_eq!(change(&|f| f.press(Do::Color(1))).scope(), None);
+    // A look alone is meant for all of them at first
+    assert_eq!(change(&|f| f.press(Do::Back(Some(1)))).scope(), Some((2, [true; 3])));
+    assert_eq!(change(&|f| { f.press(Do::Bold); f.write_title("수영") }).scope(), Some((0, [true; 3])));
     assert_eq!(change(&|f| f.press(Do::Kind(Sort::Todo))).scope(), Some((0, [true; 3])));
     assert_eq!(change(&|f| { f.write_title("수영"); f.press(Do::Scope(2)) }).scope(), Some((2, [true; 3])));
     // One day cannot have a rule of its own
@@ -213,9 +215,9 @@ fn details_belong_to_the_entry() {
     let mut f = new("케이크");
     f.write_more(" 성수동  12 ", "a.kr", "하나\r\n둘\r\n");
     f.press(Do::Sign(Sign::Gift));
-    f.press(Do::Color(2));
+    f.press(Do::Ink(Some(2)));
     let r = f.result().unwrap();
-    assert_eq!((r.more, r.color), (More { until: None, place: "성수동 12".into(), link: "a.kr".into(), memo: "하나\n둘".into(), sign: Some(Sign::Gift) }, 2));
+    assert_eq!((r.more, r.color), (More { until: None, place: "성수동 12".into(), link: "a.kr".into(), memo: "하나\n둘".into(), sign: Some(Sign::Gift), style: Style { ink: Some(2), ..Style::default() }, ..More::default() }, 4));
     f.press(Do::Sign(Sign::Gift));
     assert_eq!(f.result().unwrap().more.sign, None);
     // Shown at once when there is something, and what was stored with other spaces is no change
@@ -290,4 +292,34 @@ fn a_day_of_a_rule_is_shown_once_in_another_month() {
     let count = |new| { let mut n = c.clone(); preview(&mut n, None, new, &d); n.items.values().flatten().filter(|i| i.title == "운동").count() };
     assert_eq!(count(false), 1);
     assert!(count(true) > 7);
+}
+
+#[test]
+fn a_look_is_chosen_in_a_few_clicks() {
+    let mut f = new("a");
+    f.press(Do::List(List::Look));
+    let look = |f: &Form| f.shown().more.style.code();
+    // A colour goes behind the title, unless it has a bar
+    f.press(Do::Back(Some(0xff9d3d)));
+    assert_eq!((look(&f), f.list), ("marker back=ff9d3d".into(), Some(List::Look)));
+    f.press(Do::Form(style::Form::Bar));
+    f.press(Do::Back(Some(1)));
+    f.press(Do::Bold);
+    f.press(Do::Size(style::Size::Large));
+    f.press(Do::Ink(Some(0xffffff)));
+    assert_eq!(look(&f), "bar ink=ffffff back=000001 bold large");
+    f.press(Do::Ink(None));
+    f.press(Do::Back(None));
+    assert_eq!(look(&f), "bar bold large");
+    f.recent = vec![Style::from_code("full back=000002"), Style::default()];
+    f.press(Do::Recent(0));
+    assert_eq!(look(&f), "full back=000002");
+    f.press(Do::Recent(7));
+    f.press(Do::Recent(1));
+    assert_eq!(look(&f), "");
+    // What was read in the title is kept
+    f.write_title("내일 18:00 저녁");
+    f.press(Do::Strike);
+    let d = f.result().unwrap();
+    assert_eq!((&*d.line.title, d.line.time, d.more.style.code()), ("저녁", Some((18, 0)), "strike".into()));
 }

@@ -1,5 +1,5 @@
 //! One entry while it is written or changed: what the buttons and text controls of the window of a day say, without the window.
-use crate::{date::Date, layout::{Content, Item, Kind, Span}, more::{self, Clock, More, Sign}, note::{self, Line, MORNING, Near, REMIND_MOST, REMINDERS}, repeat::*};
+use crate::{date::Date, layout::{Content, Item, Kind, Span}, more::{self, Clock, More, Sign}, note::{self, Line, MORNING, Near, REMIND_MOST, REMINDERS}, repeat::*, style::{self, Every, Size, Style}};
 
 /// Everything an entry says, and the day it begins on.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -15,7 +15,8 @@ impl Sort {
 /// The list that is open below its button.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum List { Date, /// The last day.
-    Last, Time, Repeat, Remind }
+    Last, Time, Repeat, Remind, /// Colours and size of the title.
+    Look }
 /// How a rule ends.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Ends { Never, Day, Count }
@@ -27,10 +28,14 @@ pub enum Unit { Minutes, Hours, Days }
 pub enum Do {
     Close, /// An entry of the day, and its check box.
     Row(usize), Check(usize), Kind(Sort), List(List), /// What was read in the title is taken or not.
-    Read, More, Color(u8), Sign(Sign), Open, Scope(usize), Remove, /// Which days are removed.
+    Read, More, Sign(Sign), Open, Scope(usize), Remove, /// Which days are removed.
     RemoveScope(usize), Cancel, Save, /// In the lists. `Turn` = other months.
     Day(Date), Turn(i32), AllDay(bool), Time(Clock), Length(u16), /// 0 = none
-    Rule(usize), Weekday(u32), Ends(Ends), Holidays(Holidays), Remind(u16), Unit(Unit), AddRemind, /// The list itself, between its buttons.
+    Rule(usize), Weekday(u32), /// The look: a colour that is `None` follows the entry. `Pick` = one that is not among them, for the text or behind it.
+    Form(style::Form), Ink(Option<u32>), Back(Option<u32>), Pick(bool), Bold, Strike, Size(Size), /// One of those that were used last.
+    Recent(usize), /// What is on the day instead of an entry, and all that can be chosen there.
+    Decor, Wash(Option<u32>), PickWash, Part(u8), Every(Every), Sticker(Option<usize>), Emoji,
+    Ends(Ends), Holidays(Holidays), Remind(u16), Unit(Unit), AddRemind, /// The list itself, between its buttons.
     Nothing,
 }
 
@@ -60,6 +65,8 @@ pub struct Form {
     chosen: Option<usize>,
     /// It asks which days are removed.
     pub removing: bool,
+    /// Looks that were used last.
+    pub recent: Vec<Style>,
 }
 
 /// `당일 09:00`, `2일 전 18:00`. With a time of the entry `정각`, `30분 전`.
@@ -87,17 +94,30 @@ fn turn(r: &Repeat, start: Date, n: u16) -> Date {
 }
 fn clean(text: &str) -> String { text.split_whitespace().collect::<Vec<_>>().join(" ") }
 
+/// A look after a click in its list. `recent` = those that were used last.
+pub fn restyle(s: Style, what: Do, recent: &[Style]) -> Style {
+    match what {
+        Do::Form(f) => s.formed(f),
+        Do::Ink(ink) => Style { ink, ..s },
+        Do::Back(back) => s.backed(back),
+        Do::Bold => Style { bold: !s.bold, ..s },
+        Do::Strike => Style { strike: !s.strike, ..s },
+        Do::Size(size) => Style { size, ..s },
+        Do::Recent(n) => recent.get(n).copied().unwrap_or(s),
+        _ => s,
+    }
+}
 impl Form {
     /// For a new entry.
     pub fn new(day: Date, today: Date, kind: Sort, color: u8) -> Form {
         let mut line = Line::default();
         kind.give(&mut line);
-        Form { day, today, was: None, now: Draft { date: day, line, more: More::default(), color }, title: String::new(), literal: false, before: None, list: None, month: (day.ymd().0, day.month()), held: None, more: false, ends: Ends::Never, count: 10, ahead: 1, unit: Unit::Days, clock: (9, 0), chosen: None, removing: false }
+        Form { day, today, was: None, now: Draft { date: day, line, more: More::default(), color }, title: String::new(), literal: false, before: None, list: None, month: (day.ymd().0, day.month()), held: None, more: false, ends: Ends::Never, count: 10, ahead: 1, unit: Unit::Days, clock: (9, 0), chosen: None, removing: false, recent: Vec::new() }
     }
     /// For one that is there. `repeats` = it is a day of a repeating entry.
     pub fn of(day: Date, today: Date, was: Draft, repeats: bool) -> Form {
         let m = &was.more;
-        let more = !(m.place.is_empty() && m.link.is_empty() && m.memo.is_empty());
+        let more = !(m.place.is_empty() && m.link.is_empty() && m.memo.is_empty() && m.sign.is_none());
         Form { title: was.line.title.clone(), now: was.clone(), more, ..Form { was: Some((was, repeats)), ..Form::new(day, today, Sort::Event, 0) } }
     }
     /// A new entry over several days.
@@ -202,7 +222,9 @@ impl Form {
         // What is done is done on that day only, and all days have one colour
         if (Draft { line: Line { done: if checked { was.line.done } else { d.line.done }, ..d.line.clone() }, color: was.color, ..d.clone() }) == *was { return None }
         let usable = if self.moved() { [true, false, false] } else { [d.line.repeat == was.line.repeat, true, true] };
-        let first = usable.iter().position(|u| *u).unwrap_or(0);
+        // A look is meant for all of them
+        let look = d.more.style != was.more.style && (Draft { more: More { style: was.more.style, ..d.more.clone() }, color: was.color, ..d.clone() }) == *was;
+        let first = if look && usable[2] { 2 } else { usable.iter().position(|u| *u).unwrap_or(0) };
         Some((self.chosen.filter(|c| usable[*c]).unwrap_or(first), usable))
     }
 
@@ -342,7 +364,7 @@ impl Form {
     pub fn press(&mut self, what: Do) {
         let before = self.now.clone();
         // The buttons show what was read, so they work with it
-        if !matches!(what, Do::Read | Do::More | Do::Scope(_) | Do::Remove | Do::Cancel | Do::Nothing | Do::Turn(_) | Do::Save | Do::Close | Do::Open) { self.take() }
+        if !matches!(what, Do::Read | Do::More | Do::Scope(_) | Do::Remove | Do::Cancel | Do::Nothing | Do::Turn(_) | Do::Save | Do::Close | Do::Open | Do::Pick(_) | Do::Decor) { self.take() }
         let taken = self.now.clone();
         match what {
             Do::Kind(k) => if Sort::of(&self.now.line) != k {
@@ -357,7 +379,7 @@ impl Form {
                 None => self.literal = !self.literal,
             },
             Do::More => { self.more = !self.more; self.list = None }
-            Do::Color(c) => self.now.color = c,
+            Do::Form(_) | Do::Ink(_) | Do::Back(_) | Do::Bold | Do::Strike | Do::Size(_) | Do::Recent(_) => self.now.more.style = restyle(self.now.more.style, what, &self.recent),
             Do::Sign(s) => { let m = &mut self.now.more; m.sign = if m.sign == Some(s) { None } else { Some(s) } }
             Do::Scope(i) => self.chosen = Some(i),
             Do::Remove => (self.removing, self.list) = (true, None),
@@ -392,7 +414,7 @@ impl Form {
             Do::Remind(m) => { let all = &mut self.now.line.remind; if let Some(i) = all.iter().position(|k| *k == m) { all.remove(i); } else if all.len() < REMINDERS { all.push(m); all.sort() } }
             Do::AddRemind => if let Some(m) = self.new_reminder() { self.now.line.remind.push(m); self.now.line.remind.sort() },
             Do::Unit(u) => self.unit = u,
-            Do::Close | Do::Row(_) | Do::Check(_) | Do::Open | Do::RemoveScope(_) | Do::Save | Do::Nothing => {}
+            Do::Close | Do::Row(_) | Do::Check(_) | Do::Open | Do::RemoveScope(_) | Do::Save | Do::Nothing | Do::Pick(_) | Do::Decor | Do::Wash(_) | Do::PickWash | Do::Part(_) | Do::Every(_) | Do::Sticker(_) | Do::Emoji => {}
         }
         // Something was chosen, so the title cannot go back to what it was
         if self.now != taken && self.now != before { self.before = None }
@@ -422,8 +444,8 @@ pub enum At { Day(Date, usize), Span(usize) }
 /// Shows an entry in the calendar before it is stored. `was` = the one that is changed; of a rule only that day is shown.
 pub fn preview(c: &mut Content, was: Option<At>, new: bool, d: &Draft) {
     let kind = d.line.done.map_or(Kind::Event, |done| Kind::Todo { done });
-    let item = Item { title: d.line.title.clone(), time: d.line.time, kind, color: d.color, sign: d.more.sign, note: d.more.note().into() };
-    let span = d.line.span.map(|(a, b)| { let mut s = Span::new(&d.line.title, a, b, d.color); (s.time, s.kind, s.sign) = (d.line.time, kind, d.more.sign); s });
+    let item = Item { title: d.line.title.clone(), time: d.line.time, kind, color: d.color, style: d.more.style, sign: d.more.sign, late: 0, note: d.more.note().into() };
+    let span = d.line.span.map(|(a, b)| { let mut s = Span::new(&d.line.title, a, b, d.color); (s.time, s.kind, s.sign, s.style) = (d.line.time, kind, d.more.sign, d.more.style); s });
     match (was, &span) {
         (Some(At::Span(n)), Some(s)) if n < c.spans.len() => { c.spans[n] = s.clone(); return }
         (Some(At::Day(day, n)), None) if day == d.date && let Some(i) = c.items.get_mut(&day).and_then(|l| l.get_mut(n)) => { *i = item; return }

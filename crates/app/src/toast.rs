@@ -19,7 +19,8 @@ static ANSWERS: Mutex<Vec<(u32, String)>> = Mutex::new(Vec::new());
 const KEPT: usize = 40;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Answer { Open, Later, Done }
+pub enum Answer { Open, /// After the time that was chosen for it.
+    Later, Hour, Tomorrow, Done }
 
 struct Shown { number: u32, about: Option<Key>, title: String, toast: ToastNotification }
 pub struct Toasts {
@@ -56,15 +57,15 @@ impl Toasts {
         Ok(n)
     }
 
-    /// `about` = the entry, which gets a button to be reminded again. `todo` adds one to check it off. `quiet` = without a sound.
+    /// `about` = the entry, which gets a button to be reminded again. A `todo` can be checked off, or put off. `quiet` = without a sound.
     pub fn show(&self, title: &str, text: &str, about: Option<Key>, todo: bool, quiet: bool, draw: impl FnOnce(&std::path::Path) -> Result<()>) -> Result<()> {
         let notifier = self.notifier(draw)?;
-        let later = if about.is_some() { "<action content=\"다시 알림\" arguments=\"later\"/>" } else { "" };
-        let end = if todo { "<action content=\"완료\" arguments=\"done\"/>" } else { "<action content=\"확인\" arguments=\"dismiss\" activationType=\"system\"/>" };
+        let button = |name: &str, does: &str| format!("<action content=\"{name}\" arguments=\"{does}\"/>");
+        let actions = if todo { button("완료", "done") + &button("1시간 뒤", "hour") + &button("내일", "tomorrow") } else { (if about.is_some() { button("다시 알림", "later") } else { String::new() }) + "<action content=\"확인\" arguments=\"dismiss\" activationType=\"system\"/>" };
         let sound = if quiet { "<audio silent=\"true\"/>" } else { "" };
         // Reminders stay on the screen until they are answered
         let xml = XmlDocument::new()?;
-        xml.LoadXml(&HSTRING::from(format!("<toast launch=\"open\" scenario=\"reminder\"><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual><actions>{later}{end}</actions>{sound}</toast>", escape(title), escape(text))))?;
+        xml.LoadXml(&HSTRING::from(format!("<toast launch=\"open\" scenario=\"reminder\"><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual><actions>{actions}</actions>{sound}</toast>", escape(title), escape(text))))?;
         let toast = ToastNotification::CreateToastNotification(&xml)?;
         let number = self.count.get() + 1;
         self.count.set(number);
@@ -89,7 +90,7 @@ impl Toasts {
         let mut shown = self.shown.borrow_mut();
         all.into_iter().filter_map(|(number, words)| {
             let at = shown.iter().position(|s| s.number == number)?;
-            Some((shown.remove(at).about, match words.as_str() { "later" => Answer::Later, "done" => Answer::Done, _ => Answer::Open }))
+            Some((shown.remove(at).about, match words.as_str() { "later" => Answer::Later, "hour" => Answer::Hour, "tomorrow" => Answer::Tomorrow, "done" => Answer::Done, _ => Answer::Open }))
         }).collect()
     }
     /// Entries of the notifications that can still be answered.

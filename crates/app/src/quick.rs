@@ -98,8 +98,7 @@ impl Quick {
         chosen.sort_by_key(|i| (apart(&there[*i]).is_none(), *i));
         chosen.truncate(QUICK_LINES);
         chosen.sort();
-        let theme = app.shade().theme();
-        let lines: Vec<panel::Entry> = chosen.iter().map(|i| { let e = &there[*i]; panel::Entry { note: apart(e).map_or(String::new(), |n| if n == 0 { "같은 시각".into() } else { format!("{n}분 차이") }), ..listed(e, date, &theme) } }).collect();
+        let lines: Vec<panel::Entry> = chosen.iter().map(|i| { let e = &there[*i]; panel::Entry { note: apart(e).map_or(String::new(), |n| if n == 0 { "같은 시각".into() } else { format!("{n}분 차이") }), ..listed(e, date) } }).collect();
         let scale = self.scale.get();
         let (p, h) = panel::quick(scale, &app.fonts, app.shade(), &read, &colors, &lines, there.len() - lines.len(), app.veiled());
         self.field.place(p.field);

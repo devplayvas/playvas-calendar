@@ -29,7 +29,7 @@ impl Scope {
 }
 
 /// Rows that one action changes.
-pub(crate) struct Work<'a> { pub(crate) store: &'a Store, pub(crate) rows: Vec<(Option<Row>, Row)>, keys: Vec<(Key, Key)>, pub(crate) todos: Vec<(Option<Todo>, Todo)>,
+pub(crate) struct Work<'a> { pub(crate) store: &'a Store, pub(crate) rows: Vec<(Option<Row>, Row)>, keys: Vec<(Key, Key)>, pub(crate) todos: Vec<(Option<Todo>, Todo)>, pub(crate) decor: Vec<(Option<Day>, Day)>,
     /// New rows that go straight to the trash.
     trash: Vec<String> }
 /// Takes over what differs between `was` and `now`, as far as it is still the same as in `like`.
@@ -38,6 +38,7 @@ fn revise(m: &mut More, was: &More, now: &More, like: Option<&More>) {
     if now.link != was.link && like.is_none_or(|k| m.link == k.link) { m.link = now.link.clone() }
     if now.memo != was.memo && like.is_none_or(|k| m.memo == k.memo) { m.memo = now.memo.clone() }
     if now.sign != was.sign && like.is_none_or(|k| m.sign == k.sign) { m.sign = now.sign }
+    if now.style != was.style && like.is_none_or(|k| m.style == k.style) { m.style = now.style }
 }
 type Clocks = (Option<(u8, u8)>, Option<(u8, u8)>);
 /// The same for the time, given as beginning and end. They belong together: a day that begins as the others do but ends at another time
@@ -261,16 +262,19 @@ impl Work<'_> {
     }
 }
 
+fn first(all: &[Entry]) -> Option<(Date, Date)> { all.iter().map(|e| e.date).min().map(|d| (d, d)) }
+
 impl Store {
     /// Runs one action. `days` = the day to look at after undo and after redo.
     pub(crate) fn act(&mut self, days: impl Into<Option<(Date, Date)>>, f: impl FnOnce(&mut Work) -> Result<()>) -> Result<bool> {
-        let mut work = Work { store: self, rows: Vec::new(), keys: Vec::new(), todos: Vec::new(), trash: Vec::new() };
+        let mut work = Work { store: self, rows: Vec::new(), keys: Vec::new(), todos: Vec::new(), decor: Vec::new(), trash: Vec::new() };
         f(&mut work)?;
-        let Work { mut rows, mut keys, mut todos, trash, .. } = work;
+        let Work { mut rows, mut keys, mut todos, mut decor, trash, .. } = work;
         keys.retain(|(a, b)| a != b);
         rows.retain(|(before, after)| before.as_ref() != Some(after) && !(before.is_none() && matches!(after.state, State::Deleted | State::Gone) && !trash.contains(&after.id)));
         todos.retain(|(before, after)| before.as_ref() != Some(after));
-        self.apply(Change { rows, todos, days: days.into(), keys })
+        decor.retain(|(before, after)| before.as_ref() != Some(after) && !(before.is_none() && after.decor.is_empty()));
+        self.apply(Change { rows, todos, decor, days: days.into(), keys })
     }
 
     /// Applies the edited text of a day. `base` = the entries as they were when editing began.
@@ -347,9 +351,35 @@ impl Store {
             w.put(r)
         })
     }
-    /// All days of a repeating entry have one colour.
-    pub fn set_color(&mut self, e: &Entry, color: u8) -> Result<bool> {
-        self.act((e.date, e.date), |w| w.paint(&e.id, color))
+    /// All days of a repeating entry have one colour. It takes the place of one that was chosen for the look.
+    pub fn set_color(&mut self, e: &Entry, color: u8) -> Result<bool> { self.color_all(std::slice::from_ref(e), color) }
+    /// The same for several entries, as one action.
+    pub fn color_all(&mut self, all: &[Entry], color: u8) -> Result<bool> {
+        self.act(first(all), |w| {
+            for e in all {
+                w.paint(&e.id, color)?;
+                if let Some(r) = w.live(&e.id)? { for mut r in w.own(&e.id)?.into_iter().chain([r]) { r.more.style.back = None; w.put(r)? } }
+            }
+            Ok(())
+        })
+    }
+    /// Changes the look of entries. Of a repeating one all days that look alike change with it.
+    pub fn style_all(&mut self, all: &[Entry], f: impl Fn(&Entry) -> Style) -> Result<bool> {
+        self.act(first(all), |w| {
+            for e in all {
+                let (was, now) = (e.more.style, f(e));
+                let Some(r) = w.live(&e.id)? else { continue };
+                for mut r in w.own(&e.id)?.into_iter().chain([r]) {
+                    // A day that was removed stays as it is in the trash
+                    if r.state != State::Live { continue }
+                    if r.more.style == was || r.of.as_ref().map(|o| o.1) == e.origin { r.more.style = now; w.put(r)? }
+                }
+            }
+            Ok(())
+        })
+    }
+    pub fn remove_all(&mut self, all: &[Entry]) -> Result<bool> {
+        self.act(first(all), |w| { for e in all { w.remove(e, Scope::This)? } Ok(()) })
     }
     /// Counts down to an entry, or no longer. This is for all days of a repeating entry.
     pub fn set_dday(&mut self, e: &Entry, on: bool) -> Result<bool> {

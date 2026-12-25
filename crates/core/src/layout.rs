@@ -6,7 +6,7 @@
 //! - When space runs out the least important detail goes first: place or memo, number of the week, lunar date, solar term, time, title (colour dots).
 //! - Red dates (Saturdays, Sundays, holidays) stay at the smallest size.
 //! - Text is measured and only placed where it fits. No line is cut in half.
-use crate::{date::{Date, weeks_in_month}, duty::Duty, more::Sign};
+use crate::{date::{Date, weeks_in_month}, duty::Duty, more::Sign, style::{Form, Style, Wash, Worn}};
 use std::collections::{HashMap, HashSet};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -37,7 +37,9 @@ pub enum Ink { Normal, Sub, Red, Blue, Accent, /// Words of the accent next to a
     Note, OnAccent, OnRed, White, /// What carries white text.
     Palette(u8), /// A dot or a mark in front of a title, in a colour that suits the sheet.
     Mark(u8), /// Mark of a duty, in a colour of the palette.
-    Duty(u8), /// The same in every theme.
+    Duty(u8), /// A mark in a colour of the user.
+    Own(u32), /// Text in a colour of the user, on a day that may have a colour as well. Its lightness follows what is below it.
+    Free(u32, Option<Wash>), /// The same in every theme.
     Rgb(u32) }
 /// Colour of a whole day on the sheet.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -47,25 +49,32 @@ pub enum Icon { Prev, Next, Search, Sync, Lock, Unlock, Settings, More, Close, /
     Screen, Date, Entries, Duties, Controls, Data, About, /// What was read in a line.
     Add, Clock, Bell, Repeat, Flag, /// The details of an entry, and the trash.
     Link, Memo, Trash, Restore, /// The sheet of sticky paper.
-    Sticker }
+    Sticker, /// Colours and a sticker for a day.
+    Palette, Smile }
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Shape {
     /// The one sheet everything lies on.
     Sheet { rect: Rect },
     Tint { rect: Rect, tone: Tone },
+    /// The colour of a day that the user chose.
+    Wash { rect: Rect, wash: Wash, faded: bool },
+    /// The sticker of a day, or one that can be chosen. `faint` = behind the text.
+    Sticker { rect: Rect, text: String, faint: bool },
     /// A thin line between days or weeks.
     Rule { rect: Rect },
     /// Mark around the number of today, in the way of the theme.
     Today { rect: Rect, ink: Ink },
     Fill { rect: Rect, ink: Ink, radius: f32, faded: bool },
     /// Light colour behind the title of an entry for the whole day.
-    Band { rect: Rect, color: u8, faded: bool },
+    Band { rect: Rect, ink: Ink, faded: bool },
+    /// Colour of the user behind a title, or behind the `whole` line of it.
+    Paper { rect: Rect, color: u32, faded: bool, whole: bool },
     /// An entry over several days. `open` = it goes on before or after this week.
-    Bar { rect: Rect, color: u8, faded: bool, open: (bool, bool) },
+    Bar { rect: Rect, color: u32, faded: bool, open: (bool, bool) },
     Text { rect: Rect, text: String, px: f32, weight: Weight, ink: Ink, faded: bool, strike: bool },
-    /// `on_bar` = on the colour of an entry over several days.
-    Check { rect: Rect, done: bool, faded: bool, on_bar: bool },
+    /// `on` = colour of the text next to it, when it lies on a colour.
+    Check { rect: Rect, done: bool, faded: bool, on: Option<u32> },
     /// Stands for a title that is hidden.
     Veil { rect: Rect, faded: bool },
     /// The picture of an entry in front of its title.
@@ -101,24 +110,29 @@ pub enum Moon { Off, /// The first and the fifteenth of a lunar month, and today
     Main, All }
 
 #[derive(Clone, Debug, Default)]
-pub struct DayInfo { pub holiday: Option<String>, pub term: Option<String>, pub lunar: Option<String>, pub duty: Option<Duty> }
+pub struct DayInfo { pub holiday: Option<String>, pub term: Option<String>, pub lunar: Option<String>, pub duty: Option<Duty>, pub wash: Option<Wash>, pub sticker: String }
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum Kind { #[default] Event, Todo { done: bool } }
 #[derive(Clone, Debug, Default)]
 pub struct Item { pub title: String, /// (hour, minute)
-    pub time: Option<(u8, u8)>, pub kind: Kind, pub color: u8, pub sign: Option<Sign>,
+    pub time: Option<(u8, u8)>, pub kind: Kind, pub color: u8, pub style: Style, pub sign: Option<Sign>,
+    /// Days since it was to be done, on the day of today.
+    pub late: i32,
     /// Place or memo, written below the title where a line is left.
     pub note: String }
 impl Item {
+    /// Its text begins with nothing in front of it.
+    pub(crate) fn bare(&self) -> bool { self.kind == Kind::Event && self.style.worn(self.color) == Worn::Plain }
     /// What is done needs no line for its place.
     fn notes(&self) -> bool { !self.note.is_empty() && self.kind != Kind::Todo { done: true } }
 }
 /// An entry that covers several days.
 #[derive(Clone, Debug)]
-pub struct Span { pub title: String, pub(crate) from: Date, pub(crate) to: Date, pub time: Option<(u8, u8)>, pub kind: Kind, pub color: u8, pub sign: Option<Sign> }
+pub struct Span { pub title: String, pub(crate) from: Date, pub(crate) to: Date, pub time: Option<(u8, u8)>, pub kind: Kind, pub color: u8, pub style: Style, pub sign: Option<Sign> }
 impl Span {
+    pub(crate) fn bare(&self) -> bool { self.kind == Kind::Event && self.style.worn(self.color) == Worn::Plain }
     /// Start and end may be given in either order.
-    pub fn new(title: &str, a: Date, b: Date, color: u8) -> Span { Span { title: title.into(), from: a.min(b), to: a.max(b), time: None, kind: Kind::Event, color, sign: None } }
+    pub fn new(title: &str, a: Date, b: Date, color: u8) -> Span { Span { title: title.into(), from: a.min(b), to: a.max(b), time: None, kind: Kind::Event, color, style: Style::default(), sign: None } }
     pub fn covers(&self, d: Date) -> bool { self.from <= d && d <= self.to }
 }
 
@@ -231,6 +245,12 @@ impl Layout {
     pub fn mark(&mut self, d: Date, scale: f32) {
         for p in self.days.iter().chain(&self.agenda).filter(|p| p.date == d) { self.shapes.push(outline(p.rect, scale)) }
     }
+    /// Frames entries that were picked.
+    pub fn pick(&mut self, on: impl Fn(Hit) -> bool, scale: f32) {
+        let by = (2.0 * scale).round();
+        let rects: Vec<Rect> = self.hits.iter().filter(|h| on(h.1)).map(|(r, _)| Rect { x: r.x - by, w: r.w + by * 2.0, ..*r }).collect();
+        self.shapes.extend(rects.into_iter().map(|r| outline(r, scale)));
+    }
     /// Where a button is, also when it is not drawn.
     pub fn button(&self, h: Hit) -> Option<Rect> { self.hits.iter().find(|b| b.1 == h).map(|b| b.0) }
     /// Leaves out the buttons that are only needed with the mouse. The lock stays while it is closed.
@@ -269,7 +289,7 @@ impl Layout {
         let mut r = Rect { x: (p.x + 5.0 * s).round(), y: p.y, w, h };
         // Below everything that stands there
         while let Some(end) = self.shapes.iter().filter_map(|k| match k {
-            Shape::Text { rect, .. } | Shape::Fill { rect, .. } | Shape::Today { rect, .. } | Shape::Band { rect, .. } | Shape::Bar { rect, .. } if rect.x < r.right() && r.x < rect.right() && rect.y < r.bottom() && r.y < rect.bottom() => Some(rect.bottom()), _ => None,
+            Shape::Text { rect, .. } | Shape::Fill { rect, .. } | Shape::Today { rect, .. } | Shape::Band { rect, .. } | Shape::Paper { rect, .. } | Shape::Sticker { rect, .. } | Shape::Bar { rect, .. } if rect.x < r.right() && r.x < rect.right() && rect.y < r.bottom() && r.y < rect.bottom() => Some(rect.bottom()), _ => None,
         }).reduce(f32::max) { r.y = (end + 2.0 * s).ceil() }
         if r.right() > p.right() - 3.0 * s || r.bottom() > p.bottom() - 3.0 * s { return }
         self.shapes.push(Shape::Outline { rect: r, ink: Ink::Accent, line: s.max(1.0), radius: 4.0 * s });
@@ -282,7 +302,7 @@ impl Layout {
         self.days.iter().any(|p| p.date == d && (p.hidden > 0 || (self.detail == Detail::Dots && (p.shown > 0 || c.info.get(&d).is_some_and(|i| i.holiday.is_some())))))
     }
     /// Adds an entry that is being dragged: a label next to the mouse and a frame around the days it would cover.
-    pub fn carry(&mut self, f: Frame, m: &dyn Measure, title: &str, color: u8, at: (f32, f32), to: Option<(Date, Date)>) {
+    pub fn carry(&mut self, f: Frame, m: &dyn Measure, title: &str, (back, ink): (u32, u32), at: (f32, f32), to: Option<(Date, Date)>) {
         let s = f.scale;
         if let Some((from, to)) = to {
             for d in self.days.iter().chain(&self.agenda).filter(|d| d.date >= from && d.date <= to) { self.shapes.push(outline(d.rect, s)) }
@@ -295,8 +315,8 @@ impl Layout {
         let below = at.1 + 14.0 * s;
         let y = if below + tall <= h { below } else { at.1 - tall - 4.0 * s };
         let rect = Rect { x: (at.0 + 8.0 * s).clamp(0.0, w - wide).round(), y: y.clamp(0.0, h - tall).round(), w: wide, h: tall };
-        self.shapes.push(Shape::Fill { rect, ink: Ink::Palette(color), radius: 3.0 * s, faded: false });
-        self.shapes.push(Shape::Text { rect: Rect { x: rect.x + inset, w: tw, ..rect }, text, px, weight: Weight::SemiBold, ink: Ink::White, faded: false, strike: false });
+        self.shapes.push(Shape::Fill { rect, ink: Ink::Rgb(back), radius: 3.0 * s, faded: false });
+        self.shapes.push(Shape::Text { rect: Rect { x: rect.x + inset, w: tw, ..rect }, text, px, weight: Weight::SemiBold, ink: Ink::Rgb(ink), faded: false, strike: false });
     }
 }
 
@@ -661,12 +681,15 @@ fn week(pen: &mut Pen, c: &Content, o: &Options, start: Date, cells: &[Rect], ca
     let outside = |d: Date| d.month() != c.month || d.ymd().0 != c.year;
     let faded = |d: Date| outside(d) || (o.dim_past && d < c.today);
     let ink_of = |d: Date| day_ink(d, info(d).holiday.is_some(), o);
+    let line = s.floor().max(1.0);
     for (i, rect) in cells.iter().enumerate() {
         let d = start.add(i as i32);
+        // It takes the place of the other colours of a day
+        if let Some(wash) = info(d).wash { pen.out.push(Shape::Wash { rect: Rect { x: rect.x + line, y: rect.y + line, w: rect.w - line * 2.0, h: rect.h - line * 2.0 }, wash, faded: faded(d) }); continue }
         let tone = if info(d).holiday.is_some() { Some(Tone::Holiday) } else if d == c.today && matches!(o.look.today, Today::Block | Today::Ring) { Some(Tone::Today) } else if outside(d) { Some(Tone::Outside) } else { None };
         if let Some(tone) = tone { pen.out.push(Shape::Tint { rect: *rect, tone }) }
     }
-    let line = s.floor().max(1.0);
+    let behind = pen.out.len();
     let side = if o.look.columns { 0.0 } else { z.pad };
     pen.out.push(Shape::Rule { rect: Rect { x: side, y: cells[0].y, w: cells[6].right() - side * 2.0, h: line } });
     if o.look.columns { for r in &cells[1..] { pen.out.push(Shape::Rule { rect: Rect { x: r.x, y: r.y + line, w: line, h: r.h - line } }) } }
@@ -690,8 +713,8 @@ fn week(pen: &mut Pen, c: &Content, o: &Options, start: Date, cells: &[Rect], ca
                 pen.out.push(Shape::Today { rect: Rect { x: r.x + (r.w - bw) / 2.0, y: ny, w: bw, h: nh }, ink: mark });
             }
             pen.text(nx, ny, nh, &label, z.num, Weight::Day, ink, faded(d));
-            let colors: Vec<u8> = spans.iter().filter(|p| p.1.covers(d)).map(|p| p.1.color)
-                .chain(c.items.get(&d).into_iter().flat_map(|l| in_order(l)).map(|e| e.1.color)).collect();
+            let colors: Vec<Ink> = spans.iter().filter(|p| p.1.covers(d)).map(|p| dot(&p.1.style, p.1.color))
+                .chain(c.items.get(&d).into_iter().flat_map(|l| in_order(l)).map(|e| dot(&e.1.style, e.1.color))).collect();
             let dot = (5.0 * s).round();
             let step = dot + (2.0 * s).round();
             if let Some(k) = &info(d).duty {
@@ -701,11 +724,12 @@ fn week(pen: &mut Pen, c: &Content, o: &Options, start: Date, cells: &[Rect], ca
             let shown = colors.len().min(3).min((r.w / step) as usize);
             let mut x = (r.x + (r.w - (shown as f32 * step - (step - dot))) / 2.0).round();
             for k in &colors[..shown] {
-                pen.out.push(Shape::Fill { rect: Rect { x, y: ny + nh + 1.0 * s, w: dot, h: dot }, ink: Ink::Mark(*k), radius: dot / 2.0, faded: faded(d) });
+                pen.out.push(Shape::Fill { rect: Rect { x, y: ny + nh + 1.0 * s, w: dot, h: dot }, ink: *k, radius: dot / 2.0, faded: faded(d) });
                 x += step;
             }
             days.push(Placed { date: d, rect: *r, shown, hidden: colors.len() - shown, notes: 0 });
         }
+        stick(pen, start, cells, info, behind, s);
         return;
     }
 
@@ -754,7 +778,8 @@ fn week(pen: &mut Pen, c: &Content, o: &Options, start: Date, cells: &[Rect], ca
         let x = cells[a].x + edge;
         let rect = Rect { x, y: cells[a].y + top + lane as f32 * z.line + s.round(), w: cells[b].right() - edge - x, h: z.line - (2.0 * s).round() };
         let done = p.kind == Kind::Todo { done: true };
-        pen.out.push(Shape::Bar { rect, color: p.color, faded: done || (o.dim_past && p.to < c.today), open: (p.from < start, p.to > end) });
+        let (back, ink) = p.style.solid(p.color);
+        pen.out.push(Shape::Bar { rect, color: back, faded: done || (o.dim_past && p.to < c.today), open: (p.from < start, p.to > end) });
         let inset = z.pad - edge + 2.0 * s;
         // Every day of the bar can be taken, and the ends where it really begins and ends
         for i in a..=b { pen.hits.push((Rect { x: cells[i].x, w: cells[i].w, ..rect }, Hit::Span(start.add(i as i32), n))) }
@@ -764,16 +789,17 @@ fn week(pen: &mut Pen, c: &Content, o: &Options, start: Date, cells: &[Rect], ca
         let mut at = x + inset;
         if let Kind::Todo { done } = p.kind {
             let k = (z.small * 0.92).round();
-            pen.out.push(Shape::Check { rect: Rect { x: at.round(), y: rect.y + ((rect.h - k) / 2.0).round(), w: k, h: k }, done, faded: false, on_bar: true });
+            pen.out.push(Shape::Check { rect: Rect { x: at.round(), y: rect.y + ((rect.h - k) / 2.0).round(), w: k, h: k }, done, faded: false, on: Some(ink) });
             pen.hits.push((Rect { x: x + grip, w: at + k + 3.0 * s - x - grip, ..rect }, Hit::SpanCheck(start.add(a as i32), n)));
             at = at.round() + k + (4.0 * s).round();
         }
         if let (Some((hour, minute)), true) = (p.time, detail == Detail::Full) {
-            at += pen.text(at, rect.y, rect.h, &format!("{hour:02}:{minute:02}"), z.small, Weight::Regular, Ink::White, false) + 5.0 * s;
+            at += pen.text(at, rect.y, rect.h, &format!("{hour:02}:{minute:02}"), z.small, Weight::Regular, Ink::Rgb(ink), false) + 5.0 * s;
         }
-        at += sign(pen, p.sign, at, &rect, cells[a].w, z.small, Ink::White, false, z);
-        if !pen.veil && let Some((text, w)) = fit(pen.m, &p.title, z.small, Weight::SemiBold, rect.right() - inset - at) {
-            pen.out.push(Shape::Text { rect: Rect { x: at, y: rect.y, w, h: rect.h }, text, px: z.small, weight: Weight::SemiBold, ink: Ink::White, faded: false, strike: done });
+        at += sign(pen, p.sign, at, &rect, cells[a].w, z.small, Ink::Rgb(ink), false, z);
+        let (px, weight) = (sized(z.small, &p.style, rect.h, s), p.style.weight(Weight::SemiBold));
+        if !pen.veil && let Some((text, w)) = fit(pen.m, &p.title, px, weight, rect.right() - inset - at) {
+            pen.out.push(Shape::Text { rect: Rect { x: at, y: rect.y, w, h: rect.h }, text, px, weight, ink: Ink::Rgb(ink), faded: false, strike: done || p.style.strike });
         }
     }
     for i in 0..7 {
@@ -793,7 +819,7 @@ fn week(pen: &mut Pen, c: &Content, o: &Options, start: Date, cells: &[Rect], ca
             let Some(&lane) = free.get(at) else { hidden[i] += 1; continue };
             at += 1;
             let row = Rect { x: r.x + z.pad, y: r.y + top + lane as f32 * z.line, w: r.w - z.pad * 2.0, h: z.line };
-            item(pen, e, (Hit::Item(d, n), Hit::Check(d, n)), row, When::Day { time: detail == Detail::Full, w: r.w }, faded(d), z);
+            item(pen, e, (Hit::Item(d, n), Hit::Check(d, n)), row, When::Day { time: detail == Detail::Full, w: r.w }, faded(d), info(d).wash, z);
             shown[i] += 1;
             if e.notes() && spare > 0 && free.get(at) == Some(&(lane + 1)) {
                 at += 1;
@@ -865,6 +891,66 @@ fn week(pen: &mut Pen, c: &Content, o: &Options, start: Date, cells: &[Rect], ca
         }
         days.push(Placed { date: d, rect: r, shown: shown[i], hidden: hidden[i], notes });
     }
+    stick(pen, start, cells, info, behind, s);
+}
+
+/// Puts the stickers into the lower right corners of the days. One that has no room for itself goes behind the text, to the place `behind`.
+fn stick<'a>(pen: &mut Pen, start: Date, cells: &[Rect], info: impl Fn(Date) -> &'a DayInfo, behind: usize, s: f32) {
+    for (i, r) in cells.iter().enumerate() {
+        let text = &info(start.add(i as i32)).sticker;
+        if text.is_empty() { continue }
+        let full = (r.h * 0.36).min(r.w * 0.3).min(34.0 * s).max(11.0 * s).min(r.w).min(r.h).floor();
+        // Few sizes, as each one has to be drawn while the window is resized
+        let full = if full % 2.0 > 0.0 && full - 1.0 >= 11.0 * s { full - 1.0 } else { full };
+        let (right, bottom) = ((5.0 * s).min((r.w - full) / 2.0).floor(), (3.0 * s).min((r.h - full) / 2.0).floor());
+        let at = |k: f32| Rect { x: r.right() - right - k, y: r.bottom() - bottom - k, w: k, h: k };
+        let taken: Vec<Rect> = pen.out[behind..].iter().filter_map(|p| match p {
+            Shape::Text { rect, .. } | Shape::Veil { rect, .. } | Shape::Bar { rect, .. } | Shape::Paper { rect, .. } | Shape::Band { rect, .. } | Shape::Check { rect, .. } | Shape::Fill { rect, .. } | Shape::Today { rect, .. } | Shape::Sign { rect, .. } => Some(*rect), _ => None,
+        }).filter(|p| p.x < r.right() && p.right() > r.x && p.y < r.bottom() && p.bottom() > r.y).collect();
+        let free = |k: f32| { let a = at(k); !taken.iter().any(|p| p.x < a.right() && p.right() > a.x && p.y < a.bottom() && p.bottom() > a.y) };
+        let (mut k, least) = (full, (full * 0.6).max(11.0 * s));
+        while k >= least && !free(k) { k -= 1.0 }
+        if k >= least || free(full) { pen.out.push(Shape::Sticker { rect: at(k), text: text.clone(), faint: false }) } else { pen.out.insert(behind, Shape::Sticker { rect: at(full), text: text.clone(), faint: true }) }
+    }
+}
+/// A mark or a dot in the colour of an entry.
+pub(crate) fn dot(style: &Style, color: u8) -> Ink { style.back.map_or(Ink::Mark(color), Ink::Own) }
+/// Text size of a title in a line of the height `h`.
+fn sized(px: f32, style: &Style, h: f32, s: f32) -> f32 { (px * style.size.factor()).max(px.min(MIN_FONT * s)).min((h / 1.2).max(px)) }
+
+/// A title with everything that changes its look.
+pub(crate) struct Title<'a> { pub text: &'a str, pub color: u8, pub style: Style, pub done: bool, pub px: f32, /// Weight without a choice of the user.
+    pub usual: Weight, pub faded: bool, pub wash: Option<Wash>, pub veil: bool, pub s: f32, /// The line belongs to others as well, so that a colour stays behind the title.
+    pub alone: bool }
+impl Title<'_> {
+    /// Text colour of the whole line, when it lies on a colour.
+    pub fn on(&self) -> Option<u32> { match self.style.worn(self.color) { Worn::Full(_, ink) => Some(ink), _ => None } }
+    /// The colour of the whole line.
+    pub fn back(&self, out: &mut Vec<Shape>, rect: Rect) { if let Worn::Full(color, _) = self.style.worn(self.color) { out.push(Shape::Paper { rect, color, faded: self.faded || self.done, whole: true }) } }
+    /// Writes it from `x` to `right` and returns where it ends. `None` = there is no room.
+    pub fn write(&self, out: &mut Vec<Shape>, m: &dyn Measure, x: f32, right: f32, row: &Rect) -> Option<f32> {
+        let worn = self.style.worn(self.color);
+        let marker = matches!(worn, Worn::Marker(..)) || (self.alone && matches!(worn, Worn::Full(..)));
+        let side = if marker { (4.0 * self.s).round() } else { 0.0 };
+        let inset = if marker { self.s.round() } else { 0.0 };
+        let line = Rect { y: row.y + inset, h: row.h - inset * 2.0, ..*row };
+        let (px, weight) = (sized(self.px, &self.style, line.h, self.s), self.style.weight(self.usual));
+        // A size that has no room is given up, and then what is beside the text
+        let (small, usual) = (px.min(self.px), self.usual);
+        let ((text, w), px, weight, side) = [(px, weight, side), (small, usual, side), (small, usual, 0.0)].into_iter().find_map(|(px, k, side)| fit(m, self.text, px, k, right - x - side * 2.0).map(|t| (t, px, k, side)))?;
+        // A colour that was chosen keeps its strength, what is written on it does too
+        let (ink, faded) = match worn {
+            Worn::Marker(color, ink) | Worn::Full(color, ink) if marker => { out.push(Shape::Paper { rect: Rect { x: x.floor(), w: (x.fract() + w + side * 2.0).ceil(), ..line }, color, faded: self.faded || self.done, whole: matches!(worn, Worn::Full(..)) }); (Ink::Rgb(ink), false) }
+            Worn::Full(_, ink) => (Ink::Rgb(ink), false),
+            _ => (if self.done { Ink::Sub } else { self.style.ink.map_or(Ink::Normal, |c| Ink::Free(c, self.wash)) }, self.faded),
+        };
+        let x = x + side;
+        if self.veil {
+            let tall = (px * 0.62).round();
+            out.push(Shape::Veil { rect: Rect { x: (x + 1.0).round(), y: line.y + ((line.h - tall) / 2.0).round(), w: (w - 2.0).floor().max(1.0), h: tall }, faded: self.faded });
+        } else { out.push(Shape::Text { rect: Rect { x, w, ..line }, text, px, weight, ink, faded, strike: self.done || self.style.strike }) }
+        Some(x + w + side)
+    }
 }
 
 /// Colour of a duty along the lower edge of a day.
@@ -880,52 +966,61 @@ enum When { /// In a day. An entry without a time lies on its colour.
         w: f32 }, /// In the list, with the last day of an entry that goes on.
     List { time: bool, until: Option<String> } }
 
-/// One entry.
+/// One entry. Its title comes before the time and the picture.
 #[allow(clippy::too_many_arguments)]
-fn item(pen: &mut Pen, e: &Item, (whole, check): (Hit, Hit), row: Rect, when: When, faded: bool, z: &Size) {
-    let s = z.s;
-    let mut x = row.x;
-    let mut weight = Weight::Regular;
-    let mut strike = false;
+fn item(pen: &mut Pen, e: &Item, (whole, check): (Hit, Hit), row: Rect, when: When, faded: bool, wash: Option<Wash>, z: &Size) {
     pen.hits.push((row, whole));
-    if let Kind::Todo { .. } = e.kind { pen.hits.push((Rect { w: (z.body * 0.92 + 5.0 * s).round().min(row.w), ..row }, check)) }
-    match e.kind {
-        Kind::Event if e.time.is_none() && matches!(when, When::Day { .. }) => {
-            let out = (3.0 * s).round();
-            pen.out.push(Shape::Band { rect: Rect { x: row.x - out, y: row.y + s.round(), w: row.w + out * 2.0, h: row.h - s.round() * 2.0 }, color: e.color, faded });
-            x += 1.0 * s;
-            weight = Weight::SemiBold;
-        }
-        Kind::Event => {
-            let (bw, bh) = ((3.0 * s).round(), (z.body * 1.05).round());
-            pen.out.push(Shape::Fill { rect: Rect { x, y: row.y + ((row.h - bh) / 2.0).round(), w: bw, h: bh }, ink: Ink::Mark(e.color), radius: 1.0 * s, faded });
-            x += bw + (5.0 * s).round();
-        }
-        Kind::Todo { done } => {
-            let k = (z.body * 0.92).round();
-            pen.out.push(Shape::Check { rect: Rect { x, y: row.y + ((row.h - k) / 2.0).round(), w: k, h: k }, done, faded, on_bar: false });
-            x += k + (5.0 * s).round();
-            strike = done;
-        }
-    }
-    let listed = matches!(when, When::List { .. });
-    let (time, until, wide) = match when { When::Day { time, w } => (time, None, w), When::List { time, until } => (time, until, row.w) };
-    let before = e.time.map(|(h, m)| format!("{h:02}:{m:02}")).or(until).filter(|_| time);
-    if let Some(t) = before { x += pen.text(x, row.y, row.h, &t, z.small, Weight::Regular, Ink::Sub, faded) + 5.0 * s }
-    let ink = if strike { Ink::Sub } else { Ink::Normal };
-    x += sign(pen, e.sign, x, &row, wide, z.body, ink, faded, z);
-    // Within the colour behind it
-    let inset = if weight == Weight::SemiBold { s.round() } else { 0.0 };
-    if let Some((text, w)) = fit(pen.m, &e.title, z.body, weight, row.right() - x) {
-        if pen.veil { pen.hide(x + 1.0, row.y, row.h, w - 2.0, z.body, faded); return }
-        pen.out.push(Shape::Text { rect: Rect { x, y: row.y + inset, w, h: row.h - inset * 2.0 }, text, px: z.body, weight, ink, faded, strike });
-        // In the list there is room behind the title
-        let x = x + w + 8.0 * s;
-        if listed && e.notes() && row.right() - x >= z.small * 4.0 && let Some((text, w)) = fit(pen.m, &e.note, z.small, Weight::Regular, row.right() - x) {
-            pen.out.push(Shape::Text { rect: Rect { x, w, ..row }, text, px: z.small, weight: Weight::Regular, ink: Ink::Sub, faded, strike: false });
-        }
+    if let Kind::Todo { .. } = e.kind { pen.hits.push((Rect { w: (z.body * 0.92 + 5.0 * z.s).round().min(row.w), ..row }, check)) }
+    let before = pen.out.len();
+    for (time, sign) in [(true, e.sign), (false, e.sign), (false, None)] {
+        pen.out.truncate(before);
+        if written(pen, e, row, &when, time, sign, faded, wash, z) { return }
     }
 }
+#[allow(clippy::too_many_arguments)]
+fn written(pen: &mut Pen, e: &Item, row: Rect, when: &When, clock: bool, picture: Option<Sign>, faded: bool, wash: Option<Wash>, z: &Size) -> bool {
+    let s = z.s;
+    let mut x = row.x;
+    let in_day = matches!(when, When::Day { .. });
+    let worn = e.style.worn(e.color);
+    let banded = worn == Worn::Usual && e.kind == Kind::Event && e.time.is_none() && e.late == 0 && in_day;
+    let title = Title { text: &e.title, color: e.color, style: e.style, done: e.kind == Kind::Todo { done: true }, px: z.body, usual: if banded { Weight::SemiBold } else { Weight::Regular }, faded, wash, veil: pen.veil, s, alone: false };
+    let on = title.on();
+    let out = if in_day { (3.0 * s).round() } else { 0.0 };
+    let around = Rect { x: row.x - out, y: row.y + s.round(), w: row.w + out * 2.0, h: row.h - s.round() * 2.0 };
+    // Within the colour behind it
+    let line = if banded || on.is_some() { Rect { y: row.y + s.round(), h: row.h - s.round() * 2.0, ..row } } else { row };
+    title.back(&mut pen.out, around);
+    if banded { pen.out.push(Shape::Band { rect: around, ink: dot(&e.style, e.color), faded }) }
+    // In the list there is no room beside the line
+    if banded || on.is_some() { x += if in_day { 1.0 } else { 4.0 } * s }
+    if let Kind::Todo { done } = e.kind {
+        let k = (z.body * 0.92).round();
+        pen.out.push(Shape::Check { rect: Rect { x, y: row.y + ((row.h - k) / 2.0).round(), w: k, h: k }, done, faded, on });
+        x += k + (5.0 * s).round();
+    }
+    let barred = match worn { Worn::Usual => e.kind == Kind::Event && !banded, Worn::Bar => e.kind == Kind::Event || e.style.form == Form::Bar, _ => false };
+    if barred {
+        let (bw, bh) = ((3.0 * s).round(), (z.body * 1.05).round());
+        pen.out.push(Shape::Fill { rect: Rect { x, y: row.y + ((row.h - bh) / 2.0).round(), w: bw, h: bh }, ink: dot(&e.style, e.color), radius: 1.0 * s, faded });
+        x += bw + (5.0 * s).round();
+    }
+    let (time, until, wide) = match when { When::Day { time, w } => (*time, None, *w), When::List { time, until } => (*time, until.clone(), row.w) };
+    let late = (e.late > 0).then(|| late(e.late));
+    let before = late.or(e.time.map(|(h, m)| format!("{h:02}:{m:02}"))).or(until).filter(|_| time && clock);
+    if let Some(t) = before { x += pen.text(x, line.y, line.h, &t, z.small, Weight::Regular, on.map_or(Ink::Sub, Ink::Rgb), faded && on.is_none()) + 5.0 * s }
+    x += sign(pen, picture, x, &line, wide, z.body, on.map_or(if title.done { Ink::Sub } else { Ink::Normal }, Ink::Rgb), faded, z);
+    let end = row.right() - if on.is_some() && !in_day { 4.0 * s } else { 0.0 };
+    // In the list there is room behind the title
+    let Some(x) = title.write(&mut pen.out, pen.m, x, end, &line) else { return false };
+    let x = x + 8.0 * s;
+    if !pen.veil && !in_day && e.notes() && end - x >= z.small * 4.0 && let Some((text, w)) = fit(pen.m, &e.note, z.small, Weight::Regular, end - x) {
+        pen.out.push(Shape::Text { rect: Rect { x, w, ..line }, text, px: z.small, weight: Weight::Regular, ink: on.map_or(Ink::Sub, Ink::Rgb), faded: faded && on.is_none(), strike: false });
+    }
+    true
+}
+/// `3일 지남`
+pub fn late(days: i32) -> String { format!("{days}일 지남") }
 
 /// The picture of an entry, where a day is wide enough for it. Returns the width it takes.
 #[allow(clippy::too_many_arguments)]
@@ -965,7 +1060,7 @@ fn agenda(pen: &mut Pen, c: &Content, o: &Options, area: Rect, z: &Size) -> Vec<
         type Line = (Item, Option<String>, (Hit, Hit));
         let mut lines: Vec<Line> = c.spans.iter().enumerate().filter(|(_, p)| p.covers(d)).map(|(n, p)| {
             let until = until(p.to, d);
-            (Item { title: p.title.clone(), time: p.time.filter(|_| p.from == d), kind: p.kind, color: p.color, sign: p.sign, note: String::new() }, until, (Hit::Span(d, n), Hit::SpanCheck(d, n)))
+            (Item { title: p.title.clone(), time: p.time.filter(|_| p.from == d), kind: p.kind, color: p.color, style: p.style, sign: p.sign, late: 0, note: String::new() }, until, (Hit::Span(d, n), Hit::SpanCheck(d, n)))
         }).collect();
         lines.extend(c.items.get(&d).into_iter().flatten().cloned().enumerate().map(|(n, e)| (e, None, (Hit::Item(d, n), Hit::Check(d, n)))));
         lines.sort_by_key(|l| l.0.kind == Kind::Todo { done: true });
@@ -1011,7 +1106,7 @@ fn agenda(pen: &mut Pen, c: &Content, o: &Options, area: Rect, z: &Size) -> Vec<
         for (i, (e, until, hits)) in lines.iter().take(shown).enumerate() {
             let last = i + extra + 1 == rows;
             let row = Rect { x, y: y + (i + extra) as f32 * z.line, w: max - if last { more_w } else { 0.0 }, h: z.line };
-            item(pen, e, *hits, row, When::List { time: row.w >= wide, until: until.clone() }, false, z);
+            item(pen, e, *hits, row, When::List { time: row.w >= wide, until: until.clone() }, false, None, z);
         }
         let used = rows as f32 * z.line;
         if hidden > 0 {

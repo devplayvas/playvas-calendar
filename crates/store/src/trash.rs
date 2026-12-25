@@ -51,10 +51,10 @@ impl Store {
     pub fn clear_trash(&mut self, all: bool) -> Result<()> { self.clear_trash_at(now(), all) }
     fn clear_trash_at(&mut self, now: i64, all: bool) -> Result<()> {
         let upto = if all { i64::MAX } else { now - KEPT * DAY };
-        const NOTHING: &str = "title = '', place = '', link = '', memo = '', remind = ''";
+        const NOTHING: &str = "title = '', place = '', link = '', memo = '', remind = '', style = ''";
         let t = self.db.transaction()?;
         t.execute(&format!("UPDATE entry SET {NOTHING}, deleted = CASE deleted WHEN 2 THEN 2 ELSE 3 END WHERE changed <= ?1 AND title <> '' AND deleted <> 0"), [upto])?;
-        t.execute("UPDATE todo SET title = '', deleted = 3 WHERE changed <= ?1 AND title <> '' AND deleted <> 0", [upto])?;
+        t.execute("UPDATE todo SET title = '', style = '', deleted = 3 WHERE changed <= ?1 AND title <> '' AND deleted <> 0", [upto])?;
         t.commit()
     }
 }

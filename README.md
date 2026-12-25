@@ -31,8 +31,10 @@ A free and open-source desktop calendar for Windows 10 and 11.
 | **Hidden titles** | `Ctrl+Alt+G` replaces titles with bars, in every window and in notifications. The calendar can also be left out of screenshots and shared screens |
 | **Shortcuts** | Can be changed or switched off. One that another program already uses is marked in the settings |
 | **Repeating entries** | The rules that fit the day are offered first, such as every third Wednesday. Daily, weekly, monthly, yearly and lunar rules, with public holidays kept, left out or moved to the next working day. A change applies to one day, to all later days, or to all |
+| **Looks** | An entry can have a text colour, a bar, a marker or a filled background in any colour, bold or struck-out text and one of three sizes. The last five looks are kept to be used again, and Ctrl selects several entries to change them together |
+| **Days with a colour and a sticker** | A day can have a background of adjustable strength and a sticker, on that day only, every month or every year. Red days keep their red number |
 | **Several days** | An entry with a last day is drawn as one bar across the days. Dragging over empty days creates one, dragging its ends changes the days |
-| **Reminders** | Any number of minutes, hours or days before. A Windows notification has buttons to be reminded again or to check off a to-do. Reminders missed while the computer was off are shown together afterwards |
+| **Reminders** | Any number of minutes, hours or days before. A Windows notification has buttons to be reminded again, and those of a to-do to check it off or to put it off by an hour or to the next day. To-dos of past days can also be shown on today until they are done. Reminders missed while the computer was off are shown together afterwards |
 | **Details** | A place, a link that opens in the browser, a memo, an end time and a symbol. A large calendar shows the place and the first line of the memo in the day |
 | **To-do sticker** | A sheet of paper on the desktop that is switched on and off, with its own place, size and one of six colours. It holds to-dos without a day and a memo, and lists the to-dos of past days, today, this week and the next. A to-do is dragged onto a day of the calendar once it is planned |
 | **Copies** | Dragging with Ctrl copies an entry to another day |

@@ -2,8 +2,8 @@
 //!
 //! Two windows: `hub` is never shown and owns the notification area icon and the clock,
 //! `calendar` is the visible one. Nothing runs between events, and no picture is kept after it was handed to Windows.
-use crate::{corner, editor, files, months, peek, quick, search, settings, slip, sticker, system::*, toast::*};
-use playvas_calendar_core::{date::{Date, days_in_month}, duty::Duties, form::{self, At}, ics, table, holiday, hotkey::{self, HOTKEYS}, layout::*, lunar, note::{self, Line, Near}, place::{self, Area, Edge, Preset}, panel::{self, Shade}, remind, sticker::{Group, PAPERS}, settings::{self as shown, AGAIN, Act, SIZE_NAMES, State, WEEKS}, theme::{THEMES, Theme}, tone::{self, Choice, Seen}};
+use crate::{corner, editor, files, looks::{self, About}, months, peek, quick, search, settings, slip, sticker, system::*, toast::*};
+use playvas_calendar_core::{date::{Date, days_in_month}, day, duty::Duties, form::{self, At}, ics, table, holiday, hotkey::{self, HOTKEYS}, layout::*, lunar, note::{self, Line, Near}, place::{self, Area, Edge, Preset}, panel::{self, Shade}, remind, sticker::{Group, PAPERS}, style::{self, Style}, settings::{self as shown, AGAIN, Act, SIZE_NAMES, State, WEEKS}, theme::{THEMES, Theme}, tone::{self, Choice, Seen}};
 use playvas_calendar_render::*;
 use playvas_calendar_store::{Due, Entry, Key, Scope, Store, Todo};
 use std::cell::{Cell, RefCell};
@@ -94,12 +94,14 @@ struct View {
     marked: Option<Date>,
     /// The sticker with what is to be done is there.
     todos: bool,
+    /// What was not done is also shown today.
+    overdue: bool,
 }
 
 #[derive(Clone)]
 enum Grab {
-    /// An entry, taken on this day
-    Move(Entry, Date),
+    /// An entry, taken on this day, and where that was seen
+    Move(Entry, Date, Date),
     /// The first (`false`) or last (`true`) day of an entry over several days
     End(Entry, bool),
     /// Several days for a new entry, beginning here
@@ -113,13 +115,15 @@ impl Grab {
     /// The days it would cover when it is dropped on `d`. `None` = nothing changes.
     fn days(&self, d: Date) -> Option<(Date, Date)> {
         let days = match self {
-            Grab::Move(e, from) => { let n = d.days_since(*from); (e.date.add(n), e.last().add(n)) }
+            // What is late is also seen today, and not moved by being put back there
+            Grab::Move(_, from, seen) if from != seen && d == *seen => return None,
+            Grab::Move(e, from, _) => { let n = d.days_since(*from); (e.date.add(n), e.last().add(n)) }
             Grab::End(e, false) => (d.min(e.last()), d.max(e.last())),
             Grab::End(e, true) => (d.min(e.date), d.max(e.date)),
             Grab::New(from) => (d.min(*from), d.max(*from)),
             Grab::Plan(_) => return Some((d, d)),
         };
-        let same = match self { Grab::Move(e, _) | Grab::End(e, _) => (e.date, e.last()), Grab::New(d) => (*d, *d), Grab::Plan(_) => (d, d) };
+        let same = match self { Grab::Move(e, ..) | Grab::End(e, _) => (e.date, e.last()), Grab::New(d) => (*d, *d), Grab::Plan(_) => (d, d) };
         (days != same && days.1.days_since(days.0) < note::LONGEST).then_some(days)
     }
 }
@@ -136,7 +140,8 @@ impl Loaded {
     /// The entry at a place, and the day it was pointed at.
     pub fn entry(&self, h: Hit) -> Option<(Entry, Date)> {
         match h {
-            Hit::Item(d, n) | Hit::Check(d, n) => Some((self.entries.get(&d)?.get(n)?.clone(), d)),
+            // What is late belongs to its own day
+            Hit::Item(d, n) | Hit::Check(d, n) => { let e = self.entries.get(&d)?.get(n)?.clone(); let d = if e.line.span.is_none() { e.date } else { e.last().min(d) }; Some((e, d)) }
             Hit::Span(d, n) | Hit::SpanCheck(d, n) => Some((self.spans.get(n)?.clone(), d)),
             Hit::End(n, last) => { let e = self.spans.get(n)?.clone(); let d = if last { e.last() } else { e.date }; Some((e, d)) }
             Hit::Dday(n) => { let e = self.ddays.get(n)?.clone(); let d = e.date; Some((e, d)) }
@@ -145,19 +150,20 @@ impl Loaded {
     }
     fn at(&self, key: &Key) -> Option<At> {
         if let Some(n) = self.spans.iter().position(|e| e.key() == *key) { return Some(At::Span(n)) }
-        self.entries.iter().find_map(|(d, l)| Some(At::Day(*d, l.iter().position(|e| e.key() == *key)?)))
+        self.entries.iter().find_map(|(d, l)| Some(At::Day(*d, l.iter().position(|e| e.key() == *key && e.date == *d)?)))
     }
 }
 /// An entry in one of the small lists, on the day `d`.
-pub fn listed(e: &Entry, d: Date, theme: &Theme) -> panel::Entry {
+pub fn listed(e: &Entry, d: Date) -> panel::Entry {
     let time = e.line.time.filter(|_| e.date == d).map(|(h, m)| format!("{h:02}:{m:02}"));
-    panel::Entry { when: until(e.last(), d).or(time).unwrap_or_default(), title: e.line.title.clone(), color: theme.mark(e.color), done: e.line.done, note: String::new() }
+    let late = Some(d.days_since(e.last())).filter(|n| *n > 0).map(late);
+    panel::Entry { when: late.or(until(e.last(), d)).or(time).unwrap_or_default(), title: e.line.title.clone(), color: e.color, style: e.more.style, done: e.line.done, note: String::new() }
 }
 /// When something on the sticker is to be done.
 pub fn listed_when(e: &Entry, group: Group, today: Date) -> String {
     let time = e.line.time.map(|(h, m)| format!("{h:02}:{m:02}"));
     match group {
-        Group::Late => format!("{}일 지남", today.days_since(e.last())),
+        Group::Late => late(today.days_since(e.last())),
         Group::Today => until(e.last(), today).or(time.filter(|_| e.date == today)).unwrap_or_default(),
         Group::Week | Group::Next => [Some(WEEKDAYS[e.date.weekday() as usize].to_string()), time].into_iter().flatten().collect::<Vec<_>>().join(" "),
     }
@@ -230,6 +236,8 @@ pub struct App {
     /// The keys that work in every program, and whether another one has them.
     keys: Cell<[(Option<hotkey::Key>, bool); 4]>,
     looks: Cell<u32>,
+    /// Entries that were picked with Ctrl.
+    picked: RefCell<Vec<Key>>,
     /// Ctrl is held down: what is dragged is copied.
     copies: Cell<bool>,
     startup: Startup,
@@ -272,7 +280,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> { unsafe {
     let (year, month, _) = today.ymd();
     let view = View { year, month, skip: None, start: None, today, by_weeks: number("by_weeks") != Some(0), one_click: number("one_click") == Some(1), peek: number("peek") != Some(0), tray_date: number("tray_date") != Some(0), tray_opens: number("tray_opens") != Some(0), veil: number("veil") == Some(1), shield: number("shield") == Some(1), theme: number("theme").map(|n| n as usize).filter(|n| *n < THEMES.len()).unwrap_or(0), text: number("text").unwrap_or(100).clamp(80, 160), locked: number("locked") == Some(1), lunar: moon(number("lunar").unwrap_or(1)), dim_past: number("dim_past") != Some(0), week_numbers: number("week_numbers") == Some(1), follow: number("follow") != Some(0), accent: number("accent").and_then(|n| (n as usize).checked_sub(1)).filter(|n| *n < tone::ACCENTS.len()), terms: number("terms") != Some(0),
         ddays: number("ddays") != Some(0), duties: number("duties") != Some(0), saturday_blue: number("saturday_blue") == Some(1), week_start: number("week_start").unwrap_or(0).min(1), weeks: number("weeks").filter(|n| WEEKS.contains(n)).unwrap_or(0),
-        opacity: number("opacity").filter(|n| (30..=100).contains(n)).unwrap_or(0), remind: number("remind") != Some(0), again: number("again").filter(|n| AGAIN.contains(n)).unwrap_or(10), marked: None, todos: setting("todos").is_some_and(|v| v != "0") };
+        opacity: number("opacity").filter(|n| (30..=100).contains(n)).unwrap_or(0), remind: number("remind") != Some(0), again: number("again").filter(|n| AGAIN.contains(n)).unwrap_or(10), marked: None, todos: setting("todos").is_some_and(|v| v != "0"), overdue: number("overdue") == Some(1) };
     // Before there was a sticker, the calendar was that much wider to its left and right
     let wider = setting("todos").and_then(|v| { let (l, r) = v.split_once(',')?; Some((l.parse::<i32>().ok()?, r.parse::<i32>().ok()?)) });
     let keys = HOTKEYS.map(|(_, name, usual)| (setting(name).and_then(|k| hotkey::Key::read(&k)).unwrap_or(Some(usual)), false));
@@ -287,7 +295,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> { unsafe {
     editor::register(instance);
     search::register(instance);
     settings::register(instance);
-    for register in [slip::register, corner::register, months::register, peek::register, quick::register, sticker::register] { register(instance) }
+    for register in [slip::register, corner::register, months::register, peek::register, looks::register, quick::register, sticker::register] { register(instance) }
     let hub = CreateWindowExW(WS_EX_TOOLWINDOW, HUB, &title, WS_POPUP, 0, 0, 0, 0, None, None, Some(instance), None)?;
     number_window(hub);
     let reminded = setting("reminded").and_then(|v| v.parse().ok()).unwrap_or(minute().0);
@@ -296,7 +304,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> { unsafe {
         toasts: Toasts::new(hub, if other { "Playvas.Calendar.Other" } else { "Playvas.Calendar" }, folder.join("icon.png")), reminded: Cell::new(reminded), front: Default::default(), hidden: Default::default(), used: Cell::new(GetForegroundWindow()), brought: Default::default(), near: Default::default(), over: Default::default(), interrupted: Default::default(), chose: Default::default(), mouse: Default::default(), tested: other, keys: Cell::new(keys), duties: RefCell::new(duties),
         hub, calendar: Default::default(), store: RefCell::new(store), fonts: Fonts::new()?, canvas: Canvas::new()?, tray: Tray::new(hub), view: Cell::new(view),
         wanted: Cell::new((Area { x: 0, y: 0, w: 0, h: 0 }, 96)), dragging: Default::default(), placing: Default::default(), edited: Default::default(), data: RefCell::new(Loaded::empty(year, month, today)),
-        loaded: Default::default(), layout: Default::default(), drawn: Default::default(), behind: Default::default(), seen: Default::default(), plain: Default::default(), pressed: Default::default(), pressed_at: Default::default(), carry: Default::default(), turning: Default::default(), turns: Default::default(), quiet: Default::default(), wheel: Default::default(), raised: Default::default(), looks: Default::default(), copies: Default::default(),
+        loaded: Default::default(), layout: Default::default(), drawn: Default::default(), behind: Default::default(), seen: Default::default(), plain: Default::default(), pressed: Default::default(), pressed_at: Default::default(), carry: Default::default(), turning: Default::default(), turns: Default::default(), quiet: Default::default(), wheel: Default::default(), raised: Default::default(), looks: Default::default(), picked: Default::default(), copies: Default::default(),
         taskbar: RegisterWindowMessageW(w!("TaskbarCreated")), startup: Startup::new(&folder, other)?,
     });
     app.startup.keep();
@@ -582,8 +590,9 @@ impl App {
         for (about, answer) in self.toasts.answers() {
             let entry = about.as_ref().and_then(|k| self.store.borrow().find(k).ok().flatten());
             match (answer, entry) {
-                (Answer::Later, Some(e)) => {
-                    let r = self.store.borrow().snooze(&e.key(), minute().0 + self.view.get().again as i64);
+                (Answer::Later | Answer::Hour | Answer::Tomorrow, Some(e)) => {
+                    let after = match answer { Answer::Hour => 60, Answer::Tomorrow => 1440, _ => self.view.get().again as i64 };
+                    let r = self.store.borrow().snooze(&e.key(), minute().0 + after);
                     if let Err(e) = r { message(None, &format!("저장 실패\n{e}")) }
                     self.wait_for_reminder();
                 }
@@ -606,6 +615,8 @@ impl App {
         let read = self.read(v.year, v.month, v.start.map(|s| s.0));
         match read { Ok(d) => { self.data.replace(d); } Err(e) => { self.cancel(); message(None, &format!("일정을 읽을 수 없음\n{e}")); return } }
         self.loaded.set(self.loaded.get().wrapping_add(1));
+        // Entries that are gone are not picked any more
+        { let store = self.store.borrow(); self.picked.borrow_mut().retain(|k| store.find(k).is_ok_and(|e| e.is_some())) }
         peek::hide();
         self.redraw(None);
         corner::refresh(self);
@@ -640,16 +651,22 @@ impl App {
         let mut entries: HashMap<Date, Vec<Entry>> = HashMap::new();
         let (several, single): (Vec<Entry>, Vec<Entry>) = store.range(from, to)?.into_iter().partition(|e| e.line.span.is_some());
         for e in single { entries.entry(e.date).or_default().push(e) }
+        if v.overdue && from <= v.today && v.today <= to {
+            let late = store.late(v.today)?;
+            if !late.is_empty() { entries.entry(v.today).or_default().splice(0..0, late); }
+        }
+        let decors = store.decors(from, to)?;
         let ddays = if v.ddays { store.ddays(v.today).unwrap_or_else(|e| { eprintln!("days left: {e}"); Vec::new() }) } else { Vec::new() };
         let duties = self.duties.borrow();
         let kind = |e: &Entry| e.line.done.map_or(Kind::Event, |done| Kind::Todo { done });
-        let spans = several.iter().map(|e| { let mut s = Span::new(&e.line.title, e.date, e.last(), e.color); (s.time, s.kind, s.sign) = (e.line.time, kind(e), e.more.sign); s }).collect();
-        let items = entries.iter().map(|(d, l)| (*d, l.iter().map(|e| Item { title: e.line.title.clone(), time: e.line.time, kind: kind(e), color: e.color, sign: e.more.sign, note: e.more.note().into() }).collect())).collect();
+        let spans = several.iter().map(|e| { let mut s = Span::new(&e.line.title, e.date, e.last(), e.color); (s.time, s.kind, s.sign, s.style) = (e.line.time, kind(e), e.more.sign, e.more.style); s }).collect();
+        let items = entries.iter().map(|(d, l)| (*d, l.iter().map(|e| { let late = d.days_since(e.last()).max(0); Item { title: e.line.title.clone(), time: e.line.time.filter(|_| late == 0), kind: kind(e), color: e.color, sign: e.more.sign, note: if late == 0 { e.more.note().into() } else { String::new() }, style: e.more.style, late } }).collect())).collect();
         let info = (0..=to.days_since(from)).map(|i| from.add(i)).map(|d| (d, DayInfo {
             holiday: holiday::name_of(d),
             term: lunar::term(d).filter(|_| v.terms).map(Into::into),
             lunar: lunar::of(d).map(|l| l.to_string()),
             duty: duties.shown(d).filter(|_| v.duties),
+            wash: decors.get(&d).and_then(|k| k.0.wash), sticker: decors.get(&d).map_or(String::new(), |k| k.0.sticker.clone()),
         })).collect();
         let content = Content { year, month, today: v.today, info, items, spans, ddays: ddays.iter().map(|(e, n)| (e.line.title.clone(), *n)).collect() };
         Ok(Loaded { content, entries, spans: several, ddays: ddays.into_iter().map(|d| d.0).collect(), none: store.is_empty()? })
@@ -664,17 +681,19 @@ impl App {
         let theme = self.theme();
         let fonts = self.fonts.of(&theme);
         let edited = editor::preview();
-        let mut l = match &edited {
-            // What is being written is shown before it is stored
-            Some((_, key, Some(d))) => {
-                let data = self.data.borrow();
-                let mut c = data.content.clone();
-                let was = key.as_ref().and_then(|k| data.at(k));
-                form::preview(&mut c, was, key.is_none(), d);
-                compose(frame, &c, &self.options(&theme), &fonts)
-            }
-            _ => compose(frame, &self.data.borrow().content, &self.options(&theme), &fonts),
+        let (written, decor) = (edited.as_ref().and_then(|(_, key, d)| Some((key, d.as_ref()?))), editor::decor());
+        let mut l = if written.is_none() && decor.is_none() { compose(frame, &self.data.borrow().content, &self.options(&theme), &fonts) } else {
+            // What is being written or put on a day is shown before it is stored
+            let data = self.data.borrow();
+            let mut c = data.content.clone();
+            if let Some((d, k)) = decor { let i = c.info.entry(d).or_default(); (i.wash, i.sticker) = (k.wash, k.sticker) }
+            if let Some((key, d)) = written { form::preview(&mut c, key.as_ref().and_then(|k| data.at(k)), key.is_none(), d) }
+            compose(frame, &c, &self.options(&theme), &fonts)
         };
+        if !self.picked.borrow().is_empty() && !matches!(edited, Some((.., Some(_)))) {
+            let (data, picked) = (self.data.borrow(), self.picked.borrow());
+            l.pick(|h| matches!(h, Hit::Item(..) | Hit::Span(..)) && data.entry(h).is_some_and(|e| picked.contains(&e.0.key())), frame.scale);
+        }
         if edited.is_none() && self.data.borrow().none { l.invite(v.today, frame.scale, &fonts) }
         if !self.near.get() { l.rest() } else if self.carry.borrow().is_none() {
             // Another day may have come under the mouse
@@ -687,10 +706,10 @@ impl App {
             let to = self.goal(&l, c);
             let days = to.map(|(a, b)| format!("{}~{}", short(a), short(b)));
             let label = match &c.grab {
-                Grab::Move(e, _) => Some((format!("{}{}", if self.copies.get() { "+ " } else { "" }, self.spoken(e)), e.color)),
-                Grab::Plan(t) => Some((if v.veil { "할 일".into() } else { t.title.clone() }, t.color.unwrap_or(self.store.borrow().color))),
-                Grab::End(e, _) => Some((days.unwrap_or(self.spoken(e)), e.color)),
-                Grab::New(_) => days.map(|d| (d, self.store.borrow().color)),
+                Grab::Move(e, ..) => Some((format!("{}{}", if self.copies.get() { "+ " } else { "" }, self.spoken(e)), e.more.style.solid(e.color))),
+                Grab::Plan(t) => Some((if v.veil { "할 일".into() } else { t.title.clone() }, t.style.solid(t.color.unwrap_or(self.store.borrow().color)))),
+                Grab::End(e, _) => Some((days.unwrap_or(self.spoken(e)), e.more.style.solid(e.color))),
+                Grab::New(_) => days.map(|d| (d, Style::default().solid(self.store.borrow().color))),
             };
             if let Some((text, color)) = label { l.carry(frame, &fonts, &text, color, (c.at.0 as f32, c.at.1 as f32), to) }
         }
@@ -713,6 +732,8 @@ impl App {
 
     pub fn show_month(&self, year: i32, month: u32, skip: Option<u32>) {
         if !(1900..=2100).contains(&year) { return }
+        // What cannot be seen is not picked
+        self.picked.take();
         self.view.set(View { year, month, skip, start: None, marked: None, ..self.view.get() });
         self.reload();
     }
@@ -744,6 +765,7 @@ impl App {
         let first = first.add(weeks * 7);
         let (year, month, _) = first.add(rows * 7 / 2).ymd();
         if !(1900..=2100).contains(&year) { return }
+        self.picked.take();
         self.view.set(View { year, month, skip: None, start: Some((first, want)), marked: None, ..self.view.get() });
         self.reload();
     }
@@ -760,7 +782,7 @@ impl App {
     pub fn guard(&self, hwnd: HWND) { if self.view.get().shield && let Err(e) = shield(hwnd, true) { eprintln!("window not kept out of pictures: {e}") } }
     fn set_veil(&self, on: bool) {
         // What is being written is stored
-        if on { editor::close(); slip::close(); }
+        if on { editor::close_soon(); slip::close(); looks::close(); }
         self.set("veil", on as u32, |v| v.veil = on);
         quick::refresh(self);
         search::refresh(self);
@@ -789,7 +811,7 @@ impl App {
         let usable = (new || (duties.rotas.len() > 1 && !order.is_empty()), new && now.is_some());
         State {
             today: v.today, start: self.startup.is_on(), visible: self.visible(), locked: v.locked, week_start: v.week_start, text: v.text, weeks: v.weeks, dim_past: v.dim_past, lunar: v.lunar as u32, terms: v.terms, week_numbers: v.week_numbers, ddays: v.ddays, saturday_blue: v.saturday_blue,
-            theme: v.theme, follow: v.follow, accent: v.accent, opacity: v.opacity, dense: (theme.sheet.1 * 100.0).round() as u32, least: THEMES[v.theme].least_opacity(), dark: theme.dark(), desktop: self.seen.get().map_or(0x5b6b7c, |s| tone::oklch(s.light, s.chroma, s.hue)), color: store.color, duties, duties_on: v.duties, usable, remind: v.remind, again: v.again, todos: v.todos, by_weeks: v.by_weeks, one_click: v.one_click, peek: v.peek, tray_date: v.tray_date, tray_opens: v.tray_opens, keys: self.keys.get(), listens: None, shield: v.shield, several, backups: store.backups().into_iter().map(|c| shown::Backup { day: c.day, before: c.before, file: c.file.to_string_lossy().into() }).collect(), file: None, span: 0,
+            theme: v.theme, follow: v.follow, accent: v.accent, opacity: v.opacity, dense: (theme.sheet.1 * 100.0).round() as u32, least: THEMES[v.theme].least_opacity(), dark: theme.dark(), desktop: self.seen.get().map_or(0x5b6b7c, |s| tone::oklch(s.light, s.chroma, s.hue)), color: store.color, duties, duties_on: v.duties, usable, remind: v.remind, again: v.again, todos: v.todos, overdue: v.overdue, by_weeks: v.by_weeks, one_click: v.one_click, peek: v.peek, tray_date: v.tray_date, tray_opens: v.tray_opens, keys: self.keys.get(), listens: None, shield: v.shield, several, backups: store.backups().into_iter().map(|c| shown::Backup { day: c.day, before: c.before, file: c.file.to_string_lossy().into() }).collect(), file: None, span: 0,
             trash: store.trash().unwrap_or_else(|e| { eprintln!("trash not read: {e}"); Vec::new() }).into_iter().map(|t| shown::Gone { id: t.id, title: if !v.veil { t.title } else if t.date.is_some() { "일정".into() } else { "할 일".into() }, date: t.date, repeats: t.repeats, left: t.left }).collect(), ask, version: env!("CARGO_PKG_VERSION").into(),
         }
     }
@@ -820,6 +842,7 @@ impl App {
             Act::DutyColor(name, c) => self.set_duties(|d, _| d.paint(&name, c)),
             Act::Remind(on) => self.set("remind", on as u32, |v| v.remind = on),
             Act::Todos(on) => self.set_todos(on),
+            Act::Overdue(on) => self.set("overdue", on as u32, |v| v.overdue = on),
             Act::Again(n) => self.set("again", n, |v| v.again = n),
             // Other windows are closed while the settings are used, and follow when they open
             Act::Shield(on) => match shield(self.calendar.get(), on) { Ok(_) => { settings::guard(on); sticker::guard(on); self.set("shield", on as u32, |v| v.shield = on) } Err(_) => message(None, "이 Windows에서 지원하지 않음") },
@@ -981,10 +1004,9 @@ impl App {
         let Some(d) = self.over.get().filter(|_| self.carry.borrow().is_none() && !editor::is_open() && !slip::is_open() && !months::is_open()) else { return };
         let data = self.data.borrow();
         let Some((cell, dots)) = self.layout.borrow().as_ref().filter(|l| l.hides(d, &data.content)).and_then(|l| Some((l.days.iter().find(|p| p.date == d)?.rect, l.detail == Detail::Dots))) else { return };
-        let theme = self.solid();
         let mut entries: Vec<&Entry> = data.spans.iter().filter(|e| e.date <= d && d <= e.last()).chain(data.entries.get(&d).into_iter().flatten()).collect();
         entries.sort_by_key(|e| e.line.done == Some(true));
-        let day = self.day(d, entries.into_iter().map(|e| listed(e, d, &theme)).collect());
+        let day = self.day(d, entries.into_iter().map(|e| listed(e, d)).collect());
         let cell = self.on_screen(cell);
         if let Err(e) = peek::show(self, day, cell, dots, self.scale()) { eprintln!("day not shown: {e}") }
     }
@@ -1038,7 +1060,7 @@ impl App {
     pub fn typed(&self, key: VIRTUAL_KEY) { match key { VK_Z => self.undo(false), VK_Y => self.undo(true), VK_F => self.search(), _ => {} } }
     /// Back behind the other windows, if it was brought in front of them.
     /// `Esc`: ends dragging, or puts the calendar back behind the other windows.
-    pub fn step_back(&self) { if self.carry.borrow().is_some() { self.cancel() } else if self.front.get().is_some() { self.bring() } }
+    pub fn step_back(&self) { if self.carry.borrow().is_some() { self.cancel() } else if self.unpick() {} else if self.front.get().is_some() { self.bring() } }
     /// The user moves a window, which stays where it is until then.
     pub fn moves(&self, on: bool) { self.dragging.set(on) }
     pub fn locked(&self) -> bool { self.view.get().locked }
@@ -1091,13 +1113,14 @@ impl App {
             let near = |from: i32, to: i32, side| (to - from).abs() < unsafe { GetSystemMetricsForDpi(side, dpi) };
             let from = self.pressed_at.get();
             if near(from.0, x, SM_CXDRAG) && near(from.1, y, SM_CYDRAG) { return }
+            let seen = match hit { Hit::Item(d, _) | Hit::Check(d, _) => Some(d), _ => None };
             let grab = match (hit, self.entry(hit).filter(|e| Some(e.0.key()) == key)) {
                 (Hit::Dday(_), _) => return,
                 // The window can be moved by the name of the month as by the rest of the header
                 (Hit::Month, _) => { drop(carry); return self.move_window() }
                 (Hit::Day(d), _) => Grab::New(d),
                 (Hit::End(_, last), Some((e, _))) => Grab::End(e, last),
-                (_, Some((e, d))) => Grab::Move(e, d),
+                (_, Some((e, d))) => Grab::Move(e, d, seen.unwrap_or(d)),
                 _ => return,
             };
             *carry = Some(Carry { grab, at: (x, y) });
@@ -1119,7 +1142,7 @@ impl App {
     }
     /// Something was dragged off the sticker, with the mouse at a place of the screen. From here on the calendar follows it.
     pub fn take_over(&self, todo: Option<Todo>, entry: Option<Entry>, at: (i32, i32)) -> bool {
-        let Some(grab) = todo.map(Grab::Plan).or(entry.map(|e| { let d = e.date; Grab::Move(e, d) })) else { return false };
+        let Some(grab) = todo.map(Grab::Plan).or(entry.map(|e| { let d = e.date; Grab::Move(e, d, d) })) else { return false };
         unsafe { SetCapture(self.calendar.get()); }
         let a = self.place();
         self.carry.replace(Some(Carry { grab, at: (at.0 - a.x, at.1 - a.y) }));
@@ -1155,15 +1178,45 @@ impl App {
         let dropped = self.drop_carry();
         unsafe { let _ = ReleaseCapture(); }
         match dropped {
-            Some((Grab::Move(e, _), Some((to, _)))) => { let days = to.days_since(e.date); self.change(|s| if copies { s.copy_by(&e, days) } else { s.move_by(&e, days) }); return }
+            Some((Grab::Move(e, ..), Some((to, _)))) => { let days = to.days_since(e.date); self.change(|s| if copies { s.copy_by(&e, days) } else { s.move_by(&e, days) }); return }
             Some((Grab::Plan(t), Some((to, _)))) => { self.change(|s| s.plan(&t.id, to)); return }
             Some((Grab::End(e, _), Some((from, to)))) => { self.change(|s| s.set_span(&e, from, to)); return }
             Some((Grab::New(_), Some((from, to)))) => { self.redraw(None); self.edit(from, None, Some((from, to))); return }
             Some(_) => self.redraw(None),
             None => {}
         }
-        if let Some(p) = pressed && self.target(x, y).as_ref() == Some(&p) { self.click(p.0) }
+        if let Some(p) = pressed && self.target(x, y).as_ref() == Some(&p) {
+            match p { (Hit::Item(..) | Hit::Check(..) | Hit::Span(..) | Hit::SpanCheck(..) | Hit::End(..), Some(key)) if copies => self.pick(key), p => { self.unpick(); self.click(p.0) } }
+        } else { self.unpick(); }
         self.check_mouse();
+    }
+    /// Adds an entry to those that are changed together, or takes it out.
+    fn pick(&self, key: Key) {
+        { let mut all = self.picked.borrow_mut(); match all.iter().position(|k| *k == key) { Some(n) => { all.remove(n); } None => all.push(key) } }
+        self.redraw(None)
+    }
+    fn unpick(&self) -> bool { let some = !self.picked.take().is_empty(); if some { self.redraw(None) } some }
+    /// Looks that were used last, the newest first.
+    pub fn recent(&self) -> Vec<Style> { self.store.borrow().setting("styles").ok().flatten().map_or(Vec::new(), |s| s.lines().map(Style::from_code).filter(|s| *s != Style::default()).collect()) }
+    pub fn used(&self, s: Style) {
+        let (was, now) = { let l = self.recent(); let n = style::used(&l, s); (l, n) };
+        if now != was { self.save("styles", &now.iter().map(Style::code).collect::<Vec<_>>().join("\n")); }
+    }
+    /// Opens the window of Windows for pictures that are written, at the control that is used now.
+    pub fn show_emoji(&self) {
+        if self.tested { return }
+        let key = |k: VIRTUAL_KEY, up: bool| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: k, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, ..Default::default() } } };
+        unsafe { SendInput(&[key(VK_LWIN, false), key(VK_OEM_PERIOD, false), key(VK_OEM_PERIOD, true), key(VK_LWIN, true)], size_of::<INPUT>() as i32); }
+    }
+    /// Asks for a colour that is not among those of the lists.
+    pub fn pick_color(&self, owner: HWND, now: Option<u32>) -> Option<u32> {
+        let mut own = [0xffffff; 16];
+        let was = self.store.borrow().setting("own_colors").ok().flatten().unwrap_or_default();
+        for (to, c) in own.iter_mut().zip(was.split(',').filter_map(|c| u32::from_str_radix(c, 16).ok())) { *to = c & 0xffffff }
+        let color = choose_color(owner, now.unwrap_or(0xffffff), &mut own);
+        let all = own.map(|c| format!("{c:06x}")).join(",");
+        if all != was && (color.is_some() || !was.is_empty() || own != [0xffffff; 16]) { self.save("own_colors", &all); }
+        color
     }
     fn click(&self, h: Hit) {
         match h {
@@ -1195,7 +1248,8 @@ impl App {
     /// The same next to another place.
     pub fn edit_at(&self, d: Date, at: Option<&Key>, days: Option<(Date, Date)>, cell: Area) {
         self.hide_whole();
-        if let Err(e) = editor::open(self, d, at, days, cell) { message(None, &format!("날짜 창을 열 수 없음\n{e}")) }
+        self.unpick();
+        if let Err(e) = editor::open(self, d, at, days, cell, false) { message(None, &format!("날짜 창을 열 수 없음\n{e}")) }
     }
     /// Where a day is on the screen, or the whole calendar when it is not visible.
     fn cell(&self, d: Date) -> Area {
@@ -1207,26 +1261,35 @@ impl App {
     fn menu(&self, at: Option<Hit>) {
         if !editor::close() { return }
         let entry = at.and_then(|h| self.entry(h));
-        let day = match at { Some(Hit::Day(d)) => Some(d), _ => entry.as_ref().map(|e| e.1) };
+        let day = match at { Some(Hit::Day(d) | Hit::Item(d, _) | Hit::Check(d, _)) => Some(d), _ => entry.as_ref().map(|e| e.1) };
         self.menu_of(entry, day, None, None)
     }
     /// `paper` = the colour of the sticker, for its own menu.
     pub fn menu_of(&self, entry: Option<(Entry, Date)>, day: Option<Date>, todo: Option<Todo>, paper: Option<usize>) {
         self.hide_whole();
+        let several = self.picked.borrow().len() > 1 && entry.as_ref().is_some_and(|e| self.picked.borrow().contains(&e.0.key()));
+        if !several { self.unpick(); }
         let v = self.view.get();
         let keys = self.keys.get().map(|k| k.0.filter(|_| !k.1).map_or(String::new(), |k| format!("\t{}", k.name().replace(" + ", "+"))));
         let (undo, redo) = { let s = self.store.borrow(); (s.can_undo(), s.can_redo()) };
         let Ok(m) = Menu::new() else { return };
         let strings = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        if let Some((e, _)) = &entry {
+        if several {
+            m.add(0, &format!("{}개 선택", self.picked.borrow().len()), false, false);
+            m.add(56, "모양", true, false);
+            m.list("색", 40, &strings(&COLOR_NAMES), None);
+            m.add(51, "삭제", true, false);
+        } else if let Some((e, _)) = &entry {
             m.add(55, "편집", true, false);
-            m.list("색", 40, &strings(&COLOR_NAMES), Some(e.color as usize));
+            m.add(56, "모양", true, false);
+            m.list("색", 40, &strings(&COLOR_NAMES), Some(e.color as usize).filter(|_| e.more.style.back.is_none()));
             m.add(54, "D-day", true, e.line.dday);
             if e.origin.is_some() { m.list("삭제", 51, &strings(&SCOPE_NAMES), None) } else { m.add(51, "삭제", true, false) }
         }
-        if day.is_some() { m.add(50, "추가", true, false) }
+        if day.is_some() && !several { m.add(50, "추가", true, false); m.add(58, "칸 꾸미기", true, false) }
         if let Some(t) = &todo {
-            m.list("색", 60, &strings(&COLOR_NAMES).into_iter().chain(["없음".into()]).collect::<Vec<_>>(), Some(t.color.map_or(7, |c| c as usize)));
+            m.add(69, "모양", true, false);
+            m.list("색", 60, &strings(&COLOR_NAMES).into_iter().chain(["없음".into()]).collect::<Vec<_>>(), Some(t.color.map_or(7, |c| c as usize)).filter(|_| t.style.back.is_none()));
             m.add(68, "삭제", true, false);
         }
         if entry.is_some() || day.is_some() || todo.is_some() { m.line() }
@@ -1262,18 +1325,32 @@ impl App {
         };
         match (id, todo) {
             (60..=67, Some(t)) => { self.change(|s| s.paint_todo(&t.id, u8::try_from(id - 60).ok().filter(|c| *c < 7))); }
+            (69, Some(t)) => { let looks = day::Looks { style: t.style, color: t.color.unwrap_or(self.store.borrow().color), event: false, several: false, recent: &[] }; self.dress_up(About::Todo(t.id), looks, p) }
             (68, Some(t)) => { self.change(|s| s.remove_todo(&t.id)); }
             (70..=79, _) => sticker::paint(self, id - 70),
-            _ => { let day = day.or(entry.as_ref().map(|e| e.1)); self.command(id, day, entry.map(|e| e.0)) }
+            (40..=46 | 51 | 56, _) if several => {
+                let keys = self.picked.borrow().clone();
+                let all: Vec<Entry> = { let s = self.store.borrow(); keys.iter().filter_map(|k| s.find(k).ok().flatten()).collect() };
+                match (id, all.first()) {
+                    (_, None) => {}
+                    (51, _) => { if self.change(|s| s.remove_all(&all)).is_some() { self.unpick(); } }
+                    (56, Some(e)) => { let looks = day::Looks { style: e.more.style, color: e.color, event: e.line.done.is_none(), several: all.iter().all(|e| e.line.span.is_some()), recent: &[] }; self.dress_up(About::Entries(keys), looks, p) }
+                    _ => { self.change(|s| s.color_all(&all, (id - 40) as u8)); }
+                }
+            }
+            (56, _) => if let Some((e, _)) = entry { let looks = day::Looks { style: e.more.style, color: e.color, event: e.line.done.is_none(), several: e.line.span.is_some(), recent: &[] }; self.dress_up(About::Entries(vec![e.key()]), looks, p) },
+            _ => { let day = day.or(entry.as_ref().map(|e| e.1)); self.command(id, day, entry) }
         }
     }
-    fn command(&self, id: usize, day: Option<Date>, entry: Option<Entry>) {
+    fn dress_up(&self, about: About, looks: day::Looks, at: POINT) { if let Err(e) = looks::open(self, about, looks, at, self.scale()) { message(None, &format!("모양을 열 수 없음\n{e}")) } }
+    fn command(&self, id: usize, day: Option<Date>, at: Option<(Entry, Date)>) {
+        let entry = at.as_ref().map(|e| e.0.clone());
         match id {
             1 => self.set_visible(!self.visible()),
             2 => self.set_locked(!self.view.get().locked),
             3 | 4 => self.undo(id == 4),
             5 => self.bring(),
-            6 => if editor::close() && slip::close() { search::close(); settings::close(); quick::close(false); corner::close(); months::close(); peek::hide(); sticker::close(); unsafe { let _ = DestroyWindow(self.calendar.get()); let _ = DestroyWindow(self.hub); } },
+            6 => if editor::close() && slip::close() && looks::close() { search::close(); settings::close(); quick::close(false); corner::close(); months::close(); peek::hide(); sticker::close(); unsafe { let _ = DestroyWindow(self.calendar.get()); let _ = DestroyWindow(self.hub); } },
             7 => self.search(),
             8 => self.settings(),
             9 => self.quick(),
@@ -1284,7 +1361,9 @@ impl App {
             50 => if let Some(d) = day { self.edit(d, None, None) },
             51..=53 => if let Some(e) = entry { self.change(|s| s.remove(&e, SCOPES[id - 51])); },
             54 => if let Some(e) = entry { self.change(|s| s.set_dday(&e, !e.line.dday)); },
-            55 => if let (Some(e), Some(d)) = (entry, day) { self.edit(d, Some(&e.key()), None) },
+            // What is late is changed on its own day, next to where it was seen
+            55 => if let (Some((e, own)), Some(d)) = (at, day) { self.edit_at(own, Some(&e.key()), None, self.cell(d)) },
+            58 => if let Some(d) = day { self.unpick(); if let Err(e) = editor::open(self, d, None, None, self.cell(d), true) { message(None, &format!("날짜 창을 열 수 없음\n{e}")) } },
             _ => {}
         }
     }
@@ -1320,7 +1399,8 @@ unsafe extern "system" fn hub_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE => { SetTimer(Some(hwnd), MONITORS, 1500, None); }
         WM_QUERYENDSESSION => {
             quick::close(true);
-            if editor::close() && slip::close() { return LRESULT(1) }
+            // Looks are stored when they are chosen
+            if editor::leave() && slip::close() { return LRESULT(1) }
             let _ = ShutdownBlockReasonCreate(app.calendar.get(), w!("저장 실패"));
             return LRESULT(0);
         }
@@ -1405,8 +1485,10 @@ unsafe extern "system" fn calendar_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
         WM_LBUTTONDBLCLK => {
             let (x, y) = point(l);
             match app.hit(x, y) {
+                _ if w.0 & CONTROL_HELD != 0 => app.press(x, y),
                 Some(Hit::Day(d)) => app.edit(d, None, None),
-                Some(h @ (Hit::Item(..) | Hit::Span(..) | Hit::End(..))) => if let Some((e, d)) = app.entry(h) { app.edit(d, Some(&e.key()), None) },
+                Some(h @ Hit::Item(seen, _)) => if let Some((e, d)) = app.entry(h) { app.edit_at(d, Some(&e.key()), None, app.cell(seen)) },
+                Some(h @ (Hit::Span(..) | Hit::End(..))) => if let Some((e, d)) = app.entry(h) { app.edit(d, Some(&e.key()), None) },
                 Some(Hit::Check(..) | Hit::SpanCheck(..)) => { app.pressed.take(); }
                 // The second of two quick clicks on a button
                 _ => app.press(x, y),

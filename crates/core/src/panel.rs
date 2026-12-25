@@ -1,6 +1,6 @@
 //! Windows besides the calendar, drawn with the same shapes: the search, the settings, the quick entry and small ones next to the calendar.
 //! `A` is what a click means.
-use crate::{find, layout::*, theme::{THEMES, Theme}};
+use crate::{find, layout::*, style::{Form, Style, Worn}, theme::{THEMES, Theme}};
 use std::ops::Range;
 
 /// Colours of these windows. They are light or dark like the calendar, but never transparent.
@@ -107,6 +107,20 @@ impl<'a, A: Clone> Pen<'a, A> {
         let gap = (tall - k) / 2.0;
         self.fill(Rect { x: if on { rect.right() - gap - k } else { rect.x + gap }, y: rect.y + gap, w: k, h: k }, knob, 6.0);
         if let Some(does) = does { self.hits.push((Rect { x: rect.x - self.px(4.0), y, w: w + self.px(8.0), h }, does)) }
+    }
+    /// A line with a knob in the middle of `room`. Without an action it cannot be moved.
+    pub fn slide(&mut self, room: Rect, range: Range3, now: u32, does: Option<fn(u32) -> A>) {
+        let c = self.c;
+        let (line, k) = (self.px(4.0), self.px(12.0));
+        let track = Rect { y: room.y + ((room.h - line) / 2.0).round(), h: line, ..room };
+        let part = (now.clamp(range.0, range.1) - range.0) as f32 / (range.1 - range.0).max(1) as f32;
+        self.fill(track, if does.is_some() { c.edge } else { c.line }, 2.0);
+        let Some(does) = does else { return };
+        let to = (track.w * part).round();
+        if to > 0.0 { self.fill(Rect { w: to, ..track }, c.accent, 2.0) }
+        self.fill(Rect { x: track.x + to - k / 2.0, y: track.y + (line - k) / 2.0, w: k, h: k }, if c == &DARK { 0xffffff } else { c.accent }, 6.0);
+        let beside = self.px(9.0);
+        self.slides.push(Slide { room: Rect { x: track.x - beside, w: track.w + beside * 2.0, ..room }, track, range, does });
     }
     pub fn close(&mut self, w: f32, head: f32, does: A) {
         let wide = self.px(38.0);
@@ -237,15 +251,8 @@ pub fn settings<A: Clone>(h: f32, s: f32, m: &dyn Measure, c: &'static Shade, pa
                             // As wide as the longest value, so that the line stays where it is
                             let tw = p.wide(text, BODY, Weight::Regular);
                             p.text(right - tw, y, tall, text, BODY, Weight::Regular, c.ink, tw + 0.5);
-                            let (line, k) = (p.px(4.0), p.px(12.0));
-                            let track = Rect { x: right - p.px(46.0) - p.px(150.0), y: y + ((tall - line) / 2.0).round(), w: p.px(150.0), h: line };
-                            let part = (now.clamp(&range.0, &range.1) - range.0) as f32 / (range.1 - range.0).max(1) as f32;
-                            p.fill(track, c.edge, 2.0);
-                            let to = (track.w * part).round();
-                            if to > 0.0 { p.fill(Rect { w: to, ..track }, c.accent, 2.0) }
-                            p.fill(Rect { x: track.x + to - k / 2.0, y: track.y + (line - k) / 2.0, w: k, h: k }, if c == &DARK { 0xffffff } else { c.accent }, 6.0);
-                            let beside = p.px(9.0);
-                            p.slides.push(Slide { room: Rect { x: track.x - beside, y, w: track.w + beside * 2.0, h: tall }, track, range: *range, does: *does });
+                            let track = Rect { x: right - p.px(46.0) - p.px(150.0), y, w: p.px(150.0), h: tall };
+                            p.slide(track, *range, *now, Some(*does));
                             let before = track.x - p.px(16.0);
                             x = auto(&mut p, before, by_itself);
                         }
@@ -385,31 +392,38 @@ pub fn search<A: Clone>(s: f32, m: &dyn Measure, c: &'static Shade, kinds: &[(&s
 /// An entry in a small list.
 #[derive(Clone, Debug)]
 pub struct Entry { /// `10:00`, or the last day of one that goes on.
-    pub when: String, pub title: String, pub color: u32, /// `Some` for a to-do.
+    pub when: String, pub title: String, pub color: u8, pub style: Style, /// `Some` for a to-do.
     pub done: Option<bool>, /// At the right end.
     pub note: String }
 impl<A: Clone> Pen<'_, A> {
     /// A bar in place of a title.
     pub fn veil(&mut self, x: f32, y: f32, h: f32, w: f32) { let k = self.px(8.0); self.out.push(Shape::Veil { rect: Rect { x: x.round(), y: y + ((h - k) / 2.0).round(), w: w.floor().max(1.0), h: k }, faded: false }) }
     fn entry(&mut self, e: &Entry, veil: bool, x: f32, y: f32, h: f32, right: f32) {
-        let (c, mut x) = (self.c, x);
-        match e.done {
-            Some(done) => { let k = self.px(13.0); self.out.push(Shape::Check { rect: Rect { x, y: y + ((h - k) / 2.0).round(), w: k, h: k }, done, faded: false, on_bar: false }); x += k + self.px(7.0) }
-            None => { let k = self.px(13.0); self.fill(Rect { x, y: y + ((h - k) / 2.0).round(), w: self.px(3.0), h: k }, e.color, 1.0); x += self.px(10.0) }
-        }
+        let c = self.c;
+        let mut x = self.mark(e, x, y, h);
         let mut right = right;
         if !e.note.is_empty() { let w = self.wide(&e.note, SMALL, Weight::SemiBold); right -= w; self.text(right, y, h, &e.note, SMALL, Weight::SemiBold, c.near, w + 0.5); right -= self.px(10.0) }
         let w = self.text(x, y, h, &e.when, SMALL, Weight::Regular, c.sub, right - x);
         if w > 0.0 { x += w + self.px(7.0) }
-        let Some((text, w)) = fit(self.m, &e.title, BODY * self.s, Weight::Regular, right - x) else { return };
-        if veil { return self.veil(x, y, h, w) }
-        let done = e.done == Some(true);
-        self.out.push(Shape::Text { rect: Rect { x, y, w, h }, text, px: BODY * self.s, weight: Weight::Regular, ink: Ink::Rgb(if done { c.sub } else { c.ink }), faded: false, strike: done });
+        self.title(e, veil, x, right, Rect { x, y, w: right - x, h });
+    }
+    /// What stands before a title. Returns where that begins.
+    pub fn mark(&mut self, e: &Entry, mut x: f32, y: f32, h: f32) -> f32 {
+        let k = self.px(13.0);
+        let y = y + ((h - k) / 2.0).round();
+        if let Some(done) = e.done { self.out.push(Shape::Check { rect: Rect { x, y, w: k, h: k }, done, faded: false, on: None }); x += k + self.px(7.0) }
+        let barred = match e.style.worn(e.color) { Worn::Usual => e.done.is_none(), Worn::Bar => e.done.is_none() || e.style.form == Form::Bar, _ => false };
+        if barred { self.out.push(Shape::Fill { rect: Rect { x, y, w: self.px(3.0), h: k }, ink: dot(&e.style, e.color), radius: self.s, faded: false }); x += self.px(10.0) }
+        x
+    }
+    pub fn title(&mut self, e: &Entry, veil: bool, x: f32, right: f32, row: Rect) {
+        Title { text: &e.title, color: e.color, style: e.style, done: e.done == Some(true), px: BODY * self.s, usual: Weight::Regular, faded: false, wash: None, veil, s: self.s, alone: true }.write(&mut self.out, self.m, x, right, &row);
     }
     /// Width that an entry needs to be read as a whole.
     fn needs(&self, e: &Entry) -> f32 {
         let when = if e.when.is_empty() { 0.0 } else { self.wide(&e.when, SMALL, Weight::Regular) + self.px(7.0) };
-        self.px(20.0) + when + self.wide(&one_line(&e.title), BODY, Weight::Regular) + 1.0
+        let title = self.wide(&one_line(&e.title), BODY * e.style.size.factor().max(1.0), e.style.weight(Weight::Regular));
+        self.px(if e.done.is_some() && e.style.form == Form::Bar { 30.0 } else { 20.0 }) + when + title + self.px(if matches!(e.style.form, Form::Marker | Form::Full) { 9.0 } else { 1.0 })
     }
 }
 

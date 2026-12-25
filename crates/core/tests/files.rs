@@ -1,5 +1,5 @@
 //! Files of other calendars, in the shape that Google Calendar, Outlook and Apple Calendar write them.
-use playvas_calendar_core::{date::Date, ics::{self, *}, more::{More, Sign}, note, repeat::Repeat, table};
+use playvas_calendar_core::{style::Style, date::Date, ics::{self, *}, more::{More, Sign}, note, repeat::Repeat, table};
 
 fn d(m: u32, k: u32) -> Date { Date::new(2026, m, k).unwrap() }
 fn seoul(utc: i64) -> i64 { utc + 540 }
@@ -228,7 +228,7 @@ fn ours() -> (Vec<Found>, Vec<Loose>) {
     let none = More::default;
     let until = |h, m| More { until: Some((h, m)), ..More::default() };
     let all = vec![
-        one(0, d(12, 24), "17:00 케이크; 찾기, 둘 \\n 셋 1시간 전, 정각 알림", More { until: Some((17, 30)), place: "성수동, 제과점".into(), link: "https://a.kr/?a=1,2;b".into(), memo: "예약: 0412\n둘째 줄 \\ 끝".repeat(12), sign: Some(Sign::Gift) }, vec![]),
+        one(0, d(12, 24), "17:00 케이크; 찾기, 둘 \\n 셋 1시간 전, 정각 알림", More { until: Some((17, 30)), place: "성수동, 제과점".into(), link: "https://a.kr/?a=1,2;b".into(), memo: "예약: 0412\n둘째 줄 \\ 끝".repeat(12), sign: Some(Sign::Gift), style: Style::from_code("marker ink=b3221a back=ffe27a bold large") }, vec![]),
         one(1, d(12, 28), "D-day 12/28~12/31 연말 휴가 당일, 1주 전 알림", none(), vec![]),
         one(2, d(12, 28), "☑ 12/28~12/30 10:00 출장", none(), vec![]), one(3, d(12, 28), "12/28~12/30 10:00 출장", until(9, 0), vec![]), one(4, d(12, 28), "12/28~12/30 10:00 출장", until(10, 0), vec![]),
         one(5, d(12, 24), "22:00 영화", until(1, 0), vec![]), one(6, d(12, 24), "22:00 하루", until(22, 0), vec![]), one(7, d(12, 24), "☐ 장보기", none(), vec![]),
@@ -240,7 +240,7 @@ fn ours() -> (Vec<Found>, Vec<Loose>) {
         one(22, d(12, 24), "12/24~12/26 09:00 자정", More { link: "naver.com/map".into(), ..until(0, 0) }, vec![]), one(23, d(12, 24), "12/24~12/25 00:00 자정 둘", none(), vec![]), one(24, d(12, 24), "12/24~12/25 00:00 자정 셋", until(0, 0), vec![]),
         one(18, d(12, 23), "12/23~12/24 매주 수 캠프", none(), vec![(d(12, 30), Some("12/31~1/2 캠프"))]), one(19, d(12, 24), "매월 24일 2027/2/24까지 23:59 끝", none(), vec![]),
     ];
-    (all, vec![Loose { id: ics::id(&["a"]), title: "겨울 이불, 꺼내기".into(), done: false, color: Some(1) }, Loose { id: ics::id(&["b"]), title: "끝낸 것".into(), done: true, color: None }])
+    (all, vec![Loose { id: ics::id(&["a"]), title: "겨울 이불, 꺼내기".into(), done: false, color: Some(1), style: Style::from_code("full back=2f6fe0 strike") }, Loose { id: ics::id(&["b"]), title: "끝낸 것".into(), done: true, color: None, style: Style::default() }])
 }
 
 #[test]

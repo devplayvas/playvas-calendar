@@ -2,7 +2,7 @@
 //!
 //! Nothing is guessed silently. What cannot be read as it was meant is listed in `Read::left`,
 //! and what was taken over a little differently in `Read::altered`.
-use crate::{date::Date, more::{self, Clock, More, Sign}, note::{GUARD, LONGEST, Line, MORNING, REMIND_MOST, REMINDERS}, repeat::{Holidays, On, Repeat}};
+use crate::{date::Date, style::Style, more::{self, Clock, More, Sign}, note::{GUARD, LONGEST, Line, MORNING, REMIND_MOST, REMINDERS}, repeat::{Holidays, On, Repeat}};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
@@ -24,7 +24,7 @@ pub struct Found {
 pub struct Own { pub date: Date, pub line: Line, pub more: More }
 /// Something to do without a day.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Loose { pub id: String, pub title: String, pub done: bool, pub color: Option<u8> }
+pub struct Loose { pub id: String, pub title: String, pub done: bool, pub color: Option<u8>, pub style: Style }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Why {
@@ -349,7 +349,7 @@ impl File<'_> {
         // As it was written, unless another program changed the address since
         let (url, link) = (p.value("URL"), words(&p.text("X-PLAYVAS-LINK"), LINK));
         let link = if ours && !link.is_empty() && more::web(&link).as_deref().unwrap_or("") == url { link } else { [url, &link].into_iter().find_map(more::web).unwrap_or_default() };
-        let more = More { until: until.filter(|_| !open), place: words(&p.text("LOCATION"), PLACE), link, memo, sign: p.own("X-PLAYVAS-SIGN").and_then(|n| Sign::from_number(n.parse().ok()?)) };
+        let more = More { until: until.filter(|_| !open), place: words(&p.text("LOCATION"), PLACE), link, memo, sign: p.own("X-PLAYVAS-SIGN").and_then(|n| Sign::from_number(n.parse().ok()?)), style: style(p) };
         Ok((at, Line { done, time: at.time, title, span, repeat: None, remind, dday: p.own("X-PLAYVAS-DDAY") == Some("1") }, more))
     }
 }
@@ -376,6 +376,7 @@ fn readable(s: &str) -> String {
 /// The id of an entry that was written by this program.
 fn named(uid: &str) -> Option<String> { uid.strip_suffix(NAME).filter(|n| (1..=64).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_alphanumeric())).map(Into::into) }
 fn color(p: &Part) -> Option<u8> { p.own("X-PLAYVAS-COLOR").and_then(|n| n.parse().ok()).filter(|c| *c < 7) }
+fn style(p: &Part) -> Style { p.own("X-PLAYVAS-STYLE").map_or(Style::default(), Style::from_code) }
 fn put(line: &mut Line, date: Date) { if let Some((a, b)) = &mut line.span { *b = date.add(b.days_since(*a)); *a = date } }
 
 impl File<'_> {
@@ -431,7 +432,7 @@ pub fn read(text: &str, local: Local) -> Option<Read> {
             if p.kind == "VTODO" && !p.open && p.prop("DTSTART").is_none() && p.prop("DUE").is_none() {
                 let title = p.title();
                 let id = named(uid).unwrap_or_else(|| id(&["todo", uid, &title]));
-                if ids.insert(id.clone()) { all.loose.push(Loose { id, title, done: p.value("STATUS").eq_ignore_ascii_case("COMPLETED") || p.prop("COMPLETED").is_some(), color: color(p) }) }
+                if ids.insert(id.clone()) { all.loose.push(Loose { id, title, done: p.value("STATUS").eq_ignore_ascii_case("COMPLETED") || p.prop("COMPLETED").is_some(), color: color(p), style: style(p) }) }
                 continue;
             }
             match if p.open { Err(Why::Broken) } else { file.found(p, &mut all.altered) } {
@@ -496,6 +497,8 @@ impl Out {
     fn at(&mut self, name: &str, d: Date, t: Option<Clock>) {
         match t { Some(t) => self.line(&format!("{name}:{}", stamp(d, t))), None => self.line(&format!("{name};VALUE=DATE:{}", digits(d))) }
     }
+    fn style(&mut self, s: &Style) { if *s != Style::default() { self.line(&format!("X-PLAYVAS-STYLE:{}", s.code())) } }
+    #[allow(clippy::too_many_arguments)]
     fn entry(&mut self, id: &str, now: &str, date: Date, line: &Line, more: &More, color: Option<u8>, extra: impl FnOnce(&mut Out)) {
         self.line("BEGIN:VEVENT");
         self.line(&format!("UID:{id}{NAME}"));
@@ -522,6 +525,7 @@ impl Out {
         if let Some(d) = line.done { self.line(&format!("X-PLAYVAS-DONE:{}", d as u8)) }
         if line.dday { self.line("X-PLAYVAS-DDAY:1") }
         if let Some(c) = color { self.line(&format!("X-PLAYVAS-COLOR:{c}")) }
+        self.style(&more.style);
         if let Some(s) = more.sign { self.line(&format!("X-PLAYVAS-SIGN:{}", s as u8)) }
         for m in &line.remind {
             let n = *m as i32 - if line.time.is_none() { MORNING as i32 } else { 0 };
@@ -592,6 +596,7 @@ pub fn write(entries: &[Found], loose: &[Loose], now: &str) -> String {
         o.text("SUMMARY", &t.title);
         o.line(if t.done { "STATUS:COMPLETED" } else { "STATUS:NEEDS-ACTION" });
         if let Some(c) = t.color { o.line(&format!("X-PLAYVAS-COLOR:{c}")) }
+        o.style(&t.style);
         o.line("END:VTODO");
     }
     o.line("END:VCALENDAR");

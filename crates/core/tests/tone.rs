@@ -1,4 +1,4 @@
-use playvas_calendar_core::{place::Area, theme::*, tone::*};
+use playvas_calendar_core::{style::{COLORS, Wash, on}, place::Area, theme::*, tone::*};
 
 /// Repeatable numbers from 0 to 1.
 struct Dice(u64);
@@ -122,4 +122,40 @@ fn high_contrast_can_be_read() {
         let t = plain(&Plain { back, ink, sub: ink, mark, on_mark });
         assert!(low(&t, back).is_empty() && look(&[t.red]).is_some_and(|s| s.chroma > 0.05), "{:06x} {:?}", t.red, low(&t, back));
     }
+}
+
+/// Colours of the user: on a day, for text, and behind a title.
+#[test]
+fn everything_can_be_read_on_and_in_every_colour() {
+    let colours: Vec<u32> = COLORS.into_iter().chain((0..64u32).map(|n| (n >> 4) * 0x55_0000 + (n >> 2 & 3) * 0x5500 + (n & 3) * 0x55)).collect();
+    let mut bad = Vec::new();
+    for t in &THEMES { for back in [0, 0xffffff, 0x808080] {
+        let sheet = mix(back, t.sheet.0, t.sheet.1);
+        let read = |ink: u32, on: u32| contrast(ink, if t.shadow { mix(on, 0, SHADOW) } else { on });
+        let dim = |ink: u32, on: u32| { let on = if t.shadow { mix(on, 0, SHADOW * FADED) } else { on }; contrast(mix(on, ink, FADED), on) };
+        let mut least = |what: &str, v: f32, least: f32| if v < least - 0.02 { bad.push(format!("{} on {back:06x} {what}: {v:.2} < {least:.2}", t.name)) };
+        for &c in &colours {
+            for part in [100, 60, 10] {
+                let wash = Wash { color: c, part };
+                let (rgb, a) = t.wash(wash);
+                assert!((0.0..=WASH + 0.001).contains(&a) && rgb == c);
+                let on = mix(sheet, rgb, a);
+                // As good as without a colour, where that is not good enough either
+                let bare = |f: &dyn Fn(u32) -> f32, min: f32| min.min(f(sheet)).min(f(mix(if t.dark() { 0xffffff } else { 0 }, t.sheet.0, t.sheet.1)));
+                for (what, ink, min) in [("text", t.ink, 4.5), ("secondary", t.sub, 3.0), ("red", t.red, 3.0)] {
+                    least(&format!("{what} on {c:06x} {part}"), read(ink, on), bare(&|on| read(ink, on), min));
+                    least(&format!("past {what} on {c:06x} {part}"), dim(ink, mix(sheet, rgb, a * FADED)), bare(&|on| dim(ink, on), if ink == t.ink { 3.0 } else { 2.3 }));
+                }
+                for m in 0..7 { least(&format!("mark {m} on {c:06x} {part}"), read(t.seen(t.mark(m), Some(wash), MARKS), on), MARKS.min(read(t.ink, on))); }
+                least(&format!("text {c:06x} on {c:06x} {part}"), read(t.seen(c, Some(wash), TEXT), on), bare(&|on| read(t.ink, on), 4.5));
+            }
+            least(&format!("text {c:06x}"), read(t.seen(c, None, TEXT), sheet), 4.5f32.min(read(t.ink, sheet)));
+            least(&format!("mark {c:06x}"), read(t.seen(c, None, OWN), sheet), 1.9);
+            // Behind a title, and on a past day as well
+            least(&format!("on {c:06x}"), contrast(on(c), c), 4.5);
+            least(&format!("on past {c:06x}"), contrast(on(c), mix(sheet, c, FADED)), if COLORS.contains(&c) { 2.9 } else { 2.7 });
+            least(&format!("whole day {c:06x}"), read(t.ink, mix(sheet, c, t.banded(c).1)), 4.5f32.min(read(t.ink, sheet)));
+        }
+    } }
+    assert!(bad.is_empty(), "{}\n{}", bad.len(), bad.iter().step_by((bad.len() / 40).max(1)).cloned().collect::<Vec<_>>().join("\n"));
 }

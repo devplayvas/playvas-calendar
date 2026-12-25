@@ -24,7 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let num = |i: usize| p.get(i).and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
                 let f = Frame { w: w.parse()?, h: h.parse()?, scale: num(2), text: num(3) };
                 let theme = p.get(4).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
-                let c = p.get(5).filter(|o| !o.is_empty()).map_or_else(sample::december, |o| sample::on_duty(sample::december(), o));
+                let c = match p.get(5) { None | Some(&"") => sample::december(), Some(&"colours") => sample::colourful(), Some(&"dressed") => sample::dressed(sample::december()), Some(o) => sample::on_duty(sample::december(), o) };
                 // The picture as wide and high as the calendar
                 let back = p.get(6).map(|file| canvas.small(&PathBuf::from(&args[2]).join(file), 1920)).transpose()?;
                 let at = |back: &Small, x: i32, y: i32| back.at(tone::source(Fit::Fill, back.real, Area { x: 0, y: 0, w: f.w, h: f.h }, x as f32 + 0.5, y as f32 + 0.5).unwrap_or_default());
@@ -64,7 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             for (name, dark, desktop) in [("dark", true, 0x4f7a56), ("light", false, 0xe6ebe4)] {
                 let s = State {
                     today, start: true, visible: true, locked: false, week_start: 0, text: 100, weeks: 0, dim_past: true, lunar: 1, terms: true, week_numbers: false, ddays: true, saturday_blue: false, theme: 0, follow: true, accent: None, opacity: 0, dense: 86, least: 80, dark, desktop, color: 4,
-                    duties: duties.clone(), duties_on: true, usable: (true, false), remind: true, again: 10, todos: true, shield: false, by_weeks: true, one_click: false, peek: true, tray_date: true, tray_opens: true, keys: [(Some(HOTKEYS[0].2), false), (Some(HOTKEYS[1].2), true), (Some(HOTKEYS[2].2), false), (None, false)], listens: Some(2), several: false, backups: (0..9).map(|n| settings::Backup { day: today.add(-(n % 7)), before: (n > 6).then_some((15, 47)), file: format!("{n}") }).collect(), file: Some(Taken { name: "가족 달력.ics".into(), new: 128, known: 3, days: Some((today, today.add(400))), left: vec![Left { title: "월급날".into(), date: Some(today), why: Why::Rule }], altered: vec![Left { title: "정산".into(), date: Some(today), why: Why::LastDay }], done: false }), span: 0, trash: vec![Gone { id: "a".into(), title: "치과".into(), date: Some(today), repeats: true, left: 30 }, Gone { id: "b".into(), title: "책장 정리".into(), date: None, repeats: false, left: 1 }], ask: Some(Act::Restore("1".into())), version: env!("CARGO_PKG_VERSION").into(),
+                    duties: duties.clone(), duties_on: true, usable: (true, false), remind: true, again: 10, todos: true, overdue: false, shield: false, by_weeks: true, one_click: false, peek: true, tray_date: true, tray_opens: true, keys: [(Some(HOTKEYS[0].2), false), (Some(HOTKEYS[1].2), true), (Some(HOTKEYS[2].2), false), (None, false)], listens: Some(2), several: false, backups: (0..9).map(|n| settings::Backup { day: today.add(-(n % 7)), before: (n > 6).then_some((15, 47)), file: format!("{n}") }).collect(), file: Some(Taken { name: "가족 달력.ics".into(), new: 128, known: 3, days: Some((today, today.add(400))), left: vec![Left { title: "월급날".into(), date: Some(today), why: Why::Rule }], altered: vec![Left { title: "정산".into(), date: Some(today), why: Why::LastDay }], done: false }), span: 0, trash: vec![Gone { id: "a".into(), title: "치과".into(), date: Some(today), repeats: true, left: 30 }, Gone { id: "b".into(), title: "책장 정리".into(), date: None, repeats: false, left: 1 }], ask: Some(Act::Restore("1".into())), version: env!("CARGO_PKG_VERSION").into(),
                 };
                 let pictures = canvas.small_calendars(fonts, &sample::december(), scale, |theme| { let t = tone::dress(Choice { theme, follow: true, accent: None, opacity: 0 }, seen(desktop).as_ref()); (t, Options { look: t.look, ..o }) });
                 for (i, _) in PAGES.iter().enumerate() {
@@ -73,8 +73,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             // The small windows next to the calendar
-            let entry = |when: &str, title: &str, color: usize, done, note: &str| panel::Entry { when: when.into(), title: title.into(), color: PALETTE[color], done, note: note.into() };
-            let list = [entry("~31일", "연말 휴가", 4, None, ""), entry("10:00", "팀 회의", 4, None, ""), entry("18:00", "저녁 약속", 5, None, "30분 차이"), entry("", "장보기", 6, Some(false), ""), entry("", "택배 반품", 6, Some(true), "")];
+            let entry = |when: &str, title: &str, color: usize, done, note: &str| panel::Entry { when: when.into(), title: title.into(), color: color as u8, style: Default::default(), done, note: note.into() };
+            let list = [entry("~31일", "연말 휴가", 4, None, ""), entry("10:00", "팀 회의", 4, None, ""), entry("18:00", "저녁 약속", 5, None, "30분 차이"), panel::Entry { style: playvas_calendar_core::style::Style::from_code("marker back=ffe27a bold"), ..entry("", "장보기", 6, Some(false), "") }, entry("", "택배 반품", 6, Some(true), "")];
             for (name, dark, veil) in [("dark", true, false), ("light", false, false), ("dark-veil", true, true)] {
                 let c = panel::shade(dark);
                 let peek = |number: &str, weekday: &str, holiday: &str, words: &str| panel::Day { number: number.into(), weekday: weekday.into(), red: !holiday.is_empty(), holiday: holiday.into(), words: words.into(), lunar: "음 11.14".into(), entries: list.to_vec() };
@@ -89,17 +89,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 } }
                 if !veil { for (kind, f, head, chosen) in sample::forms() {
-                    let v = day::compose(scale, fonts, c, &f, &day::Around { head: &head, chosen, first: 0, moved: (kind == "empty").then_some((0, 0)), week_start: 0 }, 2000.0 * scale);
+                    let v = day::compose(scale, fonts, c, &f, &day::Around { head: &head, chosen, first: 0, moved: (kind == "empty").then_some((0, 0)), week_start: 0, dressing: None }, 2000.0 * scale);
+                    let (ink, _) = day::title_colors(&f, c);
                     let mut shapes = v.panel.shapes.clone();
                     shapes.extend(v.around(day::TITLE, scale, c).filter(|_| f.list.is_none()));
                     // What the text controls would show
                     let m = f.more_text();
                     let [first, second] = f.small();
                     for (r, (text, px, weight)) in v.fields.iter().zip([(f.title(), 15.0, Weight::Bold), (&*m.place, 13.0, Weight::Regular), (&*m.link, 13.0, Weight::Regular), (&*m.memo, 13.0, Weight::Regular), (&*first, 13.0, Weight::Regular), (&*second, 13.0, Weight::Regular)]) {
-                        if let Some(r) = r { for (i, l) in text.lines().enumerate() { let h = if text.contains('\n') { 18.0 * scale } else { r.h }; shapes.push(Shape::Text { rect: Rect { y: r.y + h * i as f32, h, ..*r }, text: l.into(), px: px * scale, weight, ink: Ink::Rgb(c.ink), faded: false, strike: false }) } }
+                        if let Some(r) = r { for (i, l) in text.lines().enumerate() { let h = if text.contains('\n') { 18.0 * scale } else { r.h }; shapes.push(Shape::Text { rect: Rect { y: r.y + h * i as f32, h, ..*r }, text: l.into(), px: px * scale, weight, ink: Ink::Rgb(if px > 14.0 { ink } else { c.ink }), faded: false, strike: false }) } }
                     }
                     save(format!("form-{name}-{kind}"), &shapes, &[], (day::WIDTH * scale).round(), v.h)?;
                 } }
+                if !veil {
+                    let (_, f, head, _) = &sample::forms()[2];
+                    for (kind, k) in sample::dressings() {
+                        let v = day::compose(scale, fonts, c, f, &day::Around { head, chosen: None, first: 0, moved: None, week_start: 0, dressing: Some(&k) }, 2000.0 * scale);
+                        save(format!("form-{name}-{kind}"), &v.panel.shapes, &[], (day::WIDTH * scale).round(), v.h)?;
+                    }
+                    let recent: Vec<_> = ["full", "marker back=ffe27a", "bar back=2f6fe0 bold", "plain ink=b3221a"].map(playvas_calendar_core::style::Style::from_code).into();
+                    let (p, h) = day::looks(scale, fonts, c, &day::Looks { style: recent[1], color: 4, event: true, several: false, recent: &recent });
+                    save(format!("looks-{name}"), &p.shapes, &[], (day::LOOK_WIDTH * scale).round(), h)?;
+                }
                 let months = panel::months(scale, fonts, c, 2026, (2026, 11), (2026, 12));
                 save(format!("months-{name}"), &months.shapes, &[], (panel::MONTHS.0 * scale).round(), (panel::MONTHS.1 * scale).round())?;
                 let colors: Vec<(u32, bool)> = PALETTE.iter().enumerate().map(|(i, c)| (*c, i == 4)).collect();
@@ -144,7 +155,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         "check" => {
             let day = |y, m, d| Date::new(y, m, d).unwrap();
-            let list = [sample::december(), sample::crowded(2026, 5, day(2026, 5, 24)), sample::crowded(2027, 2, day(2027, 2, 9)), sample::on_duty(sample::crowded(2026, 5, day(2026, 5, 24)), "주간 주간 야간 야간 비번 휴무")];
+            let list = [sample::december(), sample::crowded(2026, 5, day(2026, 5, 24)), sample::crowded(2027, 2, day(2027, 2, 9)), sample::on_duty(sample::crowded(2026, 5, day(2026, 5, 24)), "주간 주간 야간 야간 비번 휴무"), sample::dressed(sample::crowded(2026, 5, day(2026, 5, 24)))];
             let (mut n, mut wrong) = (0, 0);
             let only = args.get(2).and_then(|n| n.parse::<usize>().ok());
             for theme in THEMES.iter().enumerate().filter(|t| only.is_none_or(|n| n == t.0)).map(|t| t.1) { let (fonts, o) = (fonts.of(theme), Options { look: theme.look, ..o }); for c in &list { for scale in [1.0, 1.25, 1.5, 2.0] { for text in [0.85, 1.0, 1.4] { for w in (170..2600).step_by(97) { for h in (130..1500).step_by(71) {

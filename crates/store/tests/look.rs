@@ -198,8 +198,8 @@ fn a_broken_copy_changes_nothing() {
     assert!(s.backups().is_empty() && !f.0.join("calendar.restore").exists());
 }
 
-/// Takes away what version 4 added.
-const OLDER: &str = "DROP TABLE todo; ALTER TABLE entry DROP COLUMN until; ALTER TABLE entry DROP COLUMN place; ALTER TABLE entry DROP COLUMN link;
+/// Takes away what versions 5 and 4 added.
+const OLDER: &str = "DROP TABLE decor; DROP TABLE theme; ALTER TABLE entry DROP COLUMN style; DROP TABLE todo; ALTER TABLE entry DROP COLUMN until; ALTER TABLE entry DROP COLUMN place; ALTER TABLE entry DROP COLUMN link;
     ALTER TABLE entry DROP COLUMN memo; ALTER TABLE entry DROP COLUMN mark; ALTER TABLE entry DROP COLUMN off; PRAGMA user_version = 3";
 
 #[test]

@@ -16,6 +16,17 @@ pub fn message(owner: Option<HWND>, text: &str) {
     unsafe { MessageBoxW(owner, &HSTRING::from(text), w!("Playvas Calendar"), MB_OK | MB_ICONWARNING); }
 }
 
+/// The window of Windows for a colour. `own` = those that the user made in it.
+pub fn choose_color(owner: HWND, now: u32, own: &mut [u32; 16]) -> Option<u32> {
+    use windows::Win32::UI::Controls::Dialogs::*;
+    let swap = |c: u32| (c & 0xff) << 16 | (c & 0xff00) | (c >> 16 & 0xff);
+    let mut kept = own.map(|c| COLORREF(swap(c)));
+    let mut c = CHOOSECOLORW { lStructSize: size_of::<CHOOSECOLORW>() as u32, hwndOwner: owner, rgbResult: COLORREF(swap(now)), lpCustColors: kept.as_mut_ptr(), Flags: CC_RGBINIT | CC_FULLOPEN | CC_ANYCOLOR, ..Default::default() };
+    let done = unsafe { ChooseColorW(&mut c) }.as_bool();
+    *own = kept.map(|c| swap(c.0));
+    done.then(|| swap(c.rgbResult.0))
+}
+
 /// Today, and the milliseconds until tomorrow.
 pub fn now() -> (Date, u32) {
     let t = unsafe { GetLocalTime() };

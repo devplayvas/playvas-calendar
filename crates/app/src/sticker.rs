@@ -121,8 +121,8 @@ impl Sticker {
         let (todos, dated, memo) = match read() { Ok(r) => r, Err(e) => { eprintln!("to-dos not read: {e}"); return } };
         let skip = self.sheet.borrow().skip;
         self.sheet.replace(Sheet {
-            tasks: todos.iter().map(|t| Task { title: t.title.clone(), done: t.done.is_some(), color: t.color }).collect(),
-            dated: dated.iter().map(|(g, e)| Dated { group: *g, title: e.line.title.clone(), done: e.line.done == Some(true), when: listed_when(e, *g, today) }).collect(),
+            tasks: todos.iter().map(|t| Task { title: t.title.clone(), done: t.done.is_some(), color: t.color, style: t.style }).collect(),
+            dated: dated.iter().map(|(g, e)| Dated { group: *g, title: e.line.title.clone(), done: e.line.done == Some(true), when: listed_when(e, *g, today), color: e.color, style: e.more.style }).collect(),
             memo, skip,
         });
         self.todos.replace(todos);

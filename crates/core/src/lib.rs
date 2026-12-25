@@ -20,6 +20,7 @@ pub mod repeat;
 pub mod sample;
 pub mod settings;
 pub mod sticker;
+pub mod style;
 pub mod table;
 pub mod theme;
 pub mod tone;

@@ -1,5 +1,5 @@
 //! Tables of entries (`.csv`), as spreadsheets and other calendars write them.
-use crate::{date::Date, ics::*, more::{self, Clock, More}, note::{self, Line}};
+use crate::{style::Style, date::Date, ics::*, more::{self, Clock, More}, note::{self, Line}};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -127,7 +127,7 @@ pub fn read(text: &str) -> Option<Read> {
         parts.extend(r.iter().map(|f| f.trim()));
         let id = id(&parts);
         let done = Some(get(r, Column::Done)).filter(|d| !d.is_empty()).map(|d| yes(&d));
-        if get(r, Column::Date).is_empty() && let Some(done) = done { all.loose.push(Loose { id, title, done, color: None }); continue }
+        if get(r, Column::Date).is_empty() && let Some(done) = done { all.loose.push(Loose { id, title, done, color: None, style: Style::default() }); continue }
         let read = (|| {
             let begin = date(&get(r, Column::Date), day_first).ok_or(Why::Day)?;
             let whole = yes(&get(r, Column::Whole));
@@ -148,7 +148,7 @@ pub fn read(text: &str) -> Option<Read> {
             Ok((begin, from, span, until)) => {
                 let (memo, cut) = memo(&whole(r, Column::Memo));
                 if cut { all.altered.push(Left { title: title.clone(), date: Some(begin), why: Why::Memo }) }
-                let more = More { until, place: words(&get(r, Column::Place), 200), link: words(&get(r, Column::Link), LINK), memo, sign: None };
+                let more = More { until, place: words(&get(r, Column::Place), 200), link: words(&get(r, Column::Link), LINK), memo, ..More::default() };
                 all.entries.push(Found { id, date: begin, line: Line { done, time: from, title, span, ..Line::default() }, more, color: None, days: Vec::new(), ours: false });
             }
             Err(why) => all.left.push(Left { title, date: date(&get(r, Column::Date), day_first), why }),

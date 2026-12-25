@@ -1,5 +1,5 @@
 //! What an entry can say besides its line.
-use crate::{date::Date, layout::WEEKDAYS, note::{self, Near}};
+use crate::{date::Date, layout::WEEKDAYS, note::{self, Near}, style::Style};
 
 /// Letters that can be written in a memo.
 pub const MEMO: usize = 2000;
@@ -22,6 +22,7 @@ pub struct More {
     pub link: String,
     pub memo: String,
     pub sign: Option<Sign>,
+    pub style: Style,
 }
 impl More {
     /// What is written below the title: the place, or else the first line of the memo.

@@ -54,8 +54,8 @@ foreach ($s in $Steps -split ';') {
   $a = $s.Trim() -split ' ', 4
   switch ($a[0]) {
     'shot' { [D]::Shot($cal, "$Folder\$($a[1]).png") }
-    'on' { # on <s search, g settings, q quick entry, t small calendar of the taskbar, m months, d day under the mouse, e window of a day, l field of the to-dos, p sticker> shot <name> | click <x> <y> | text <text> | key <code> | wheel <by> | slide <x> <y> <to x> | pull <x> <y> <to x> | carry <x> <y> <to x> <to y>, and for windows with several fields: fill <field> <text> | press <field> <key> | reads
-      $h = win ('PlayvasCalendar' + @{ s = 'Search'; g = 'Settings'; q = 'Quick'; t = 'Corner'; m = 'Months'; d = 'Day'; e = 'Editor'; l = 'Slip'; p = 'Sticker' }[$a[1]]); $b = $s.Trim() -split ' ', 5
+    'on' { # on <s search, g settings, q quick entry, t small calendar of the taskbar, m months, d day under the mouse, e window of a day, l field of the to-dos, p sticker, k looks> shot <name> | click <x> <y> | text <text> | key <code> | wheel <by> | slide <x> <y> <to x> | pull <x> <y> <to x> | carry <x> <y> <to x> <to y>, and for windows with several fields: fill <field> <text> | press <field> <key> | reads
+      $h = win ('PlayvasCalendar' + @{ s = 'Search'; g = 'Settings'; q = 'Quick'; t = 'Corner'; m = 'Months'; d = 'Day'; e = 'Editor'; l = 'Slip'; p = 'Sticker'; k = 'Looks' }[$a[1]]); $b = $s.Trim() -split ' ', 5
       if ($h -eq [IntPtr]::Zero) { "no window $($a[1])"; break }
       $f = [D]::FindWindowExW($h, [IntPtr]::Zero, 'EDIT', [NullString]::Value)
       switch ($b[2]) {
@@ -82,6 +82,7 @@ foreach ($s in $Steps -split ';') {
       Start-Sleep -Milliseconds 200 }
     'info' { $r = rect $cal; "calendar $($r.L),$($r.T) $($r.Rr-$r.L)x$($r.B-$r.T) dpi $([D]::GetDpiForWindow($cal)) visible $([D]::IsWindowVisible($cal)) ex 0x$('{0:x}' -f [D]::GetWindowLongW($cal,-20))"; order }
     'click' { [void][D]::PostMessageW($cal, 0x201, [IntPtr]1, (xy ([int]$a[1]) ([int]$a[2]))); [void][D]::PostMessageW($cal, 0x202, [IntPtr]0, (xy ([int]$a[1]) ([int]$a[2]))) }
+    'cclick' { [void][D]::SendMessageW($cal, 0x201, [IntPtr]9, (xy ([int]$a[1]) ([int]$a[2]))); [void][D]::SendMessageW($cal, 0x202, [IntPtr]8, (xy ([int]$a[1]) ([int]$a[2]))) } # with Ctrl
     'down' { [void][D]::SendMessageW($cal, 0x201, [IntPtr]1, (xy ([int]$a[1]) ([int]$a[2]))) }
     'to' { [void][D]::SendMessageW($cal, 0x200, [IntPtr]1, (xy ([int]$a[1]) ([int]$a[2]))) }
     'hover' { $k = [Diagnostics.Stopwatch]::StartNew(); [void][D]::SendMessageW($cal, 0x200, [IntPtr]0, (xy ([int]$a[1]) ([int]$a[2]))); "hover: $([math]::Round($k.Elapsed.TotalMilliseconds, 1)) ms" }

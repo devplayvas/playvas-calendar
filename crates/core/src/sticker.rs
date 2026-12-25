@@ -10,6 +10,8 @@ pub const HEAD: f32 = 32.0;
 /// Rows of one entry.
 pub const ROW: f32 = 26.0;
 const PAD: f32 = 12.0;
+/// Least height of the memo while it is written, where the sheet is that high.
+const WRITING: f32 = 96.0;
 
 #[allow(clippy::too_many_arguments)]
 const fn paper(back: u32, side: u32, ink: u32, sub: u32, red: u32, chip: u32, accent: u32, edge: u32) -> Shade {
@@ -41,7 +43,8 @@ pub struct Dated { pub group: Group, pub title: String, pub done: bool, pub when
 /// What stands on it. `dated` is in the order of the groups.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Sheet { pub tasks: Vec<Task>, pub dated: Vec<Dated>, pub memo: String, /// Rows above the visible ones.
-    pub skip: usize }
+    pub skip: usize, /// The memo is being written.
+    pub writes: bool }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Spot { Close, More, Add, Task(usize), TaskCheck(usize), Dated(usize), DatedCheck(usize), Memo }
@@ -107,7 +110,12 @@ pub fn compose(s: f32, m: &dyn Measure, c: &'static Shade, k: &Sheet, (w, h): (f
     let mut last = rows.len();
     while last > 0 && room >= height(&rows[last - 1]) { room -= height(&rows[last - 1]); last -= 1 }
     let last = last.min(rows.len() - 1);
-    let skip = k.skip.min(last);
+    let mut skip = k.skip.min(last);
+    // While the memo is written it has some lines below its heading, and what stands above makes way for them
+    if k.writes && let Some(head) = rows.iter().position(|r| matches!(r, Row::Heading("메모", ..))) {
+        skip = skip.min(head);
+        while skip < head && bottom - top - rows[skip..=head].iter().map(height).sum::<f32>() < p.px(WRITING) { skip += 1 }
+    }
     let heights: Vec<f32> = rows.iter().map(height).collect();
     let mut y = top;
     let mut seen = 0;

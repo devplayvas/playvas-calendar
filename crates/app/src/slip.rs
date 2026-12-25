@@ -5,6 +5,7 @@ use playvas_calendar_core::{layout::{Ink, Rect, Shape}, place::Area};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::{Controls::EM_SETSEL, Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
 use windows::core::*;
@@ -34,9 +35,12 @@ pub fn open(what: What, text: &str, at: Area, scale: f32) -> Result<()> { unsafe
     if !close() { return Ok(()) }
     let hwnd = sheet::window(CLASS, w!("Playvas Calendar"), WS_EX_TOOLWINDOW | WS_EX_TOPMOST, at.x, at.y, at.w, at.h)?;
     let lines = what == What::Memo;
-    let field = Field::with(hwnd, &text.replace('\n', "\r\n"), PX, 400, lines, if lines { LONG } else { 500 }, scale, field_proc).inspect_err(|_| { let _ = DestroyWindow(hwnd); })?;
+    let face = crate::app::app().and_then(|a| a.written_in());
+    let field = Field::in_face(hwnd, &text.replace('\n', "\r\n"), PX, 400, lines, if lines { LONG } else { 500 }, scale, face, field_proc).inspect_err(|_| { let _ = DestroyWindow(hwnd); })?;
     let (w, h, side) = (at.w as f32, at.h as f32, inset(scale) as f32);
-    let tall = if lines { h - side * 2.0 } else { (PX * scale * 1.35).round() };
+    let corner = DWMWCP_ROUNDSMALL;
+    let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as *const _, size_of_val(&corner) as u32);
+    let tall = if lines { h - side } else { (PX * scale * 1.35).round() };
     let s = Rc::new(Slip { hwnd, field, what, was: text.into(), scale, closing: Cell::new(false) });
     OPEN.with(|o| *o.borrow_mut() = Some(s.clone()));
     // Only now: the control hears of its size through `field_proc`, which looks for the window
@@ -62,6 +66,7 @@ fn finish(save: bool) -> bool {
     OPEN.with(|o| o.borrow_mut().take());
     s.field.release();
     unsafe { let _ = DestroyWindow(s.hwnd); }
+    if s.what == What::Memo { sticker::written() }
     true
 }
 

@@ -3,6 +3,7 @@
 #[cfg(windows)] mod app;
 #[cfg(windows)] mod corner;
 #[cfg(windows)] mod editor;
+#[cfg(windows)] mod fetch;
 #[cfg(windows)] mod files;
 #[cfg(windows)] mod looks;
 #[cfg(windows)] mod months;

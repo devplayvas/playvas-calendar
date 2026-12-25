@@ -1,7 +1,7 @@
 //! Draws a layout with Direct2D on the CPU. No graphics device is created, which keeps memory use low.
 #![cfg(windows)]
-use playvas_calendar_core::{layout::*, more::Sign, panel::PICTURE, style::Wash, theme::{FADED, MARKS, OWN, TEXT, Face, Family, PALETTE, SHADOW, SHOWN, THEMES, Theme}};
-use std::{cell::RefCell, collections::{HashMap, HashSet}, path::Path};
+use playvas_calendar_core::{layout::*, more::Sign, panel::PICTURE, style::Wash, typeface::{BODY, DAY, Installed, MONTH, Sample}, theme::{FADED, MARKS, OWN, TEXT, Face, Family, PALETTE, SHADOW, SHOWN, THEMES, Theme}};
+use std::{cell::RefCell, collections::{HashMap, HashSet}, path::{Path, PathBuf}};
 use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
 use windows::Win32::Graphics::{Direct2D::{Common::*, *}, DirectWrite::*, Dxgi::Common::*, Imaging::*};
 use windows::Win32::System::Com::*;
@@ -21,6 +21,16 @@ pub const FONT_BOLD: &[u8] = include_bytes!("../../../assets/fonts/Pretendard-Bo
 const FONT_SERIF: &[u8] = include_bytes!("../../../assets/fonts/MonthSerif.otf");
 const FONT_LIGHT: &[u8] = include_bytes!("../../../assets/fonts/MonthLight.otf");
 
+/// The names of the typefaces that can be chosen, each with its own letters. `scripts/typefaces.py` makes it.
+const FONT_NAMES: &[u8] = include_bytes!("../../../assets/fonts/Names.ttc");
+
+/// Where a typeface is that was chosen.
+pub enum Source<'a> { Files(&'a [PathBuf]), Windows(&'a str) }
+/// One that was chosen, made to look as large as Pretendard and to stand on the same line.
+struct Custom { collection: IDWriteFontCollection, family: HSTRING, by: f32, /// Height of a line and of its letters above the baseline, for a text size of 1.
+    line: f32, rise: f32, /// Middle of the line through a text, from the top, and how thick it is.
+    strike: (f32, f32), fallback: Option<IDWriteFontFallback> }
+
 #[derive(PartialEq, Eq, Hash)]
 struct Measured { text: String, px: u32, weight: Weight, face: Option<Face> }
 pub struct Fonts {
@@ -35,29 +45,157 @@ pub struct Fonts {
     formats: RefCell<HashMap<(u32, Weight), IDWriteTextFormat>>,
     widths: RefCell<HashMap<Measured, f32>>,
     present: RefCell<HashMap<&'static str, bool>>,
+    /// For each of `typeface::PARTS`
+    custom: RefCell<[Option<Custom>; 3]>,
+    names: RefCell<Option<IDWriteFontCollection>>,
 }
+/// A collection of fonts that are part of the program.
+fn held(dw: &IDWriteFactory5, loader: &IDWriteInMemoryFontFileLoader, all: &[&'static [u8]]) -> Result<IDWriteFontCollection> { unsafe {
+    let set = dw.CreateFontSetBuilder()?;
+    for data in all {
+        // With an owner given the data is used in place instead of being copied.
+        set.AddFontFile(&loader.CreateInMemoryFontFileReference(dw, data.as_ptr().cast(), data.len() as u32, dw)?)?;
+    }
+    dw.CreateFontCollectionFromFontSet(&set.CreateFontSet()?)?.cast()
+} }
+/// A name in Korean if there is one, and in English.
+fn both(names: &IDWriteLocalizedStrings) -> Option<(String, String)> { unsafe {
+    let of = |place: PCWSTR| -> Option<String> {
+        let (mut i, mut found) = (0, BOOL(0));
+        names.FindLocaleName(place, &mut i, &mut found).ok()?;
+        if !found.as_bool() { return None }
+        let mut text = vec![0u16; names.GetStringLength(i).ok()? as usize + 1];
+        names.GetString(i, &mut text).ok()?;
+        text.pop();
+        Some(String::from_utf16_lossy(&text)).filter(|t| !t.is_empty())
+    };
+    let (ko, en) = (of(w!("ko-kr")), of(w!("en-us")));
+    let any = ko.clone().or(en.clone())?;
+    Some((any.clone(), en.unwrap_or(any)))
+} }
 impl Fonts {
+    /// Uses a typeface for a part of the calendar, or none of its own.
+    pub fn choose(&self, part: usize, from: Option<Source>) -> Result<()> {
+        let custom = from.map(|f| self.custom(part, f)).transpose();
+        self.widths.borrow_mut().clear();
+        let (custom, done) = match custom { Ok(c) => (c, Ok(())), Err(e) => (None, Err(e)) };
+        self.custom.borrow_mut()[part] = custom;
+        done
+    }
+    /// Whether a part has a typeface that can be used.
+    pub fn chose(&self, part: usize) -> bool { self.custom.borrow()[part].is_some() }
+    fn strike(&self, theme: &Theme, weight: Weight) -> Option<(f32, f32)> { if let Some(Face { family: Family::Chosen(n), .. }) = face(theme, weight) { self.custom.borrow()[n as usize].as_ref().map(|c| c.strike) } else { None } }
+    pub fn family(&self, part: usize) -> Option<String> { self.custom.borrow()[part].as_ref().map(|c| c.family.to_string()) }
+    /// How much larger the letters of a text control have to be.
+    pub fn by(&self, part: usize) -> f32 { self.custom.borrow()[part].as_ref().map_or(1.0, |c| c.by) }
+    fn custom(&self, part: usize, from: Source) -> Result<Custom> { unsafe {
+        let (collection, family): (IDWriteFontCollection, HSTRING) = match from {
+            Source::Windows(name) => (self.system.clone().ok_or_else(Error::empty)?, HSTRING::from(name)),
+            Source::Files(files) => {
+                let set = self.dw.CreateFontSetBuilder()?;
+                for f in files { set.AddFontFile(&self.dw.CreateFontFileReference(&HSTRING::from(f.as_os_str()), None)?)? }
+                let c: IDWriteFontCollection = self.dw.CreateFontCollectionFromFontSet(&set.CreateFontSet()?)?.cast()?;
+                let name = both(&c.GetFontFamily(0)?.GetFamilyNames()?).ok_or_else(Error::empty)?.1;
+                (c, HSTRING::from(name))
+            }
+        };
+        let face = |c: &IDWriteFontCollection, name: &HSTRING| -> Result<IDWriteFontFace> {
+            let (mut i, mut found) = (0, BOOL(0));
+            c.FindFamilyName(name, &mut i, &mut found)?;
+            if !found.as_bool() { return Err(Error::empty()) }
+            c.GetFontFamily(i)?.GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL)?.CreateFontFace()
+        };
+        // Top and bottom of a letter above the baseline, and its width, for a text size of 1
+        let ink = |f: &IDWriteFontFace, letter: char| -> Option<(f32, f32, f32)> {
+            let (mut glyph, mut m, mut all) = (0u16, DWRITE_GLYPH_METRICS::default(), DWRITE_FONT_METRICS::default());
+            f.GetGlyphIndices(&(letter as u32), 1, &mut glyph).ok()?;
+            f.GetDesignGlyphMetrics(&glyph, 1, &mut m, false).ok()?;
+            f.GetMetrics(&mut all);
+            let (em, top) = (all.designUnitsPerEm.max(1) as f32, m.verticalOriginY - m.topSideBearing);
+            let low = m.verticalOriginY - m.advanceHeight as i32 + m.bottomSideBearing;
+            Some((top as f32 / em, low as f32 / em, m.advanceWidth as f32 / em)).filter(|i| glyph != 0 && i.0 - i.1 > 0.1)
+        };
+        let new = face(&collection, &family)?;
+        let pretendard = match &self.own { Some(c) => face(c, &HSTRING::from("Pretendard"))?, None => face(self.system.as_ref().ok_or_else(Error::empty)?, &HSTRING::from("Malgun Gothic"))? };
+        // Dates are made of digits, everything else mostly of Korean letters
+        let letters = if part == BODY { ['가', '0', 'H'] } else { ['0', '가', 'H'] };
+        let (old, now) = letters.iter().find_map(|c| Some((ink(&pretendard, *c)?, ink(&new, *c)?))).ok_or_else(Error::empty)?;
+        // In some the last consonant hangs far below the others. It must not leave the line either
+        let whole = |f: &IDWriteFontFace| -> Option<(f32, f32)> {
+            let all: &[char] = if part == DAY { &['0'] } else if part == MONTH { &['0', '월'] } else { &['가', '글', '물', '옷', '한', '힘'] };
+            all.iter().map(|c| ink(f, *c)).try_fold((f32::MIN, f32::MAX), |a, i| i.map(|i| (a.0.max(i.0), a.1.min(i.1))))
+        };
+        let (old_all, all) = whole(&pretendard).zip(whole(&new)).unwrap_or(((old.0, old.1), (now.0, now.1)));
+        // As high, but not much wider
+        let by = ((old.0 - old.1) / (now.0 - now.1)).min(old.2 * 1.35 / now.2.max(0.1)).min((old_all.0 - old_all.1) * 1.22 / (all.0 - all.1)).clamp(0.4, 1.8);
+        let mut m = DWRITE_FONT_METRICS::default();
+        pretendard.GetMetrics(&mut m);
+        let em = m.designUnitsPerEm.max(1) as f32;
+        let (line, rise) = ((m.ascent + m.descent) as f32 / em, m.ascent as f32 / em + ((all.0 + all.1 + now.0 + now.1) * by - (old_all.0 + old_all.1 + old.0 + old.1)) / 4.0);
+        let strike = ((m.ascent as i32 - m.strikethroughPosition as i32) as f32 / em, m.strikethroughThickness as f32 / em);
+        // Korean letters that it does not have come from Pretendard
+        let fallback = || -> Result<IDWriteFontFallback> {
+            let own = self.own.as_ref().ok_or_else(Error::empty)?;
+            let build = self.dw.CreateFontFallbackBuilder()?;
+            let range = |a: char, b: char| DWRITE_UNICODE_RANGE { first: a as u32, last: b as u32 };
+            let name = HSTRING::from("Pretendard");
+            build.AddMapping(&[range('0', '9'), range('ㄱ', 'ㆎ'), range('가', '힣')], &[name.as_ptr()], own, None, None, 1.0 / by)?;
+            build.AddMappings(&self.dw.GetSystemFontFallback()?)?;
+            build.CreateFontFallback()
+        };
+        Ok(Custom { collection, family, by, line, rise, strike, fallback: fallback().inspect_err(|e| eprintln!("fallback: {e}")).ok() })
+    } }
+    /// The typefaces of the computer that have digits.
+    pub fn installed(&self) -> Vec<Installed> { unsafe {
+        let Some(all) = &self.system else { return Vec::new() };
+        (0..all.GetFontFamilyCount()).filter_map(|i| {
+            let family = all.GetFontFamily(i).ok()?;
+            let font = family.GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL).ok()?;
+            let has = |c: char| font.HasCharacter(c as u32).is_ok_and(|b| b.as_bool());
+            if font.IsSymbolFont().as_bool() || !has('0') || !has('A') { return None }
+            let (name, other) = both(&family.GetFamilyNames().ok()?)?;
+            // Not made for text, although they say nothing about it
+            if ["Symbol", "Emoji", "Icons", "MDL2"].iter().any(|w| other.contains(w)) { return None }
+            Some(Installed { name, other, korean: has('가') })
+        }).collect()
+    } }
+    /// The names of the free typefaces are needed only while the list is seen.
+    pub fn show_names(&self, on: bool) {
+        let mut names = self.names.borrow_mut();
+        if !on { *names = None } else if names.is_none() { *names = held(&self.dw, &self.loader, &[FONT_NAMES]).inspect_err(|e| eprintln!("names of the typefaces: {e}")).ok() }
+    }
+    /// A name in its own typeface, and how far its letters are from the middle of a line.
+    fn sample(&self, text: &str, px: f32, face: &Sample, room: f32) -> Result<(IDWriteTextLayout, f32)> { unsafe {
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let names = self.names.borrow();
+        let make = |px: f32| -> Result<IDWriteTextLayout> {
+            let l = self.dw.CreateTextLayout(&wide, &self.format(px, Weight::Regular)?, room, 1000.0)?;
+            let all = DWRITE_TEXT_RANGE { startPosition: 0, length: wide.len() as u32 };
+            let (collection, name) = match face { Sample::Pretendard => (None, String::new()), Sample::Free(n) => (names.as_ref(), format!("Playvas Name {n}")), Sample::Windows(n) => (self.system.as_ref(), n.clone()) };
+            if let Some(c) = collection { l.SetFontCollection(c, all)?; l.SetFontFamilyName(&HSTRING::from(name), all)? }
+            l.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() }, &self.dw.CreateEllipsisTrimmingSign(&l)?)?;
+            Ok(l)
+        };
+        let ink = |l: &IDWriteTextLayout| -> Result<(f32, f32)> { let o = l.GetOverhangMetrics()?; Ok((-o.top, 1000.0 + o.bottom)) };
+        let first = make(px)?;
+        let (top, bottom) = ink(&first)?;
+        let by = (px * 0.92 / (bottom - top).max(1.0)).clamp(0.7, 1.6);
+        let l = make((px * by).round())?;
+        let (top, bottom) = ink(&l)?;
+        Ok((l, (top + bottom) / 2.0))
+    } }
     /// Loads the bundled Pretendard, or falls back to Malgun Gothic.
     pub fn new() -> Result<Fonts> { unsafe {
         let dw: IDWriteFactory5 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
         let loader = dw.CreateInMemoryFontFileLoader()?;
         dw.RegisterFontFileLoader(&loader)?;
-        let load = || -> Result<IDWriteFontCollection> {
-            let set = dw.CreateFontSetBuilder()?;
-            for data in [FONT_REGULAR, FONT_SEMIBOLD, FONT_BOLD, FONT_SERIF, FONT_LIGHT] {
-                // With an owner given the data is used in place instead of being copied.
-                let file = loader.CreateInMemoryFontFileReference(&dw, data.as_ptr().cast(), data.len() as u32, &dw)?;
-                set.AddFontFile(&file)?;
-            }
-            dw.CreateFontCollectionFromFontSet(&set.CreateFontSet()?)?.cast()
-        };
-        let own = load().inspect_err(|e| eprintln!("bundled font not loaded: {e}")).ok();
+        let own = held(&dw, &loader, &[FONT_REGULAR, FONT_SEMIBOLD, FONT_BOLD, FONT_SERIF, FONT_LIGHT]).inspect_err(|e| eprintln!("bundled font not loaded: {e}")).ok();
         let mut system = None;
         dw.GetSystemFontCollection(false, &mut system, false)?;
         let system = system.map(|s| s.cast()).transpose()?;
         let even = dw.CreateTypography()?;
         even.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 })?;
-        let mut fonts = Fonts { dw, own, system, loader, even, symbols: HSTRING::new(), formats: Default::default(), widths: Default::default(), present: Default::default() };
+        let mut fonts = Fonts { dw, own, system, loader, even, symbols: HSTRING::new(), formats: Default::default(), widths: Default::default(), present: Default::default(), custom: Default::default(), names: Default::default() };
         fonts.symbols = HSTRING::from(if fonts.has("Segoe Fluent Icons") { "Segoe Fluent Icons" } else { "Segoe MDL2 Assets" });
         Ok(fonts)
     } }
@@ -88,12 +226,28 @@ impl Fonts {
         if let Some(face) = face(theme, weight) {
             // The fonts of Windows are only used for digits, and the syllable next to them stays in Pretendard
             let digits = DWRITE_TEXT_RANGE { startPosition: 0, length: text.bytes().take_while(u8::is_ascii_digit).count() as u32 };
+            if let Family::Chosen(part) = face.family {
+                if let Some(c) = &self.custom.borrow()[part as usize] {
+                    layout.SetFontCollection(&c.collection, all)?;
+                    layout.SetFontFamilyName(&c.family, all)?;
+                    layout.SetFontSize(px * c.by, all)?;
+                    layout.SetFontWeight(DWRITE_FONT_WEIGHT(face.weight as i32), all)?;
+                    layout.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, px * c.line, px * c.rise)?;
+                    // The dots of a shortened title take more room in some than the title itself
+                    if let (true, Some(own)) = (text.ends_with('…'), &self.own) {
+                        let dots = DWRITE_TEXT_RANGE { startPosition: wide.len() as u32 - 1, length: 1 };
+                        layout.SetFontCollection(own, dots)?; layout.SetFontFamilyName(w!("Pretendard"), dots)?; layout.SetFontSize(px, dots)?;
+                    }
+                    if let Some(f) = &c.fallback { layout.cast::<IDWriteTextLayout2>()?.SetFontFallback(f)? }
+                }
+                return Ok(layout);
+            }
             let (collection, name, range) = match face.family {
                 Family::Pretendard => (None, "", all),
                 Family::Serif => (self.own.as_ref(), "Playvas Month Serif", all),
                 Family::Light => (self.own.as_ref(), "Playvas Month Light", all),
                 Family::Windows(n) if self.has(n) => (self.system.as_ref(), n, digits),
-                Family::Windows(_) => return Ok(layout),
+                Family::Windows(_) | Family::Chosen(_) => return Ok(layout),
             };
             if let Some(c) = collection { layout.SetFontCollection(c, range)?; layout.SetFontFamilyName(&HSTRING::from(name), range)? }
             layout.SetFontWeight(DWRITE_FONT_WEIGHT(face.weight as i32), range)?;
@@ -113,12 +267,13 @@ impl Fonts {
 }
 /// The face of a theme for a text that has one.
 fn face(theme: &Theme, weight: Weight) -> Option<Face> {
-    match weight { Weight::Day => Some(theme.day), Weight::Month => Some(theme.month), Weight::Year => Some(theme.year), _ => None }
+    let text = |weight| (theme.text != Family::Pretendard).then_some(Face { family: theme.text, weight });
+    match weight { Weight::Day => Some(theme.day), Weight::Month => Some(theme.month), Weight::Year => Some(theme.year), Weight::Regular => text(400), Weight::SemiBold => text(600), Weight::Bold => text(700) }
 }
 impl Drop for Fonts {
     fn drop(&mut self) {
         self.formats.borrow_mut().clear();
-        self.own = None;
+        (self.own, self.custom, self.names) = Default::default();
         unsafe { let _ = self.dw.UnregisterFontFileLoader(&self.loader); }
     }
 }
@@ -319,7 +474,9 @@ impl Canvas {
                 }
                 Shape::Text { rect, text, px, weight, ink: i, faded, strike } => {
                     let t = fonts.shape(text, *px, *weight, theme)?;
-                    if *strike { t.SetStrikethrough(true, DWRITE_TEXT_RANGE { startPosition: 0, length: text.encode_utf16().count() as u32 })? }
+                    // Where it would be in Pretendard, whose middle the others have
+                    let through = if *strike { fonts.strike(theme, *weight) } else { None };
+                    if *strike && through.is_none() { t.SetStrikethrough(true, DWRITE_TEXT_RANGE { startPosition: 0, length: text.encode_utf16().count() as u32 })? }
                     let mut m = DWRITE_TEXT_METRICS::default();
                     t.GetMetrics(&mut m)?;
                     let (x, y) = (rect.x, (rect.y + (rect.h - m.height) / 2.0).round());
@@ -332,6 +489,13 @@ impl Canvas {
                         }
                     }
                     rt.DrawTextLayout(Vector2 { X: x, Y: y }, &t, paint(ink(*i, None), dim(*faded)), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+                    if let Some((at, thick)) = through { let k = (thick * px).round().max(1.0); fill(&Rect { x, y: (y + at * px - k / 2.0).round(), w: m.width, h: k }, 0.0, paint(ink(*i, None), dim(*faded))) }
+                }
+                Shape::Sample { rect: r, text, px, face, ink: i } => {
+                    let (t, middle) = fonts.sample(text, *px, face, r.w)?;
+                    rt.PushAxisAlignedClip(&rect(r), D2D1_ANTIALIAS_MODE_ALIASED);
+                    rt.DrawTextLayout(Vector2 { X: r.x, Y: (r.y + r.h / 2.0 - middle).round() }, &t, paint(ink(*i, None), 1.0), D2D1_DRAW_TEXT_OPTIONS_NONE);
+                    rt.PopAxisAlignedClip();
                 }
                 Shape::Veil { rect, faded } => { let (rgb, a) = theme.veil(); fill(rect, 2.0 * scale, paint(rgb, a * dim(*faded))) }
                 Shape::Check { rect, done, faded, on } => {
@@ -366,7 +530,7 @@ impl Canvas {
                 }
                 Shape::Icon { rect: r, icon, ink: i } => {
                     let glyph = match icon { Icon::Prev => 0xE76B, Icon::Next => 0xE76C, Icon::Search => 0xE721, Icon::Sync => 0xE753, Icon::Lock => 0xE72E, Icon::Unlock => 0xE785, Icon::Settings => 0xE713, Icon::More => 0xE712, Icon::Close => 0xE8BB,
-                        Icon::Screen => 0xE790, Icon::Date => 0xE787, Icon::Entries => 0xE73A, Icon::Duties => 0xE8AB, Icon::Data => 0xE8B7, Icon::About => 0xE946u16, Icon::Controls => 0xE765, Icon::Add => 0xE710, Icon::Clock => 0xE823, Icon::Bell => 0xEA8F, Icon::Repeat => 0xE8EE, Icon::Flag => 0xE7C1,
+                        Icon::Screen => 0xE7F4, Icon::Letters => 0xE8D2, Icon::Date => 0xE787, Icon::Entries => 0xE73A, Icon::Duties => 0xE8AB, Icon::Data => 0xE8B7, Icon::About => 0xE946u16, Icon::Controls => 0xE765, Icon::Add => 0xE710, Icon::Clock => 0xE823, Icon::Bell => 0xEA8F, Icon::Repeat => 0xE8EE, Icon::Flag => 0xE7C1,
                         Icon::Link => 0xE71B, Icon::Memo => 0xE8E4, Icon::Trash => 0xE74D, Icon::Restore => 0xE7A7, Icon::Sticker => 0xE70B, Icon::Palette => 0xE790, Icon::Smile => 0xE76E };
                     let px = match icon { Icon::Prev | Icon::Next => r.h * 0.42, Icon::Close => r.h * 0.32, _ => r.h * 0.52 };
                     symbol(glyph, r, px, paint(ink(*i, None), 0.88))?;
@@ -495,7 +659,7 @@ impl Canvas {
         let frame = Frame { w: (w * 2.0) as i32, h: (h * 2.0) as i32, scale, text: 1.0 };
         SHOWN.iter().map_while(|n| {
             let (theme, o) = look(*n);
-            let l = compose(frame, c, &Options { icons: &[], weeks: None, skip: None, ..o }, &fonts.of(&theme));
+            let l = compose(frame, c, &Options { icons: &[], weeks: None, skip: None, sizes: Sizes::default(), ..o }, &fonts.of(&theme));
             self.draw(&l, fonts, &theme, frame).and_then(|p| self.resized(&p, w as u32, h as u32)).inspect_err(|e| eprintln!("small calendar: {e}")).ok()
         }).collect()
     }

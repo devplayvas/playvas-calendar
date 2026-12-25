@@ -21,6 +21,7 @@ struct Word<'a> { rect: Rect, text: &'a str, ink: Ink, weight: Weight, faded: bo
 pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) -> Vec<String> {
     let mut bad = Vec::new();
     let s = f.scale;
+    let text = (f.text * o.sizes.body.max(o.sizes.day)).max(1.0);
     let whole = Rect { x: 0.0, y: 0.0, w: (f.w as f32).max((MIN_WIDTH * s).round()), h: (f.h as f32).max((MIN_HEIGHT * s).round()) };
     let mut solid: Vec<(Rect, &str)> = Vec::new(); // must not overlap
     let mut bars: Vec<Rect> = Vec::new();
@@ -47,7 +48,7 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
             Shape::Paper { rect, whole, .. } => { papers.push((*rect, *whole)); marks.push(*rect); rect }
             Shape::Wash { rect, wash, .. } => { if off_grid(rect) { bad.push(format!("off the pixel grid {shape:?}")) } washes.push((*rect, *wash)); rect }
             Shape::Sticker { rect, text, faint } => { stickers.push((*rect, text, *faint)); rect }
-            Shape::Picture { rect, .. } => rect,
+            Shape::Picture { rect, .. } | Shape::Sample { rect, .. } => rect,
             Shape::Veil { rect, .. } => { if !o.veil { bad.push("hidden title that nobody asked for".into()) } solid.push((*rect, "hidden title")); veils.push(*rect); rect }
             Shape::Fill { rect, ink, .. } => {
                 if matches!(ink, Ink::Mark(_) | Ink::Own(_)) { solid.push((*rect, "mark")); marks.push(*rect) }
@@ -194,7 +195,7 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
         match (c.info.get(&d.date).and_then(|i| i.duty.as_ref()), &mark[..]) {
             (None, []) => {}
             // No room next to the titles
-            (Some(_), []) if agenda && d.rect.w < 300.0 * s * f.text.max(1.0) => {}
+            (Some(_), []) if agenda && d.rect.w < 300.0 * s * text => {}
             (Some(k), [(r, color)]) if *color == k.color && (r.h <= 4.0 * s || here.iter().any(|w| inside(&w.rect, r) && (w.text == k.name || w.text == k.short))) => {}
             (k, m) => bad.push(format!("wrong duty {at:?} {k:?} {m:?}")),
         }
@@ -218,7 +219,7 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
         if free && l.lunar && term.is_none() && let Some(t) = lunar && !on_line(t, Ink::Sub) { bad.push(format!("lunar date missing {at:?}")) }
         if !agenda && !l.lunar && let Some(t) = lunar && on_line(t, Ink::Sub) { bad.push(format!("lunar date without room {at:?}")) }
         // As many entries drawn as counted, with their titles in order
-        if d.hidden > 0 && !here.iter().any(|w| w.text == format!("+{}", d.hidden)) { bad.push(format!("+{} missing {at:?}", d.hidden)) }
+        if d.hidden > 0 && !here.iter().any(|w| w.text == format!("+{}", d.hidden) || (d.hidden > 99 && w.ink == Ink::Note && (w.text == "+" || shortened(w.text, &format!("+{}", d.hidden))))) { bad.push(format!("+{} missing {at:?}", d.hidden)) }
         let middle = d.rect.x + d.rect.w / 2.0;
         let drawn_bars = if agenda { 0 } else { bars.iter().filter(|b| b.x <= middle && b.right() >= middle && b.y >= d.rect.y && b.bottom() <= d.rect.bottom() + 0.6).count() };
         if signs.len() + drawn_bars != d.shown { bad.push(format!("entries drawn {at:?} {}+{drawn_bars} / {}", signs.len(), d.shown)) }
@@ -231,7 +232,7 @@ pub fn audit(l: &Layout, f: Frame, c: &Content, o: &Options, m: &dyn Measure) ->
             let y = sign.y + sign.h / 2.0;
             // Its picture, where the day is wide enough
             let found = signs_at.iter().find(|(r, _)| inside(r, &d.rect) && r.y <= y && r.bottom() >= y && !bars.iter().any(|b| inside(r, b))).map(|r| r.1);
-            if found != *picture && !(found.is_none() && (o.veil || d.rect.w < if agenda { 280.0 } else { 100.0 } * s * f.text.max(1.0))) { bad.push(format!("wrong picture {at:?} {title:?}")) }
+            if found != *picture && !(found.is_none() && (o.veil || d.rect.w < if agenda { 280.0 } else { 100.0 } * s * text)) { bad.push(format!("wrong picture {at:?} {title:?}")) }
             if o.veil { if !veils.iter().any(|v| v.x >= sign.x && v.y <= y && v.bottom() >= y && inside(v, &d.rect)) { bad.push(format!("hidden title missing {at:?}")) } }
             else if !here.iter().any(|w| w.rect.x > sign.x && w.rect.y <= y && w.rect.bottom() >= y && shortened(w.text, title)) { bad.push(format!("title missing {at:?} {title:?}")) }
         }

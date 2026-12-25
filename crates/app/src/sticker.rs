@@ -67,6 +67,8 @@ pub fn put_back() { if let Some(s) = current() { s.put_back() } }
 pub fn refresh(app: &App) { if let Some(s) = current() { s.read(app) } }
 /// Whether it is what is seen at a place of the screen.
 pub fn covers(x: i32, y: i32) -> bool { current().is_some_and(|s| { let a = s.place(); unsafe { IsWindowVisible(s.hwnd) }.as_bool() && x >= a.x && x < a.right() && y >= a.y && y < a.bottom() }) }
+/// The memo is not written any more.
+pub fn written() { if let (Some(s), Some(app)) = (current(), app()) && std::mem::take(&mut s.sheet.borrow_mut().writes) { s.arrange(&app) } }
 pub fn guard(on: bool) { if let Some(s) = current() { let _ = shield(s.hwnd, on); } }
 pub fn paper() -> &'static Shade { &PAPERS[current().map_or(0, |s| s.color.get())].1 }
 pub fn paint(app: &App, color: usize) { if let Some(s) = current() { s.color.set(color); app.save("sticker_color", &color.to_string()); s.arrange(app) } }
@@ -84,7 +86,7 @@ pub fn write_new() {
 impl Sticker {
     fn dpi(&self) -> i32 { unsafe { GetDpiForWindow(self.hwnd).max(96) as i32 } }
     /// It grows with the text of the calendar.
-    fn scale(&self, app: &App) -> f32 { self.dpi() as f32 / 96.0 * app.text() }
+    fn scale(&self, app: &App) -> f32 { self.dpi() as f32 / 96.0 * app.body() }
     fn place(&self) -> Area { let mut r = RECT::default(); unsafe { let _ = GetWindowRect(self.hwnd, &mut r); } area(&r) }
     fn move_to(&self, a: Area) { unsafe { let _ = SetWindowPos(self.hwnd, None, a.x, a.y, a.w, a.h, SWP_NOACTIVATE | SWP_NOZORDER); } }
     fn put_back(&self) {
@@ -119,11 +121,11 @@ impl Sticker {
             Ok((store.todos(today)?, dated, store.setting("memo")?.unwrap_or_default()))
         };
         let (todos, dated, memo) = match read() { Ok(r) => r, Err(e) => { eprintln!("to-dos not read: {e}"); return } };
-        let skip = self.sheet.borrow().skip;
+        let (skip, writes) = { let s = self.sheet.borrow(); (s.skip, s.writes) };
         self.sheet.replace(Sheet {
             tasks: todos.iter().map(|t| Task { title: t.title.clone(), done: t.done.is_some(), color: t.color, style: t.style }).collect(),
             dated: dated.iter().map(|(g, e)| Dated { group: *g, title: e.line.title.clone(), done: e.line.done == Some(true), when: listed_when(e, *g, today), color: e.color, style: e.more.style }).collect(),
-            memo, skip,
+            memo, skip, writes,
         });
         self.todos.replace(todos);
         self.dated.replace(dated.into_iter().map(|d| d.1).collect());
@@ -131,7 +133,8 @@ impl Sticker {
     }
     fn arrange(&self, app: &App) {
         let a = self.place();
-        let (panel, most) = shown::compose(self.scale(app), &app.fonts, &PAPERS[self.color.get()].1, &self.sheet.borrow(), (a.w as f32, a.h as f32), app.veiled());
+        let paper = &PAPERS[self.color.get()].1;
+        let (panel, most) = shown::compose(self.scale(app), &app.fonts.of(&app.on_paper(paper)), paper, &self.sheet.borrow(), (a.w as f32, a.h as f32), app.veiled());
         self.panel.replace(Some(panel));
         self.most.set(most);
         let mut sheet = self.sheet.borrow_mut();
@@ -196,13 +199,17 @@ impl Sticker {
             Spot::Dated(_) => if let (Some(e), Some(row)) = (self.entry(spot), self.button(spot)) { app.edit_at(e.date, Some(&e.key()), None, Area { x: self.place().x, w: self.place().w, ..row }) },
             Spot::DatedCheck(_) => if let Some(e) = self.entry(spot) { app.change(|s| s.set_done(&e, e.line.done != Some(true))); },
             Spot::Memo => {
-                let Some(r) = self.panel.borrow().as_ref().and_then(|p| p.field) else { return };
+                if !slip::close() { return }
+                self.sheet.borrow_mut().writes = true;
+                self.arrange(app);
+                let Some(r) = self.panel.borrow().as_ref().and_then(|p| p.field) else { return written() };
                 let (s, text) = (self.scale(app), self.sheet.borrow().memo.clone());
                 let (r, side) = (self.on_screen(r), slip::inset(s));
-                // Enough for a few lines, also at the lower end
-                let h = (r.h + side * 2).max((96.0 * s) as i32);
-                let bottom = r.y + r.h + side;
-                self.slip(app, slip::What::Memo, &text, Area { x: r.x - side, y: (r.y - side).min(bottom - h), w: r.w + side * 2, h });
+                // Below the heading. A very low sheet has room for a few lines only beyond its lower end
+                let h = r.h.max((60.0 * s) as i32);
+                let end = place::home(self.place(), &work_areas()).bottom();
+                self.slip(app, slip::What::Memo, &text, Area { x: r.x - side, y: r.y.min(end - h), w: r.w + side * 2, h });
+                if !slip::is_open() { written() }
             }
         }
     }
@@ -256,7 +263,7 @@ unsafe extern "system" fn sticker_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARA
         WM_ENTERSIZEMOVE => { app.moves(true); slip::close(); }
         WM_EXITSIZEMOVE => { app.moves(false); let (a, dpi) = (s.place(), s.dpi()); s.wanted.set((a, dpi)); app.save("sticker", &format!("{},{},{},{},{dpi}", a.x, a.y, a.w, a.h)); }
         WM_DPICHANGED => { if !s.placing.get() { s.move_to(area(&*(l.0 as *const RECT))) } s.arrange(&app) }
-        WM_PAINT => { let p = s.panel.borrow(); let Some(p) = &*p else { return other() }; sheet::paint(&app, hwnd, &p.shapes, &[], &PAPERS[s.color.get()].1.theme(), s.scale(&app)) }
+        WM_PAINT => { let p = s.panel.borrow(); let Some(p) = &*p else { return other() }; sheet::paint(&app, hwnd, &p.shapes, &[], &app.on_paper(&PAPERS[s.color.get()].1), s.scale(&app)) }
         WM_ERASEBKGND => return LRESULT(1),
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => { let (x, y) = point(l); s.press(&app, x, y) }
         WM_MOUSEMOVE => if w.0 & LEFT_HELD != 0 { let (x, y) = point(l); s.drag(&app, x, y) } else { s.pressed.take(); },

@@ -1,4 +1,4 @@
-use playvas_calendar_core::{ics::{Left, Why}, date::Date, duty::{self, Duties}, find, hotkey::{HOTKEYS, Key}, layout::*, panel::{self, *}, settings::{self, *}, theme::{THEMES, contrast}};
+use playvas_calendar_core::{ics::{Left, Why}, date::Date, duty::{self, Duties}, find, hotkey::{HOTKEYS, Key}, layout::*, panel::{self, *}, settings::{self, *}, theme::{THEMES, contrast}, typeface::{self, Chosen, Installed, Stored, TYPEFACES}};
 
 struct Rough;
 impl Measure for Rough {
@@ -8,12 +8,16 @@ impl Measure for Rough {
 }
 const SCALES: [f32; 6] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.5];
 
+fn letters() -> Letters {
+    let own = |name: &str, other: &str, korean| Installed { name: name.into(), other: other.into(), korean };
+    Letters { installed: vec![own("맑은 고딕", "Malgun Gothic", true), own("Arial", "Arial", false), own("나눔고딕", "NanumGothic", true), own("아주 긴 이름을 가진 어느 회사의 전용 서체 네오 울트라 와이드", "Some Corporate Typeface Neo Ultra Wide Condensed", true)].into(), stored: vec![Stored::Coming, Stored::Failed, Stored::Here], ..Letters::default() }
+}
 fn state(order: &str) -> State {
     let today = Date::new(2026, 12, 23).unwrap();
     let mut duties = Duties::default();
     duties.set(duty::read(order), today, None);
     State {
-        today, start: true, visible: true, locked: false, week_start: 0, text: 100, weeks: 0, dim_past: true, lunar: 1, terms: false, week_numbers: false, ddays: true, saturday_blue: false, theme: 0, follow: true, accent: None, opacity: 0, dense: 86, least: 80, dark: true, desktop: 0x808080, color: 4,
+        today, start: true, visible: true, locked: false, week_start: 0, text: 100, letters: letters(), weeks: 0, dim_past: true, lunar: 1, terms: false, week_numbers: false, ddays: true, saturday_blue: false, theme: 0, follow: true, accent: None, opacity: 0, dense: 86, least: 80, dark: true, desktop: 0x808080, color: 4,
         duties, duties_on: true, usable: (true, false), remind: true, again: 10, todos: true, overdue: false, shield: false, by_weeks: true, one_click: false, peek: true, tray_date: true, tray_opens: true, keys: [(Some(HOTKEYS[0].2), false), (Some(HOTKEYS[1].2), true), (Some(HOTKEYS[2].2), false), (None, false)], listens: Some(2), several: false, backups: (0..9).map(|n| settings::Backup { day: today.add(-(n % 7)), before: (n > 6).then_some((15, 47)), file: format!("{n}") }).collect(), file: Some(Taken { name: "가족 달력.ics".into(), new: 128, known: 3, days: Some((today, today.add(400))), left: vec![Left { title: "월급날".into(), date: Some(today), why: Why::Rule }], altered: vec![Left { title: "정산".into(), date: Some(today), why: Why::LastDay }], done: false }), span: 0, trash: vec![Gone { id: "a".into(), title: "치과".into(), date: Some(today), repeats: true, left: 30 }, Gone { id: "b".into(), title: "책장 정리".into(), date: None, repeats: false, left: 1 }], ask: Some(Act::Restore("1".into())), version: "0.0.1".into(),
     }
 }
@@ -21,10 +25,18 @@ fn overlap(a: &Rect, b: &Rect) -> bool { a.right().min(b.right()) - a.x.max(b.x)
 
 /// Text lies next to other text, inside the window, and says all of what it should.
 fn check<A: Clone>(p: &Panel<A>, w: f32, h: f32, top: f32, what: &str) {
-    let texts: Vec<_> = p.shapes.iter().filter_map(|s| match s { Shape::Text { rect, text, px, weight, .. } => Some((*rect, text, *px, *weight)), _ => None }).filter(|t| t.0.y + t.0.h / 2.0 > top || t.0.y == 0.0).collect();
-    for (i, (r, t, px, weight)) in texts.iter().enumerate() {
+    // What was scrolled behind a part that is held is covered by it
+    let covers: Vec<(usize, Rect)> = p.shapes.iter().enumerate().skip(1).filter_map(|(i, s)| match s { Shape::Fill { rect, .. } if rect.x == 0.0 && rect.w >= w - 1.0 => Some((i, *rect)), _ => None }).collect();
+    let seen = |i: usize, r: &Rect| covers.iter().filter(|c| c.0 > i).fold(Some(*r), |r, (_, c)| {
+        let r = r?;
+        if c.y <= r.y && c.bottom() > r.y { let y = c.bottom().min(r.bottom()); Some(Rect { y, h: r.bottom() - y, ..r }).filter(|r| r.h > 0.5) } else if c.y < r.bottom() && c.bottom() >= r.bottom() { Some(Rect { h: c.y - r.y, ..r }) } else { Some(r) }
+    });
+    let samples: Vec<Rect> = p.shapes.iter().enumerate().filter_map(|(i, s)| match s { Shape::Sample { rect, .. } => seen(i, rect), _ => None }).collect();
+    let texts: Vec<_> = p.shapes.iter().enumerate().filter_map(|(i, s)| match s { Shape::Text { rect, text, px, weight, .. } => Some((seen(i, rect)?, text, *px, *weight, rect.h)), _ => None }).filter(|t| t.0.y + t.0.h / 2.0 > top || t.0.y == 0.0).collect();
+    for (i, (r, t, px, weight, high)) in texts.iter().enumerate() {
         assert!(r.x >= 0.0 && r.right() <= w + 0.6, "{what}: outside {t}");
-        assert!(Rough.width(t, *px, *weight) <= r.w + 0.6 && px * 1.2 <= r.h, "{what}: cut {t}");
+        assert!(!samples.iter().any(|b| overlap(r, b)), "{what}: {t} on the name of a typeface");
+        assert!(Rough.width(t, *px, *weight) <= r.w + 0.6 && px * 1.2 <= *high, "{what}: cut {t}");
         for (b, u, ..) in &texts[i + 1..] { assert!(!overlap(r, b), "{what}: {t} / {u}") }
     }
     for (i, (r, _)) in p.hits().iter().enumerate() {
@@ -42,11 +54,12 @@ fn every_page_of_the_settings_fits() {
             let (w, h) = ((SETTINGS.0 * scale).round(), (SETTINGS.1 * scale).round());
             let open = settings::compose(scale, &Rough, &s, page, 0.0);
             check(&open, w, h, (TOP * scale).round(), &what);
-            assert_eq!(open.field.is_some(), page == DUTY);
+            assert_eq!(open.field.is_some(), matches!(page, DUTY | LETTERS));
             // Everything can be reached by scrolling
             let end = settings::compose(scale, &Rough, &s, page, open.most);
             check(&end, w, h, (TOP * scale).round(), &what);
-            assert!(!end.shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text.ends_with('…'))), "{what}: shortened");
+            // Only the second name of a typeface may be too long
+            assert!(page == LETTERS || !end.shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text.ends_with('…'))), "{what}: shortened");
             let last = end.hits().iter().filter(|(r, a)| r.x > w * 0.21 && *a != Act::Close).map(|(r, _)| r.bottom()).fold(0.0, f32::max);
             assert!(last <= h, "{what}: {last} below {h}");
         } }
@@ -61,21 +74,21 @@ fn clicks_in_the_settings_do_what_they_show() {
     let on = |p: &Panel<Act>, name: &str| p.shapes.iter().rev().find_map(|s| match s { Shape::Text { rect, text, .. } if text == name => p.hit(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0), _ => None });
     // The first page has what is looked for first
     assert!(p(0).hits().iter().any(|h| h.1 == Act::Start(!s.start)));
-    assert_eq!(on(&p(1), "2주"), Some(Act::Weeks(2)));
-    assert_eq!(on(&p(1), "그대로"), Some(Act::DimPast(false)));
-    for (n, t) in THEMES.iter().enumerate() { assert_eq!(on(&p(1), t.name), Some(Act::Theme(n))) }
-    assert_eq!(on(&p(2), "자료"), Some(Act::Page(FILES)));
-    assert_eq!(on(&p(2), "모든 날"), Some(Act::Lunar(2)));
-    assert_eq!(on(&p(2), "음력"), None);
+    assert_eq!(on(&p(SCREEN), "2주"), Some(Act::Weeks(2)));
+    assert_eq!(on(&p(SCREEN), "그대로"), Some(Act::DimPast(false)));
+    for (n, t) in THEMES.iter().enumerate() { assert_eq!(on(&p(LOOKS), t.name), Some(Act::Theme(n))) }
+    assert_eq!(on(&p(DAYS), "자료"), Some(Act::Page(FILES)));
+    assert_eq!(on(&p(DAYS), "모든 날"), Some(Act::Lunar(2)));
+    assert_eq!(on(&p(DAYS), "음력"), None);
     // The desktop can only be followed by themes that have colours for it
-    let follow = |theme| settings::compose(1.0, &Rough, &State { theme, ..s.clone() }, 1, 0.0).hits().iter().any(|h| h.1 == Act::Follow(false));
+    let follow = |theme| settings::compose(1.0, &Rough, &State { theme, ..s.clone() }, SCREEN, 0.0).hits().iter().any(|h| h.1 == Act::Follow(false));
     assert!(follow(0) && follow(3) && ![1, 2, 4, 5].into_iter().any(follow));
     assert_eq!(on(&p(DUTY), "전체"), Some(Act::Order { all: true }));
     assert_eq!(on(&p(DUTY), "오늘부터"), None, "cannot be used now");
     // The first name on the page is that of today, colours come after it
     assert!(p(DUTY).hits().iter().any(|h| h.1 == Act::Align(1)) && p(DUTY).hits().iter().any(|h| h.1 == Act::DutyColor("야간".into(), 6)));
     assert!(p(FILES).hits().iter().any(|h| h.1 == Act::Restore("1".into())) && p(FILES).hits().iter().any(|h| h.1 == Act::Ask(None)));
-    assert_eq!(p(1).hit(730.0, 5.0), Some(Act::Close));
+    assert_eq!(p(SCREEN).hit(SETTINGS.0 - 2.0, 5.0), Some(Act::Close));
     // Older orders are only removed after a question
     let all = Act::Order { all: true };
     let mut s = State { several: true, ..s.clone() };
@@ -88,16 +101,47 @@ fn clicks_in_the_settings_do_what_they_show() {
 #[test]
 fn sliders_follow_the_mouse() {
     let s = state("");
-    let p = settings::compose(1.5, &Rough, &s, 1, 0.0);
-    let [opacity, text] = p.slides() else { panic!("{}", p.slides().len()) };
+    let p = settings::compose(1.5, &Rough, &s, SCREEN, 0.0);
+    let [opacity] = p.slides() else { panic!("{}", p.slides().len()) };
     let (a, b) = (opacity.track.x, opacity.track.right());
     assert_eq!([a - 300.0, a, (a + b) / 2.0, b, b + 900.0].map(|x| opacity.at(x)), [80, 80, 90, 100, 100].map(Act::Opacity));
     // Every value can be reached, and lies where it is drawn
-    let mut all: Vec<Act> = (0..=text.track.w as i32).map(|x| text.at(text.track.x + x as f32)).collect();
-    all.dedup();
-    assert_eq!(all, (80..=160).step_by(5).map(Act::Text).collect::<Vec<_>>());
-    let y = text.track.y;
-    assert!(p.slide(text.track.x, y) == Some(1) && p.slide(text.track.right(), y) == Some(1) && p.slide(text.track.x - 60.0, y).is_none() && p.hit(text.track.x + 5.0, y).is_none());
+    let p = settings::compose(1.5, &Rough, &s, LETTERS, 0.0);
+    let [text, month, day, body] = p.slides() else { panic!("{}", p.slides().len()) };
+    let every = |s: &Slide<Act>| { let mut all: Vec<Act> = (0..=s.track.w as i32).map(|x| s.at(s.track.x + x as f32)).collect(); all.dedup(); all };
+    assert_eq!(every(text), (80..=160).step_by(5).map(Act::Text).collect::<Vec<_>>());
+    for (s, does) in [(month, Act::MonthText as fn(u32) -> Act), (day, Act::DayText), (body, Act::BodyText)] { assert_eq!(every(s), (70..=180).step_by(5).map(does).collect::<Vec<_>>()) }
+    let y = month.track.y;
+    assert!(p.slide(month.track.x, y) == Some(1) && p.slide(month.track.right(), y) == Some(1) && p.slide(month.track.x - 60.0, y).is_none() && p.hit(month.track.x + 5.0, y).is_none());
+}
+
+#[test]
+fn typefaces_are_found_and_chosen() {
+    let l = letters();
+    let names = |kind, search: &str| typeface::list(kind, search, &l.installed, &l.stored).into_iter().map(|l| l.name).collect::<Vec<_>>();
+    // Everything is there once, also what the computer has as well
+    let all = typeface::list(0, "", &l.installed, &l.stored);
+    assert_eq!(all.len(), 2 + TYPEFACES.len() + 3);
+    assert_eq!(all[2], typeface::Line { chosen: Chosen::Windows("나눔고딕".into()), name: "나눔고딕".into(), note: "Nanum Gothic".into(), sample: typeface::Sample::Free(0) });
+    assert_eq!((&*all[3].note, &*all[4].note, all[5].note.starts_with("받기 ")), ("받기 실패", "Spoqa Han Sans Neo", true));
+    assert_eq!(names(6, ""), ["나눔고딕", "맑은 고딕", "아주 긴 이름을 가진 어느 회사의 전용 서체 네오 울트라 와이드", "Arial"]);
+    // By the beginnings of the syllables, by either name, with and without spaces
+    assert!(names(0, "ㄴㄴㅅㄱㅆ").len() == 2 && names(0, "nanum pen") == ["나눔손글씨 펜"] && names(0, "나눔 고딕").contains(&"나눔고딕코딩".to_string()) && names(0, "malgun") == ["맑은 고딕"] && names(0, "프리텐") == ["프리텐다드"]);
+    assert!(names(3, "고딕").is_empty() && names(1, "").len() + names(2, "").len() + names(3, "").len() + names(4, "").len() + names(5, "").len() == TYPEFACES.len() + 1);
+    for (n, t) in TYPEFACES.iter().enumerate() {
+        assert_eq!(Chosen::read(&Chosen::Free(n).code()), Chosen::Free(n), "{}", t.name);
+        assert!((1..=2).contains(&t.files.len()) && t.files.iter().all(|f| f.sha256.len() == 64 && f.size > 100_000 && f.size < 16_000_000 && !f.at.contains(' ')), "{}", t.name);
+        assert_eq!(TYPEFACES.iter().filter(|o| o.latin == t.latin || o.name == t.name).count(), 1);
+    }
+    for c in [Chosen::Theme, Chosen::Pretendard, Chosen::Windows("맑은 고딕: 굵게".into())] { assert_eq!(Chosen::read(&c.code()), c) }
+    assert_eq!([Chosen::read("free:gone"), Chosen::read("windows:"), Chosen::read("x")], [Chosen::Theme, Chosen::Theme, Chosen::Theme]);
+    // The list is scrolled below what is held, and every line of it can be reached
+    let s = State { letters: l.clone(), ..state("") };
+    let end = settings::compose(1.0, &Rough, &s, LETTERS, 1e9);
+    assert!(end.hits().iter().any(|h| h.1 == Act::Face(Chosen::Windows("Arial".into()))) && end.slides().len() == 4 && end.field.is_some());
+    // A search that finds nothing
+    let none = State { letters: Letters { search: "없는 글꼴".into(), ..l }, ..s };
+    assert_eq!(settings::compose(1.0, &Rough, &none, LETTERS, 0.0).most, 0.0);
 }
 
 #[test]
@@ -144,7 +188,7 @@ fn a_low_screen_can_be_scrolled() {
         let open = settings::compose_in(h, scale, &Rough, &s, page, 0.0);
         let end = settings::compose_in(h, scale, &Rough, &s, page, open.most);
         check(&end, (SETTINGS.0 * scale).round(), h, (TOP * scale).round(), PAGES[page].0);
-        if page == 1 { assert!(open.most > 0.0 && end.hits().iter().any(|(r, a)| *a == Act::Size(3) && r.bottom() <= h), "{h}") }
+        if page == SCREEN { assert!(end.hits().iter().any(|(r, a)| *a == Act::Size(3) && r.bottom() <= h), "{h}") }
     } }
 }
 

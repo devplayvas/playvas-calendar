@@ -43,7 +43,7 @@ pub fn sheet() -> Sheet {
     Sheet {
         tasks: vec![Task { title: "겨울옷 정리".into(), ..Task::default() }, Task { title: "프린터 잉크 주문".into(), color: Some(3), ..Task::default() }, Task { title: "여권 사진".into(), color: Some(1), style: Style::from_code("marker back=ffe27a bold"), ..Task::default() }],
         dated: vec![dated(Group::Late, "세탁소 옷 찾기", false, "3일 지남"), dated(Group::Late, "보험 서류 보내기", false, "1일 지남"), dated(Group::Today, "장보기", false, ""), dated(Group::Today, "부장님 회신", false, "18:00"), dated(Group::Today, "택배 반품", true, ""), dated(Group::Week, "관리비 이체", false, "목"), dated(Group::Week, "선물 포장", false, "금")],
-        memo: "주차 등록 12가 3456\n공유기 비밀번호 바꿈".into(), skip: 0,
+        memo: "주차 등록 12가 3456\n공유기 비밀번호 바꿈".into(), skip: 0, writes: false,
     }
 }
 pub fn sheet_much() -> Sheet {
@@ -51,7 +51,7 @@ pub fn sheet_much() -> Sheet {
     Sheet {
         tasks: (0..40).map(|i| Task { title: if i % 3 == 0 { long.into() } else { format!("할 일 {i}\n둘째 줄") }, done: i > 35, color: (i % 2 == 0).then_some((i % 7) as u8), style: Style::from_code(LOOKS[i % LOOKS.len()]) }).collect(),
         dated: (0..24).map(|i| Dated { group: [Group::Late, Group::Today, Group::Week, Group::Next][i / 6], title: long.into(), done: i % 6 == 5, when: ["3일 지남", "18:00", "12:30", "금"][i / 6].into(), color: 3, style: Style::from_code(LOOKS[i % LOOKS.len()]) }).collect(),
-        memo: format!("{long} {long}\n\n띄어쓰기없이아주길게이어서쓴제목하나띄어쓰기없이아주길게이어서쓴제목하나\n\t👨‍👩‍👧‍👦 a\n"), skip: 0,
+        memo: format!("{long} {long}\n\n띄어쓰기없이아주길게이어서쓴제목하나띄어쓰기없이아주길게이어서쓴제목하나\n\t👨‍👩‍👧‍👦 a\n"), skip: 0, writes: false,
     }
 }
 

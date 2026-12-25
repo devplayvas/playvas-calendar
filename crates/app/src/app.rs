@@ -2,8 +2,8 @@
 //!
 //! Two windows: `hub` is never shown and owns the notification area icon and the clock,
 //! `calendar` is the visible one. Nothing runs between events, and no picture is kept after it was handed to Windows.
-use crate::{corner, editor, files, looks::{self, About}, months, peek, quick, search, settings, slip, sticker, system::*, toast::*};
-use playvas_calendar_core::{date::{Date, days_in_month}, day, duty::Duties, form::{self, At}, ics, table, holiday, hotkey::{self, HOTKEYS}, layout::*, lunar, note::{self, Line, Near}, place::{self, Area, Edge, Preset}, panel::{self, Shade}, remind, sticker::{Group, PAPERS}, style::{self, Style}, settings::{self as shown, AGAIN, Act, SIZE_NAMES, State, WEEKS}, theme::{THEMES, Theme}, tone::{self, Choice, Seen}};
+use crate::{corner, editor, fetch, files, looks::{self, About}, months, peek, quick, search, settings, slip, sticker, system::*, toast::*};
+use playvas_calendar_core::{date::{Date, days_in_month}, day, duty::Duties, form::{self, At}, ics, table, holiday, hotkey::{self, HOTKEYS}, layout::*, lunar, note::{self, Line, Near}, place::{self, Area, Edge, Preset}, panel::{self, Shade}, remind, sticker::{Group, PAPERS}, style::{self, Style}, settings::{self as shown, AGAIN, Act, Letters, PART, SIZE_NAMES, State, WEEKS}, theme::{Family, THEMES, Theme}, tone::{self, Choice, Seen}, typeface::{self, Chosen, Stored, TYPEFACES}};
 use playvas_calendar_render::*;
 use playvas_calendar_store::{Due, Entry, Key, Scope, Store, Todo};
 use std::cell::{Cell, RefCell};
@@ -38,6 +38,9 @@ const RESTS: u32 = 400;
 const LATE: i64 = 5;
 /// Missed reminders older than this many days are left out.
 const OLDEST: i64 = 7;
+/// Settings with the size and the typeface of each of `PARTS`.
+const SIZE_KEYS: [&str; 3] = ["text_month", "text_day", "text_body"];
+const FACE_KEYS: [&str; 3] = ["font_month", "font_day", "font_body"];
 /// `MK_LBUTTON`
 const LEFT_HELD: usize = 1;
 /// `MK_CONTROL`
@@ -57,8 +60,9 @@ struct View {
     start: Option<(Date, u32)>,
     today: Date,
     theme: usize,
-    /// Text size in percent
+    /// Text size in percent, and that of each of `PARTS` on top of it
     text: u32,
+    sizes: [u32; 3],
     locked: bool,
     lunar: Moon,
     terms: bool,
@@ -170,7 +174,7 @@ pub fn listed_when(e: &Entry, group: Group, today: Date) -> String {
 }
 
 /// What the small calendars of the settings depend on.
-pub type Dress = (Option<Seen>, Option<Theme>, bool, Option<usize>, bool, (u32, bool, u32), f32);
+pub type Dress = (u32, Option<Seen>, Option<Theme>, bool, Option<usize>, bool, (u32, bool, u32), f32);
 fn short(d: Date) -> String { let (_, m, k) = d.ymd(); format!("{m}/{k}") }
 
 pub struct App {
@@ -242,6 +246,16 @@ pub struct App {
     copies: Cell<bool>,
     startup: Startup,
     taskbar: u32,
+    /// For each of `PARTS`
+    faces: RefCell<[Chosen; 3]>,
+    /// How often one of them was changed.
+    worn: Cell<u32>,
+    typefaces: PathBuf,
+    /// Where the free ones are, once the settings were open.
+    stored: RefCell<Vec<Stored>>,
+    /// What is used as soon as it has come, and for which part (0 = all).
+    awaited: Cell<Option<(usize, usize)>>,
+    fetched: fetch::Results,
 }
 
 thread_local! { static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) }; }
@@ -278,13 +292,14 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> { unsafe {
     let setting = |key: &str| store.setting(key).ok().flatten();
     let number = |key: &str| setting(key).and_then(|v| v.parse::<u32>().ok());
     let (year, month, _) = today.ymd();
-    let view = View { year, month, skip: None, start: None, today, by_weeks: number("by_weeks") != Some(0), one_click: number("one_click") == Some(1), peek: number("peek") != Some(0), tray_date: number("tray_date") != Some(0), tray_opens: number("tray_opens") != Some(0), veil: number("veil") == Some(1), shield: number("shield") == Some(1), theme: number("theme").map(|n| n as usize).filter(|n| *n < THEMES.len()).unwrap_or(0), text: number("text").unwrap_or(100).clamp(80, 160), locked: number("locked") == Some(1), lunar: moon(number("lunar").unwrap_or(1)), dim_past: number("dim_past") != Some(0), week_numbers: number("week_numbers") == Some(1), follow: number("follow") != Some(0), accent: number("accent").and_then(|n| (n as usize).checked_sub(1)).filter(|n| *n < tone::ACCENTS.len()), terms: number("terms") != Some(0),
+    let view = View { year, month, skip: None, start: None, today, by_weeks: number("by_weeks") != Some(0), one_click: number("one_click") == Some(1), peek: number("peek") != Some(0), tray_date: number("tray_date") != Some(0), tray_opens: number("tray_opens") != Some(0), veil: number("veil") == Some(1), shield: number("shield") == Some(1), theme: number("theme").map(|n| n as usize).filter(|n| *n < THEMES.len()).unwrap_or(0), text: number("text").unwrap_or(100).clamp(80, 160), sizes: SIZE_KEYS.map(|k| number(k).filter(|n| (PART.0..=PART.1).contains(n)).unwrap_or(100)), locked: number("locked") == Some(1), lunar: moon(number("lunar").unwrap_or(1)), dim_past: number("dim_past") != Some(0), week_numbers: number("week_numbers") == Some(1), follow: number("follow") != Some(0), accent: number("accent").and_then(|n| (n as usize).checked_sub(1)).filter(|n| *n < tone::ACCENTS.len()), terms: number("terms") != Some(0),
         ddays: number("ddays") != Some(0), duties: number("duties") != Some(0), saturday_blue: number("saturday_blue") == Some(1), week_start: number("week_start").unwrap_or(0).min(1), weeks: number("weeks").filter(|n| WEEKS.contains(n)).unwrap_or(0),
         opacity: number("opacity").filter(|n| (30..=100).contains(n)).unwrap_or(0), remind: number("remind") != Some(0), again: number("again").filter(|n| AGAIN.contains(n)).unwrap_or(10), marked: None, todos: setting("todos").is_some_and(|v| v != "0"), overdue: number("overdue") == Some(1) };
     // Before there was a sticker, the calendar was that much wider to its left and right
     let wider = setting("todos").and_then(|v| { let (l, r) = v.split_once(',')?; Some((l.parse::<i32>().ok()?, r.parse::<i32>().ok()?)) });
     let keys = HOTKEYS.map(|(_, name, usual)| (setting(name).and_then(|k| hotkey::Key::read(&k)).unwrap_or(Some(usual)), false));
     let duties = duties(&store);
+    let faces = FACE_KEYS.map(|k| Chosen::read(&setting(k).unwrap_or_default()));
     let color = number("color").filter(|c| *c < 7);
     let saved: Option<Vec<i32>> = setting("place").and_then(|v| v.split(',').map(|n| n.parse().ok()).collect());
 
@@ -305,9 +320,10 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> { unsafe {
         hub, calendar: Default::default(), store: RefCell::new(store), fonts: Fonts::new()?, canvas: Canvas::new()?, tray: Tray::new(hub), view: Cell::new(view),
         wanted: Cell::new((Area { x: 0, y: 0, w: 0, h: 0 }, 96)), dragging: Default::default(), placing: Default::default(), edited: Default::default(), data: RefCell::new(Loaded::empty(year, month, today)),
         loaded: Default::default(), layout: Default::default(), drawn: Default::default(), behind: Default::default(), seen: Default::default(), plain: Default::default(), pressed: Default::default(), pressed_at: Default::default(), carry: Default::default(), turning: Default::default(), turns: Default::default(), quiet: Default::default(), wheel: Default::default(), raised: Default::default(), looks: Default::default(), picked: Default::default(), copies: Default::default(),
-        taskbar: RegisterWindowMessageW(w!("TaskbarCreated")), startup: Startup::new(&folder, other)?,
+        taskbar: RegisterWindowMessageW(w!("TaskbarCreated")), startup: Startup::new(&folder, other)?, faces: RefCell::new(faces), worn: Default::default(), typefaces: folder.join("fonts"), stored: Default::default(), awaited: Default::default(), fetched: Default::default(),
     });
     app.startup.keep();
+    for part in 0..3 { app.wear(part); }
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
 
     let work = work_areas();
@@ -420,20 +436,79 @@ impl App {
     pub fn solid(&self) -> Theme { let t = self.dressed(self.view.get().theme, 100); Theme { sheet: (t.sheet.0, 1.0), ..t } }
     fn dressed(&self, theme: usize, opacity: u32) -> Theme {
         let v = self.view.get();
-        self.plain.get().unwrap_or_else(|| tone::dress(Choice { theme, follow: v.follow, accent: v.accent, opacity }, self.seen.get().as_ref()))
+        self.plain.get().unwrap_or_else(|| tone::dress(Choice { theme, follow: v.follow, accent: v.accent, opacity }, self.seen.get().as_ref())).with(self.families())
+    }
+    fn families(&self) -> [Option<Family>; 3] {
+        let faces = self.faces.borrow();
+        std::array::from_fn(|i| match &faces[i] { Chosen::Theme => None, Chosen::Pretendard => Some(Family::Pretendard), _ => self.fonts.chose(i).then_some(Family::Chosen(i as u8)) })
+    }
+    /// Colours of the sticker with the typeface of the entries.
+    pub fn on_paper(&self, c: &Shade) -> Theme { c.theme().with([None, None, self.families()[typeface::BODY]]) }
+    /// Loads the typeface that was chosen for a part. `false` = it cannot be used now.
+    fn wear(&self, part: usize) -> bool {
+        let chosen = self.faces.borrow()[part].clone();
+        let r = match &chosen {
+            Chosen::Theme | Chosen::Pretendard => self.fonts.choose(part, None),
+            Chosen::Free(n) => self.fonts.choose(part, Some(Source::Files(&fetch::paths(&self.typefaces, *n)))),
+            Chosen::Windows(n) => self.fonts.choose(part, Some(Source::Windows(n))),
+        };
+        self.worn.set(self.worn.get().wrapping_add(1));
+        r.inspect_err(|e| eprintln!("typeface not loaded: {e}")).is_ok()
+    }
+    /// Uses a typeface for a part (0 = all), or fetches it first.
+    pub fn choose_face(&self, part: usize, c: Chosen) {
+        self.awaited.set(None);
+        if let Chosen::Free(n) = c && !fetch::is_here(&self.typefaces, n) {
+            self.awaited.set(Some((part, n)));
+            let coming = self.stored.borrow().get(n) == Some(&Stored::Coming);
+            let now = if coming || fetch::begin(self.typefaces.clone(), n, self.fetched.clone(), self.hub) { Stored::Coming } else { Stored::Failed };
+            if let Some(s) = self.stored.borrow_mut().get_mut(n) { *s = now }
+            return settings::refresh(self);
+        }
+        let mut done = true;
+        for i in (0..3).filter(|i| part == 0 || part == i + 1) {
+            self.faces.borrow_mut()[i] = c.clone();
+            self.save(FACE_KEYS[i], &c.code());
+            done &= self.wear(i);
+        }
+        self.redraw(None);
+        corner::refresh(self);
+        sticker::refresh(self);
+        settings::refresh(self);
+        if !done { message(None, "글꼴을 열 수 없음") }
+    }
+    /// Files of typefaces have come, or have not.
+    fn fetched(&self) {
+        for (n, done) in self.fetched.take() {
+            if let Some(s) = self.stored.borrow_mut().get_mut(n) { *s = if done { Stored::Here } else { Stored::Failed } }
+            if done && let Some((part, _)) = self.awaited.get().filter(|a| a.1 == n) { self.choose_face(part, Chosen::Free(n)) }
+        }
+        settings::refresh(self);
+    }
+    /// Looks which of the free typefaces are here, when the list is opened.
+    pub fn look_for_faces(&self) {
+        let before = self.stored.take();
+        self.stored.replace((0..TYPEFACES.len()).map(|n| if fetch::is_here(&self.typefaces, n) { Stored::Here } else { before.get(n).copied().filter(|s| *s == Stored::Coming).unwrap_or_default() }).collect());
+    }
+    /// The typeface of the entries for a text control: its name, its files, and how much larger its letters have to be.
+    pub fn written_in(&self) -> Option<(String, Vec<PathBuf>, f32)> {
+        if !self.fonts.chose(typeface::BODY) { return None }
+        let (files, by) = (match &self.faces.borrow()[typeface::BODY] { Chosen::Free(n) => fetch::paths(&self.typefaces, *n), _ => Vec::new() }, self.fonts.by(typeface::BODY));
+        Some((self.fonts.family(typeface::BODY)?, files, by))
     }
     pub fn theme(&self) -> Theme { let v = self.view.get(); self.dressed(v.theme, v.opacity) }
     /// Colours of the other windows.
     pub fn shade(&self) -> &'static Shade { panel::shade(self.theme().dark()) }
-    pub fn dress(&self, scale: f32) -> Dress { let v = self.view.get(); (self.seen.get(), self.plain.get(), v.follow, v.accent, v.dim_past, (v.week_start, v.saturday_blue, self.loaded.get()), scale) }
+    pub fn dress(&self, scale: f32) -> Dress { let v = self.view.get(); (self.worn.get(), self.seen.get(), self.plain.get(), v.follow, v.accent, v.dim_past, (v.week_start, v.saturday_blue, self.loaded.get()), scale) }
     /// The calendar in every theme, for the settings.
     pub fn pictures(&self, scale: f32) -> Vec<Picture> {
         self.canvas.small_calendars(&self.fonts, &self.data.borrow().content, scale, |n| { let t = self.dressed(n, 0); (t, self.options(&t)) })
     }
     pub fn options(&self, theme: &Theme) -> Options {
         let v = self.view.get();
+        let [month, day, body] = v.sizes.map(|n| n as f32 / 100.0);
         Options {
-            lunar: v.lunar, dim_past: v.dim_past, week_numbers: v.week_numbers, look: theme.look, skip: v.skip, start: v.start, list_from: None, veil: v.veil, lit: v.todos, week_start: v.week_start, weeks: Some(v.weeks).filter(|n| *n > 0), saturday_blue: v.saturday_blue,
+            sizes: Sizes { month, day, body }, lunar: v.lunar, dim_past: v.dim_past, week_numbers: v.week_numbers, look: theme.look, skip: v.skip, start: v.start, list_from: None, veil: v.veil, lit: v.todos, week_start: v.week_start, weeks: Some(v.weeks).filter(|n| *n > 0), saturday_blue: v.saturday_blue,
             icons: if v.locked { &[Icon::Sticker, Icon::Search, Icon::Lock, Icon::Settings, Icon::More] } else { &[Icon::Sticker, Icon::Search, Icon::Unlock, Icon::Settings, Icon::More] },
         }
     }
@@ -810,7 +885,7 @@ impl App {
         let several = duties.rotas.len() > 1;
         let usable = (new || (duties.rotas.len() > 1 && !order.is_empty()), new && now.is_some());
         State {
-            today: v.today, start: self.startup.is_on(), visible: self.visible(), locked: v.locked, week_start: v.week_start, text: v.text, weeks: v.weeks, dim_past: v.dim_past, lunar: v.lunar as u32, terms: v.terms, week_numbers: v.week_numbers, ddays: v.ddays, saturday_blue: v.saturday_blue,
+            today: v.today, start: self.startup.is_on(), visible: self.visible(), locked: v.locked, week_start: v.week_start, text: v.text, letters: Letters { sizes: v.sizes, chosen: self.faces.borrow().clone(), stored: self.stored.borrow().clone(), ..Letters::default() }, weeks: v.weeks, dim_past: v.dim_past, lunar: v.lunar as u32, terms: v.terms, week_numbers: v.week_numbers, ddays: v.ddays, saturday_blue: v.saturday_blue,
             theme: v.theme, follow: v.follow, accent: v.accent, opacity: v.opacity, dense: (theme.sheet.1 * 100.0).round() as u32, least: THEMES[v.theme].least_opacity(), dark: theme.dark(), desktop: self.seen.get().map_or(0x5b6b7c, |s| tone::oklch(s.light, s.chroma, s.hue)), color: store.color, duties, duties_on: v.duties, usable, remind: v.remind, again: v.again, todos: v.todos, overdue: v.overdue, by_weeks: v.by_weeks, one_click: v.one_click, peek: v.peek, tray_date: v.tray_date, tray_opens: v.tray_opens, keys: self.keys.get(), listens: None, shield: v.shield, several, backups: store.backups().into_iter().map(|c| shown::Backup { day: c.day, before: c.before, file: c.file.to_string_lossy().into() }).collect(), file: None, span: 0,
             trash: store.trash().unwrap_or_else(|e| { eprintln!("trash not read: {e}"); Vec::new() }).into_iter().map(|t| shown::Gone { id: t.id, title: if !v.veil { t.title } else if t.date.is_some() { "일정".into() } else { "할 일".into() }, date: t.date, repeats: t.repeats, left: t.left }).collect(), ask, version: env!("CARGO_PKG_VERSION").into(),
         }
@@ -824,6 +899,9 @@ impl App {
             Act::WeekStart(n) => self.set("week_start", n, |v| (v.week_start, v.skip, v.start) = (n, None, None)),
             Act::Size(n) => self.resize(n),
             Act::Text(n) => self.set("text", n, |v| v.text = n),
+            Act::MonthText(n) => self.set(SIZE_KEYS[0], n, |v| v.sizes[0] = n),
+            Act::DayText(n) => self.set(SIZE_KEYS[1], n, |v| v.sizes[1] = n),
+            Act::BodyText(n) => self.set(SIZE_KEYS[2], n, |v| v.sizes[2] = n),
             Act::Weeks(n) => self.set("weeks", n, |v| (v.weeks, v.skip, v.start) = (n, None, None)),
             Act::DimPast(on) => self.set("dim_past", on as u32, |v| v.dim_past = on),
             Act::Lunar(n) => self.set("lunar", n, |v| v.lunar = moon(n)),
@@ -873,20 +951,20 @@ impl App {
             }
             Act::EmptyTrash => { self.change(|s| s.clear_trash(true)); }
             Act::Source => { show(env!("CARGO_PKG_REPOSITORY")); }
-            Act::Page(_) | Act::Close | Act::Order { .. } | Act::Ask(_) | Act::Restore(_) | Act::Listen(_) | Act::Import | Act::TakeIn | Act::Leave | Act::Span(_) | Act::Export { .. } => {}
+            Act::Part(_) | Act::Kind(_) | Act::Face(_) | Act::Page(_) | Act::Close | Act::Order { .. } | Act::Ask(_) | Act::Restore(_) | Act::Listen(_) | Act::Import | Act::TakeIn | Act::Leave | Act::Span(_) | Act::Export { .. } => {}
         }
     }
     /// Shows a value of a slider without storing it. Returns whether it is another one.
     pub fn try_out(&self, a: &Act) -> bool {
         let before = self.view.get();
         let mut v = before;
-        match a { Act::Opacity(n) => v.opacity = *n, Act::Text(n) => v.text = *n, _ => {} }
-        let other = (v.opacity, v.text) != (before.opacity, before.text);
+        match a { Act::Opacity(n) => v.opacity = *n, Act::Text(n) => v.text = *n, Act::MonthText(n) => v.sizes[0] = *n, Act::DayText(n) => v.sizes[1] = *n, Act::BodyText(n) => v.sizes[2] = *n, _ => {} }
+        let other = (v.opacity, v.text, v.sizes) != (before.opacity, before.text, before.sizes);
         if other { self.view.set(v); self.redraw(None) }
         other
     }
     /// Stores what was tried out.
-    pub fn keep(&self) { let v = self.view.get(); self.save("opacity", &v.opacity.to_string()); self.save("text", &v.text.to_string()); }
+    pub fn keep(&self) { let v = self.view.get(); self.save("opacity", &v.opacity.to_string()); self.save("text", &v.text.to_string()); for (key, n) in SIZE_KEYS.iter().zip(v.sizes) { self.save(key, &n.to_string()); } }
     fn set_duties(&self, f: impl FnOnce(&mut Duties, Date)) {
         let (order, colors) = {
             let mut d = self.duties.borrow_mut();
@@ -1066,6 +1144,8 @@ impl App {
     pub fn locked(&self) -> bool { self.view.get().locked }
     /// Size of the text, 1 = 100%.
     pub fn text(&self) -> f32 { self.view.get().text as f32 / 100.0 }
+    /// Size of the entries, within the same limits as in the calendar.
+    pub fn body(&self) -> f32 { (self.text() * self.view.get().sizes[typeface::BODY] as f32 / 100.0).clamp(0.5, 2.4) }
     fn undo(&self, redo: bool) {
         let day = self.change(|s| if redo { s.redo() } else { s.undo() }).flatten();
         if let Some(d) = day && !self.layout.borrow().as_ref().is_some_and(|l| l.days.iter().any(|p| p.date == d)) { self.show_day(d) }
@@ -1385,6 +1465,7 @@ unsafe extern "system" fn hub_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         WM_TIMER if w.0 == MIDNIGHT => app.check_day(),
         WM_TIMER if w.0 == REMIND => app.remind(),
         ANSWER => app.answer(),
+        fetch::FETCHED => app.fetched(),
         WM_HOTKEY => app.hotkey((w.0 as usize).wrapping_sub(1)),
         WM_TIMER if w.0 == DESKTOP => {
             app.follow_desktop();

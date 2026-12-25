@@ -24,3 +24,5 @@ pub mod style;
 pub mod table;
 pub mod theme;
 pub mod tone;
+pub mod typeface;
+mod typeface_table;

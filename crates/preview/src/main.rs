@@ -4,6 +4,7 @@
 //!   preview panel <output folder> [scale]
 //!   preview check [number of a theme]
 //!   preview contrast
+//!   preview faces <folder with the typefaces> <output folder> <n> <of>: checks every typeface, the n-th of so many parts of the list
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use playvas_calendar_core::{audit::audit, date::Date, layout::*, place::Area, sample, theme::*, tone::{self, Choice, Fit}};
@@ -53,7 +54,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             } }
         }
         "panel" => {
-            use playvas_calendar_core::{day, sticker, duty::{self, Duties}, find::find, hotkey::HOTKEYS, panel::{self, Found}, ics::{Left, Why}, settings::{self, Act, Gone, PAGES, State, Taken}};
+            use playvas_calendar_core::{day, sticker, duty::{self, Duties}, find::find, hotkey::HOTKEYS, panel::{self, Found}, ics::{Left, Why}, settings::{self, Act, Gone, Letters, PAGES, State, Taken}, typeface::Stored};
+            fonts.show_names(true);
             let canvas = Canvas::new()?;
             let scale = args.get(3).map_or(Ok(1.0), |s| s.parse::<f32>())?;
             let seen = |c: u32| tone::look(&[c]);
@@ -63,7 +65,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             duties.set(duty::read("주간 주간 야간 야간 비번 휴무"), today, None);
             for (name, dark, desktop) in [("dark", true, 0x4f7a56), ("light", false, 0xe6ebe4)] {
                 let s = State {
-                    today, start: true, visible: true, locked: false, week_start: 0, text: 100, weeks: 0, dim_past: true, lunar: 1, terms: true, week_numbers: false, ddays: true, saturday_blue: false, theme: 0, follow: true, accent: None, opacity: 0, dense: 86, least: 80, dark, desktop, color: 4,
+                    today, start: true, visible: true, locked: false, week_start: 0, text: 100, letters: Letters { installed: fonts.installed().into(), stored: vec![Stored::Coming, Stored::Failed, Stored::Here], ..Letters::default() }, weeks: 0, dim_past: true, lunar: 1, terms: true, week_numbers: false, ddays: true, saturday_blue: false, theme: 0, follow: true, accent: None, opacity: 0, dense: 86, least: 80, dark, desktop, color: 4,
                     duties: duties.clone(), duties_on: true, usable: (true, false), remind: true, again: 10, todos: true, overdue: false, shield: false, by_weeks: true, one_click: false, peek: true, tray_date: true, tray_opens: true, keys: [(Some(HOTKEYS[0].2), false), (Some(HOTKEYS[1].2), true), (Some(HOTKEYS[2].2), false), (None, false)], listens: Some(2), several: false, backups: (0..9).map(|n| settings::Backup { day: today.add(-(n % 7)), before: (n > 6).then_some((15, 47)), file: format!("{n}") }).collect(), file: Some(Taken { name: "가족 달력.ics".into(), new: 128, known: 3, days: Some((today, today.add(400))), left: vec![Left { title: "월급날".into(), date: Some(today), why: Why::Rule }], altered: vec![Left { title: "정산".into(), date: Some(today), why: Why::LastDay }], done: false }), span: 0, trash: vec![Gone { id: "a".into(), title: "치과".into(), date: Some(today), repeats: true, left: 30 }, Gone { id: "b".into(), title: "책장 정리".into(), date: None, repeats: false, left: 1 }], ask: Some(Act::Restore("1".into())), version: env!("CARGO_PKG_VERSION").into(),
                 };
                 let pictures = canvas.small_calendars(fonts, &sample::december(), scale, |theme| { let t = tone::dress(Choice { theme, follow: true, accent: None, opacity: 0 }, seen(desktop).as_ref()); (t, Options { look: t.look, ..o }) });
@@ -152,6 +154,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("{} at {:.0}%: {}", t.name, t.sheet.1 * 100.0, worst.iter().map(|(n, v, min)| format!("{n} {v:.1}{}", if v < min { " (low)" } else { "" })).collect::<Vec<_>>().join(", "));
                 if worst.iter().any(|(_, v, min)| v < min) { std::process::exit(1) }
             }
+        }
+        "faces" => {
+            use playvas_calendar_core::typeface::{Installed, TYPEFACES};
+            let canvas = Canvas::new()?;
+            let (folder, out) = (PathBuf::from(&args[2]), PathBuf::from(&args[3]));
+            let (part, of): (usize, usize) = (args[4].parse()?, args[5].parse()?);
+            let own: Vec<Installed> = fonts.installed();
+            let every = TYPEFACES.len() + own.len();
+            let crowded = sample::crowded(2026, 5, Date::new(2026, 5, 24).unwrap());
+            let (mut n, mut wrong) = (0, 0);
+            for i in (part..every).step_by(of) {
+                let t = Instant::now();
+                let (name, done) = match TYPEFACES.get(i) {
+                    Some(f) => { let files: Vec<_> = f.files.iter().map(|f| folder.join(f.name())).collect(); (f.latin, (0..3).try_for_each(|p| fonts.choose(p, Some(Source::Files(&files))))) }
+                    None => { let name = &own[i - TYPEFACES.len()].name; (&**name, (0..3).try_for_each(|p| fonts.choose(p, Some(Source::Windows(name))))) }
+                };
+                if let Err(e) = done { println!("{name}: {e}"); wrong += 1; continue }
+                let took = t.elapsed();
+                let theme = THEMES[i % THEMES.len()].with(std::array::from_fn(|i| Some(Family::Chosen(i as u8))));
+                let (m, o) = (fonts.of(&theme), Options { look: theme.look, ..o });
+                let mut bad = Vec::new();
+                for c in [&sample::december(), &crowded] { for scale in [1.0, 1.5] { for text in [0.8, 1.0, 1.4] { for w in (170..2400).step_by(223) { for h in (130..1400).step_by(179) {
+                    let f = Frame { w: (w as f32 * scale) as i32, h: (h as f32 * scale) as i32, scale, text };
+                    n += 1;
+                    bad.extend(audit(&compose(f, c, &o, &m), f, c, &o, &m).into_iter().take(1).map(|b| (f, b)));
+                } } } } }
+                if !bad.is_empty() { wrong += 1; println!("{name}: {} problems, {:?}", bad.len(), bad[0]) }
+                if i < TYPEFACES.len() {
+                    let f = Frame { w: 700, h: 300, scale: 1.0, text: 1.0 };
+                    let l = compose(f, &sample::december(), &Options { weeks: Some(2), ..o }, &m);
+                    canvas.save(&canvas.draw(&l, fonts, &theme, f)?, &out.join(format!("face-{i:02}.png")))?;
+                }
+                if took.as_millis() > 200 { println!("{name}: loaded in {} ms", took.as_millis()) }
+            }
+            println!("{n} sizes with {} typefaces, {wrong} with problems", (part..every).step_by(of).count());
+            if wrong > 0 { std::process::exit(1) }
         }
         "check" => {
             let day = |y, m, d| Date::new(y, m, d).unwrap();

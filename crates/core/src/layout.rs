@@ -46,7 +46,7 @@ pub enum Ink { Normal, Sub, Red, Blue, Accent, /// Words of the accent next to a
 pub enum Tone { Outside, Today, Holiday }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Icon { Prev, Next, Search, Sync, Lock, Unlock, Settings, More, Close, /// Pages of the settings.
-    Screen, Date, Entries, Duties, Controls, Data, About, /// What was read in a line.
+    Screen, Letters, Date, Entries, Duties, Controls, Data, About, /// What was read in a line.
     Add, Clock, Bell, Repeat, Flag, /// The details of an entry, and the trash.
     Link, Memo, Trash, Restore, /// The sheet of sticky paper.
     Sticker, /// Colours and a sticker for a day.
@@ -54,6 +54,8 @@ pub enum Icon { Prev, Next, Search, Sync, Lock, Unlock, Settings, More, Close, /
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Shape {
+    /// A name in its own typeface, as large as the others next to it.
+    Sample { rect: Rect, text: String, px: f32, face: crate::typeface::Sample, ink: Ink },
     /// The one sheet everything lies on.
     Sheet { rect: Rect },
     Tint { rect: Rect, tone: Tone },
@@ -158,8 +160,16 @@ pub struct Frame {
     /// Text size chosen by the user. 1.0 = normal.
     pub text: f32,
 }
+/// Text sizes that were chosen on top of `Frame::text`. 1.0 = normal.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Sizes { /// The name of the month and the year.
+    pub month: f32, /// The numbers of the days.
+    pub day: f32, /// Entries, and everything else.
+    pub body: f32 }
+impl Default for Sizes { fn default() -> Self { Sizes { month: 1.0, day: 1.0, body: 1.0 } } }
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
+    pub sizes: Sizes,
     pub week_start: u32,
     /// Number of weeks shown. `None` = automatic.
     pub weeks: Option<u32>,
@@ -185,7 +195,7 @@ pub struct Options {
     pub lit: bool,
 }
 impl Default for Options {
-    fn default() -> Self { Options { week_start: 0, weeks: None, lunar: Moon::Main, dim_past: true, week_numbers: false, look: Look::default(), saturday_blue: false, icons: &[Icon::Search, Icon::Sync, Icon::Lock, Icon::Settings], skip: None, start: None, list_from: None, veil: false, lit: false } }
+    fn default() -> Self { Options { sizes: Sizes::default(), week_start: 0, weeks: None, lunar: Moon::Main, dim_past: true, week_numbers: false, look: Look::default(), saturday_blue: false, icons: &[Icon::Search, Icon::Sync, Icon::Lock, Icon::Settings], skip: None, start: None, list_from: None, veil: false, lit: false } }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -406,7 +416,9 @@ struct Size { s: f32, body: f32, small: f32, num: f32, line: f32, pad: f32,
     /// Height of the line with the date. It is compared as it is and drawn at whole pixels.
     top: f32,
     /// Size of the numbers in the list, and the largest above dots.
-    list_num: f32,
+    list_num: f32, dot_num: f32,
+    /// Size of the text next to the name of the month, which is larger.
+    month: f32,
     /// Size that the numbers can reach at this width, not rounded. What fits next to them is decided with it.
     wide: f32,
     /// Width for text in a day, a little less than the narrowest day has. It grows with every pixel of the window,
@@ -417,36 +429,43 @@ fn ramp(v: f32, from: f32, to: f32) -> f32 { ((v - from) / (to - from)).clamp(0.
 
 /// Grid that follows from the text size `base`.
 struct Grid { z: Size, head: f32, wd_h: f32, grid_y: f32, avail: f32, min_cell: f32, rows: u32, cell: f32 }
-fn grid(base: f32, t: f32, s: f32, w: f32, h: f32, want: u32, large: bool) -> Grid {
-    let dip = |v: f32| ((v * t * 2.0).round() / 2.0).max(MIN_FONT) * s;
-    let body = dip(base);
+/// `t` = sizes of the text. Widths at a size of 1: `digit` = two digits of a day, `more` = +99.
+#[allow(clippy::too_many_arguments)]
+fn grid(base: f32, t: Sizes, (digit, more): (f32, f32), s: f32, w: f32, h: f32, want: u32, large: bool) -> Grid {
+    let dip = |v: f32, t: f32| ((v * t * 2.0).round() / 2.0).max(MIN_FONT) * s;
+    let (body, month, n) = (dip(base, t.body), dip(base, t.month), t.day);
     // Grows slowly with the day, so that a wider one always has more room inside
     let edge = (4.0 + ramp(w / 7.0 / s, 60.0, 130.0) * 5.0) * s;
     // The numbers follow the width of a day alone, so that they never push anything aside when the text grows
     let half = |v: f32| (v / s * 2.0).floor() / 2.0 * s;
-    let wide = (11.0 + w / 7.0 / s * 0.035).clamp(11.0, 17.0) * t * s;
-    let (num, list_num) = (half(wide).max(MIN_FONT * s), dip(14.0));
+    let room = w / 7.0 - edge * 2.0 - 2.0;
+    let small = dip((base - 1.0).max(11.0), t.body);
+    // Large digits leave room for +99 next to them
+    let most_wide = ((room - 6.0 * s - (small * more).max(4.0 * s)) / digit).max(MIN_FONT * s);
+    let wide = ((11.0 + w / 7.0 / s * 0.035).clamp(11.0, 17.0) * n * s).min(most_wide);
+    let (num, dot_num, line) = (half(wide).max(MIN_FONT * s), dip(14.0, n), (body * 1.6).round());
     let mut z = Size {
-        s, body, num, list_num, wide: wide.max(MIN_FONT * s),
-        room: w / 7.0 - edge * 2.0 - 2.0,
-        small: dip((base - 1.0).max(11.0)),
-        line: (body * 1.6).round(),
-        top: body * 2.2,
+        s, body, num, dot_num, month, wide: wide.max(MIN_FONT * s), room, line,
+        // The list has lines of the height that its text needs
+        list_num: dot_num.min(line / 1.22),
+        small,
+        // As high as the largest number needs it, so that a wider window never loses a line
+        top: (body * 2.2).max(17.0 * n * s * 1.4),
         pad: edge.round(),
     };
     // Depends on the height only
-    let head = (body * (2.3 + ramp(h / s, 200.0, 320.0) * 0.6 + ramp(h / s, 440.0, 640.0) * 0.9)).round();
+    let head = (body.max(month) * (2.3 + ramp(h / s, 200.0, 320.0) * 0.6 + ramp(h / s, 440.0, 640.0) * 0.9)).round();
     let wd_h = (body * 1.7).round();
     let grid_y = head + wd_h;
     let avail = h - grid_y;
-    let min_cell = (list_num * 1.4 + 8.0 * s).round();
+    let min_cell = (dot_num * 1.4 + 8.0 * s).round();
     // When the month does not fit, fewer weeks are shown instead of smaller text.
     let rows = want.min(((avail / min_cell).floor() as u32).max(1));
     let cell = avail / rows as f32;
     if large {
         // The height of the line follows the height of the day, more slowly than it, so that a higher day never loses a line.
         // A narrow day only gets smaller numbers.
-        let (most, narrow) = (34.0 * t * s, (17.0 * t + (w / 7.0 / s - 62.0 * t).max(0.0) * 0.42) * s);
+        let (most, narrow) = (34.0 * n * s, ((17.0 * n + (w / 7.0 / s - 62.0 * n).max(0.0) * 0.42) * s).min(most_wide));
         let high = (cell * 0.3).min(most);
         z.top = z.top.max(high * 1.12 + 7.0 * s);
         z.num = half(high.min(narrow)).max(num);
@@ -465,23 +484,26 @@ pub fn compose(f: Frame, c: &Content, o: &Options, m: &dyn Measure) -> Layout {
     // In a very narrow window showing the whole month comes before the chosen text size.
     let cell_w = w / 7.0 / s;
     let cell_h = h / s / (want as f32 + 1.0);
-    let t = f.text.min(cell_w / 25.0);
+    let z = o.sizes;
+    let sized = |least: f32| { let by = |part: f32| (f.text * part).clamp(0.5, 2.4).min(least); Sizes { month: by(z.month), day: by(z.day), body: by(z.body) } };
+    let (t, tall) = (sized(cell_w / 25.0), sized(f32::MAX));
+    let digit = (m.width("30", 100.0, Weight::Day).max(m.width("28", 100.0, Weight::Day)) / 100.0, m.width("+99", 100.0, Weight::SemiBold) / 100.0);
     const LEAST: f32 = 11.0;
     let base = (((10.5 + cell_w * 0.012).min(cell_h / 5.2)).clamp(LEAST, 14.5) * 2.0).round() / 2.0;
     let col = |i: usize| -> f32 { (i as f32 * w / 7.0).round() };
     let bar = (3.0 * s).round() + (5.0 * s).round();
     // Whether titles are shown is decided with the smallest text. Otherwise a larger window could grow the text and lose the titles.
     // The number of weeks depends on the height only.
-    let shown = grid(LEAST, f.text, s, w, h, want, false).rows;
+    let shown = grid(LEAST, tall, digit, s, w, h, want, false).rows;
     let lines = |cell: f32, z: &Size| ((cell - z.top - 3.0 * s) / z.line).floor().max(0.0) as usize;
     let titled = |g: &Grid| shown == want && g.rows == want && lines(g.cell, &g.z) >= 1;
-    let least = grid(LEAST, t, s, w, h, shown, false);
+    let least = grid(LEAST, t, digit, s, w, h, shown, false);
     let cw = col(1);
     let full = |g: &Grid| g.z.room >= bar + m.width("00:00", g.z.small, Weight::Regular) + 5.0 * s + g.z.body * 4.6;
-    let detail = if cw < 62.0 * s * t || !titled(&least) { Detail::Dots } else if full(&least) { Detail::Full } else { Detail::Titles };
+    let detail = if cw < 62.0 * s * t.body.max(t.day * 0.65).max(0.8) || !titled(&least) { Detail::Dots } else if full(&least) { Detail::Full } else { Detail::Titles };
     // Large numbers only where there are titles, and never at the cost of them
     let large = o.look.large && detail != Detail::Dots;
-    let least = grid(LEAST, t, s, w, h, shown, large);
+    let least = grid(LEAST, t, digit, s, w, h, shown, large);
     // Lunar dates are shown when the widest one fits next to the date, so that a month never has them only here and there.
     // Duties stand before them: a stripe, one letter, the whole name. This is the same for the whole month too.
     let widest = |short: bool, z: &Size| c.info.values().filter_map(|i| i.duty.as_ref()).map(|d| if short { &d.short } else { &d.name }).collect::<HashSet<_>>().into_iter().map(|n| chip(m, n, z)).fold(0.0, f32::max);
@@ -546,13 +568,13 @@ pub fn compose(f: Frame, c: &Content, o: &Options, m: &dyn Measure) -> Layout {
     // Text grows only after the times and the lunar dates have come, as it would shrink again to make room for them
     let mut size = if detail != Detail::Full || !room { LEAST } else { base };
     let g = loop {
-        let g = grid(size, t, s, w, h, shown, large);
+        let g = grid(size, t, digit, s, w, h, shown, large);
         if size <= LEAST || fits(&g) { break g }
         size -= 0.5;
     };
     let duties = Duties { stage: duty(&g), room: duty_w(&g) };
     let Grid { mut z, head, wd_h, grid_y, avail, min_cell, rows, mut cell, .. } = g;
-    if detail == Detail::Dots { z.num = z.num.min(z.list_num) }
+    if detail == Detail::Dots { z.num = z.num.min(z.dot_num) }
     let body = z.body;
     let mut pen = Pen { m, veil: o.veil, out: vec![Shape::Sheet { rect: Rect { x: 0.0, y: 0.0, w, h } }], hits: Vec::new() };
     header(&mut pen, c, o, w, head, &z);
@@ -612,13 +634,18 @@ struct Duties { /// 0 = a stripe, 1 = one letter, 2 = the name
 fn header(pen: &mut Pen, c: &Content, o: &Options, w: f32, h: f32, z: &Size) {
     let s = z.s;
     let pad = z.pad.max((8.0 * s).round());
-    let big = (h * 0.58).min(z.body * 2.3).round();
-    let title = format!("{}월", c.month);
-    let title_w = pen.m.width(&title, big, Weight::Month);
-    let year = c.year.to_string();
-    let year_w = pen.m.width(&year, z.body, Weight::Year) + 6.0 * s;
-    let today_w = pen.m.width("오늘", z.body, Weight::Regular) + 8.0 * s;
     let button = (h * 0.72).min(z.body * 2.2).round();
+    // As high as the header would be for this size
+    let mut big = (h * 0.58 * z.month / z.body.max(z.month)).min(z.month * 2.3).round();
+    let title = format!("{}월", c.month);
+    let mut title_w = pen.m.width(&title, big, Weight::Month);
+    // A wide font in a narrow window
+    let most = w - pad * 2.0 - 6.0 * s - button;
+    if title_w > most { big = (big * most / title_w).floor(); title_w = pen.m.width(&title, big, Weight::Month) }
+    let year = c.year.to_string();
+    let year_px = z.month.min(big);
+    let year_w = pen.m.width(&year, year_px, Weight::Year) + 6.0 * s;
+    let today_w = pen.m.width("오늘", z.body, Weight::Regular) + 8.0 * s;
     let count = o.icons.len().max(1);
     let mut left = w - pad * 2.0 - title_w - 6.0 * s - button;
     let mut take = |need: f32| { let ok = left >= need; if ok { left -= need } ok };
@@ -627,14 +654,14 @@ fn header(pen: &mut Pen, c: &Content, o: &Options, w: f32, h: f32, z: &Size) {
     let show_year = today && take(year_w);
     let icons = show_year && take(button * (count - 1) as f32);
     let mut x = pad;
-    pen.text(x, 0.0, h, &title, big, Weight::Month, Ink::Normal, false);
-    x += title_w + 6.0 * s;
     if show_year {
         // On one line with the name of the month
-        let down = ((big - z.body) * 0.36).max(0.0).min((h - z.body * 1.3) / 2.0).round();
-        pen.text(x, down * 2.0, h - down * 2.0, &year, z.body, Weight::Year, Ink::Sub, false);
+        let down = ((big - year_px) * 0.36).max(0.0).min((h - year_px * 1.3) / 2.0).round();
+        pen.text(x, down * 2.0, h - down * 2.0, &year, year_px, Weight::Year, Ink::Sub, false);
         x += year_w;
     }
+    pen.text(x, 0.0, h, &title, big, Weight::Month, Ink::Normal, false);
+    x += title_w + 6.0 * s;
     pen.hits.push((Rect { x: pad, y: 0.0, w: x - pad, h }, Hit::Month));
     let by = ((h - button) / 2.0).round();
     let icon = |pen: &mut Pen, x: f32, icon, ink| {
@@ -872,8 +899,9 @@ fn week(pen: &mut Pen, c: &Content, o: &Options, start: Date, cells: &[Rect], ca
             (x, left) = (x + w, left - w);
         }
         if hidden[i] > 0 {
-            let more = format!("+{}", hidden[i]);
-            let w = pen.m.width(&more, z.small, Weight::SemiBold);
+            // Hundreds of them next to a large number may have to be cut
+            let whole = format!("+{}", hidden[i]);
+            let (more, w) = fit(pen.m, &whole, z.small, Weight::SemiBold, if hidden[i] < 100 { f32::MAX } else { right - x }).unwrap_or(("+".into(), pen.m.width("+", z.small, Weight::SemiBold)));
             pen.text(right - w, r.y, top, &more, z.small, Weight::SemiBold, Ink::Note, faded(d));
             (right, left) = (right - w - sep, left - w - sep);
         }

@@ -91,3 +91,17 @@ fn a_long_memo_without_line_ends_is_measured_in_pieces() {
     let letters = |t: &str| t.chars().filter(|c| *c != ' ').collect::<String>();
     assert_eq!(letters(&lines.concat()), letters(&long));
 }
+
+/// The heading of the memo stays above it while it is written, and there is room for some lines.
+#[test]
+fn the_memo_is_written_below_its_heading() {
+    for k in [Sheet::default(), sample::sheet(), sample::sheet_much()] { for s in [1.0, 1.5] { for w in [170, 300] { for h in (120..=700).step_by(29) { for skip in [0, 3, 9, 200] {
+        let size = ((w as f32 * s).round(), (h as f32 * s).round());
+        let (_, last) = compose(s, &Rough, &PAPERS[0].1, &k, size, false);
+        let (p, _) = compose(s, &Rough, &PAPERS[0].1, &Sheet { skip: skip.min(last), writes: true, ..k.clone() }, size, false);
+        let head = boxes(&p.shapes).into_iter().find(|b| b.1 == "메모").expect("the heading is visible").0;
+        let field = p.field.expect("room for the memo");
+        assert!(field.y >= head.bottom() - 0.6 && field.bottom() <= size.1, "{w}x{h} at {s}: {head:?} {field:?}");
+        assert!(field.h >= 96.0 * s - 1.0 || head.y < 50.0 * s, "{w}x{h} at {s}: only {field:?}");
+    } } } } }
+}

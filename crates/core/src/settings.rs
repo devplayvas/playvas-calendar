@@ -1,16 +1,22 @@
 //! Content of the settings: what stands on each page, and what a click does.
-use crate::{date::Date, duty::Duties, ics::{Left, Why}, hotkey::{HOTKEYS, Key}, layout::*, panel::{self, Group, Panel, Row, Value}, theme::{PALETTE, SHOWN, THEMES}, tone::{ACCENTS, swatch}};
+use crate::{date::Date, duty::Duties, ics::{Left, Why}, hotkey::{HOTKEYS, Key}, layout::*, panel::{self, Group, Panel, Row, Value}, theme::{PALETTE, SHOWN, THEMES}, tone::{ACCENTS, swatch}, typeface::{self, Chosen, Installed, KINDS, PARTS, Stored}};
+use std::rc::Rc;
 
-pub const PAGES: [(&str, Icon); 9] = [("일반", Icon::Settings), ("화면", Icon::Screen), ("날짜", Icon::Date), ("일정", Icon::Entries), ("근무", Icon::Duties), ("조작", Icon::Controls), ("자료", Icon::Data), ("휴지통", Icon::Trash), ("정보", Icon::About)];
-pub const DUTY: usize = 4;
-pub const CONTROLS: usize = 5;
-pub const FILES: usize = 6;
-pub const TRASH: usize = 7;
-const LOOK: usize = 1;
-const DAYS: usize = 2;
-const ENTRIES: usize = 3;
+pub const PAGES: [(&str, Icon); 11] = [("일반", Icon::Settings), ("테마", Icon::Palette), ("화면", Icon::Screen), ("글꼴", Icon::Letters), ("날짜", Icon::Date), ("일정", Icon::Entries), ("근무", Icon::Duties), ("조작", Icon::Controls), ("자료", Icon::Data), ("휴지통", Icon::Trash), ("정보", Icon::About)];
+pub const START: usize = 0;
+pub const LOOKS: usize = 1;
+pub const SCREEN: usize = 2;
+pub const LETTERS: usize = 3;
+pub const DAYS: usize = 4;
+pub const ENTRIES: usize = 5;
+pub const DUTY: usize = 6;
+pub const CONTROLS: usize = 7;
+pub const FILES: usize = 8;
+pub const TRASH: usize = 9;
 /// Lowest and highest size of the text in percent, and the step.
 pub const TEXT: panel::Range3 = (80, 160, 5);
+/// The same for each of `PARTS`, on top of it.
+pub const PART: panel::Range3 = (70, 180, 5);
 pub const SIZE_NAMES: [&str; 4] = ["작게", "보통", "크게", "전체"];
 /// Numbers of weeks that can be chosen. 0 = as many as the month has.
 pub const WEEKS: [u32; 6] = [0, 1, 2, 3, 4, 6];
@@ -21,7 +27,9 @@ pub const AGAIN: [u32; 4] = [5, 10, 30, 60];
 pub enum Act {
     Page(usize), Close,
     Start(bool), Visible(bool), Locked(bool), WeekStart(u32),
-    Size(usize), Text(u32), Weeks(u32), DimPast(bool), Lunar(u32), Terms(bool), WeekNumbers(bool), Ddays(bool), SaturdayBlue(bool),
+    Size(usize), Text(u32), MonthText(u32), DayText(u32), BodyText(u32), /// What the typeface is for: 0 = everything, then `PARTS`.
+    Part(usize), /// Position in `KINDS`
+    Kind(usize), Face(Chosen), Weeks(u32), DimPast(bool), Lunar(u32), Terms(bool), WeekNumbers(bool), Ddays(bool), SaturdayBlue(bool),
     Theme(usize), /// Colours that suit the desktop
     Follow(bool), /// In percent, 0 = as the theme needs it
     Opacity(u32), /// Position in `ACCENTS`
@@ -81,12 +89,23 @@ pub struct Taken { pub name: String, pub new: usize, /// They were taken before.
 pub struct Gone { pub id: String, pub title: String, pub date: Option<Date>, pub repeats: bool, /// Days until it is gone for good.
     pub left: i64 }
 
+/// Sizes and typefaces.
+#[derive(Clone, Debug)]
+pub struct Letters {
+    /// Of each of `PARTS`, in percent.
+    pub sizes: [u32; 3], pub chosen: [Chosen; 3],
+    pub part: usize, pub kind: usize, pub search: String,
+    pub installed: Rc<Vec<Installed>>, /// For each of `TYPEFACES`
+    pub stored: Vec<Stored>,
+}
+impl Default for Letters { fn default() -> Self { Letters { sizes: [100; 3], chosen: Default::default(), part: 0, kind: 0, search: String::new(), installed: Default::default(), stored: Vec::new() } } }
+
 /// Everything the settings show.
 #[derive(Clone, Debug)]
 pub struct State {
     pub today: Date,
     pub start: bool, pub visible: bool, pub locked: bool, pub week_start: u32,
-    pub text: u32, pub weeks: u32, pub dim_past: bool, /// 0 = off, 1 = the main days, 2 = all
+    pub text: u32, pub letters: Letters, pub weeks: u32, pub dim_past: bool, /// 0 = off, 1 = the main days, 2 = all
     pub lunar: u32, pub terms: bool, pub week_numbers: bool, pub ddays: bool, pub saturday_blue: bool,
     pub theme: usize, pub follow: bool, pub accent: Option<usize>,
     /// As it was chosen (0 = not), as it is, and the lowest that can be chosen.
@@ -130,19 +149,35 @@ pub fn page(s: &State, page: usize) -> Vec<Group<Act>> {
     let on = |on: bool, does: Act| Value::Switch(on, Some(does));
     let palette = |now: u8, does: &dyn Fn(u8) -> Act| Value::Colors((0..7).map(|c| (PALETTE[c as usize], c == now, does(c))).collect(), None);
     match page {
-        0 => vec![group("", vec![
+        START => vec![group("", vec![
             row("Windows 시작 시 자동 실행", on(s.start, Act::Start(!s.start))), row("달력 표시", on(s.visible, Act::Visible(!s.visible))), row("잠금", on(s.locked, Act::Locked(!s.locked))), row("화면 캡처 제외", on(s.shield, Act::Shield(!s.shield))),
         ])],
-        LOOK => vec![group("", vec![
+        LOOKS => vec![group("", vec![
             row("", Value::Pictures(SHOWN.iter().map(|n| (THEMES[*n].name.to_string(), *n == s.theme, Act::Theme(*n))).collect(), s.desktop)),
+        ])],
+        SCREEN => vec![group("", vec![
             row("배경 맞춤", Value::Switch(s.follow, follows(s.theme).then_some(Act::Follow(!s.follow)))),
             row("불투명도", Value::Slider { range: (s.least, 100, 1), now: s.dense, text: format!("{}%", s.dense), does: Act::Opacity, auto: Some(("자동".into(), s.opacity == 0, Act::Opacity(0))) }),
-            row("글자 크기", Value::Slider { range: TEXT, now: s.text, text: format!("{}%", s.text), does: Act::Text, auto: None }),
             row("지난 날", choice([("흐리게".to_string(), true), ("그대로".to_string(), false)], s.dim_past, Act::DimPast)),
             row("강조색", Value::Colors(ACCENTS.iter().enumerate().map(|(i, h)| (swatch(*h, s.dark), s.accent == Some(i), Act::Accent(Some(i)))).collect(), Some(("자동".into(), s.accent.is_none(), Act::Accent(None))))),
             row("표시 주", choice(WEEKS.map(|n| (if n == 0 { "자동".into() } else { format!("{n}주") }, n)), s.weeks, Act::Weeks)),
             row("크기", Value::Buttons(numbered(&SIZE_NAMES).into_iter().map(|(n, i)| (n, Some(Act::Size(i)))).collect())),
         ])],
+        LETTERS => {
+            let l = &s.letters;
+            let size = |name: &str, range, now: u32, does| row(name, Value::Slider { range, now, text: format!("{now}%"), does, auto: None });
+            let part = [("전체".to_string(), 0)].into_iter().chain(PARTS.iter().enumerate().map(|(i, n)| (n.to_string(), i + 1)));
+            let on = |c: &Chosen| if l.part == 0 { l.chosen.iter().all(|o| o == c) } else { l.chosen[l.part - 1] == *c };
+            vec![
+                group("", vec![
+                    size("전체 크기", TEXT, s.text, Act::Text), size("연월 크기", PART, l.sizes[0], Act::MonthText), size("날짜 크기", PART, l.sizes[1], Act::DayText), size("내용 크기", PART, l.sizes[2], Act::BodyText),
+                    row("글꼴 적용", choice(part, l.part, Act::Part)),
+                    row("글꼴 검색", Value::Field),
+                    row("분류", choice(numbered(&KINDS), l.kind, Act::Kind)),
+                ]),
+                group("", vec![row("", Value::Faces(typeface::list(l.kind, &l.search, &l.installed, &l.stored).into_iter().map(|f| (on(&f.chosen), Act::Face(f.chosen.clone()), f)).collect()))]),
+            ]
+        }
         DAYS => vec![group("", vec![
             row("한 주의 시작", choice([("일요일".to_string(), 0), ("월요일".to_string(), 1)], s.week_start, Act::WeekStart)),
             row("토요일 색", choice([("빨강".to_string(), false), ("파랑".to_string(), true)], s.saturday_blue, Act::SaturdayBlue)),
@@ -233,7 +268,7 @@ pub fn page(s: &State, page: usize) -> Vec<Group<Act>> {
         }
         _ => vec![
             group("Playvas Calendar", vec![
-            row("버전", Value::Text(s.version.clone())), row("라이선스", Value::Text("GPL-3.0".into())), row("글꼴", Value::Text("Pretendard, 본명조 (OFL 1.1)".into())),
+            row("버전", Value::Text(s.version.clone())), row("라이선스", Value::Text("GPL-3.0".into())), row("글꼴", Value::Text("OFL 1.1".into())),
             row("소스 코드", Value::Buttons(vec![("GitHub".into(), Some(Act::Source))])),
         ])],
     }
@@ -242,5 +277,5 @@ pub fn page(s: &State, page: usize) -> Vec<Group<Act>> {
 pub fn compose(scale: f32, m: &dyn Measure, s: &State, chosen: usize, at: f32) -> Panel<Act> { compose_in((panel::SETTINGS.1 * scale).round(), scale, m, s, chosen, at) }
 /// In a window that is only `h` pixels high.
 pub fn compose_in(h: f32, scale: f32, m: &dyn Measure, s: &State, chosen: usize, at: f32) -> Panel<Act> {
-    panel::settings(h, scale, m, panel::shade(s.dark), &PAGES, chosen, Act::Page, Act::Close, &page(s, chosen), at)
+    panel::settings(h, scale, m, panel::shade(s.dark), &PAGES, chosen, Act::Page, Act::Close, &page(s, chosen), if chosen == LETTERS { (1, 0) } else { (0, 0) }, at)
 }

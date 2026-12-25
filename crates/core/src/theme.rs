@@ -1,5 +1,5 @@
 //! Colours and faces of the themes, and the contrast of everything that is written with them.
-use crate::{layout::{Look, Today, Tone}, style::Wash, tone};
+use crate::{layout::{Look, Today, Tone}, style::Wash, tone, typeface};
 
 /// Colour and opacity.
 pub type Rgba = (u32, f32);
@@ -7,7 +7,8 @@ pub type Rgba = (u32, f32);
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Family { Pretendard, /// Digits and the syllable of the month only, bundled as well.
     Serif, Light, /// A font of Windows. Pretendard stands in where it is missing.
-    Windows(&'static str) }
+    Windows(&'static str), /// The one that the user chose for this part of the calendar (position in `typeface::PARTS`).
+    Chosen(u8) }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Face { pub family: Family, pub weight: u16 }
 const fn face(family: Family, weight: u16) -> Face { Face { family, weight } }
@@ -22,23 +23,25 @@ pub struct Theme {
     pub shadow: bool,
     pub look: Look,
     pub day: Face, pub month: Face, pub year: Face,
+    /// Everything else.
+    pub text: Family,
 }
 pub const GLASS: usize = 0;
 pub const LINE: usize = 3;
 /// The position of a theme is stored in the settings, so new ones go to the end.
 pub const THEMES: [Theme; 6] = [
     Theme { name: "유리", sheet: (0x101725, 0.88), ink: 0xf3f6fb, sub: 0xbcc6d6, red: 0xff8a7e, blue: 0x86b8ff, accent: 0x5fd0b4, on_accent: 0x06251f, on_red: 0x2b0508, line: (0xffffff, 0.13), shadow: false,
-        look: Look { today: Today::Block, columns: false, large: false, radius: 10.0 }, day: face(Family::Pretendard, 600), month: face(Family::Pretendard, 700), year: face(Family::Pretendard, 400) },
+        look: Look { today: Today::Block, columns: false, large: false, radius: 10.0 }, day: face(Family::Pretendard, 600), month: face(Family::Pretendard, 700), year: face(Family::Pretendard, 400), text: Family::Pretendard },
     Theme { name: "한지", sheet: (0xf7f1e3, 0.98), ink: 0x2b241d, sub: 0x6a5b49, red: 0xad1f12, blue: 0x2f5a87, accent: 0xa5301f, on_accent: 0xfff8ec, on_red: 0xfff8ec, line: (0x2b241d, 0.15), shadow: false,
-        look: Look { today: Today::Seal, columns: true, large: false, radius: 1.0 }, day: face(Family::Windows("Georgia"), 700), month: face(Family::Serif, 400), year: face(Family::Windows("Georgia"), 400) },
+        look: Look { today: Today::Seal, columns: true, large: false, radius: 1.0 }, day: face(Family::Windows("Georgia"), 700), month: face(Family::Serif, 400), year: face(Family::Windows("Georgia"), 400), text: Family::Pretendard },
     Theme { name: "잉크", sheet: (0x0e1013, 1.0), ink: 0xeceae4, sub: 0xa19f97, red: 0xff6b57, blue: 0x6fa8dc, accent: 0xffd23f, on_accent: 0x15130a, on_red: 0x1c0503, line: (0xffffff, 0.14), shadow: false,
-        look: Look { today: Today::Block, columns: false, large: false, radius: 0.0 }, day: face(Family::Windows("Bahnschrift"), 600), month: face(Family::Windows("Bahnschrift"), 700), year: face(Family::Windows("Bahnschrift"), 400) },
+        look: Look { today: Today::Block, columns: false, large: false, radius: 0.0 }, day: face(Family::Windows("Bahnschrift"), 600), month: face(Family::Windows("Bahnschrift"), 700), year: face(Family::Windows("Bahnschrift"), 400), text: Family::Pretendard },
     Theme { name: "선", sheet: (0x0c121c, 0.34), ink: 0xffffff, sub: 0xe6ebf2, red: 0xffc0b8, blue: 0xb9d6ff, accent: 0xffffff, on_accent: 0x0c121c, on_red: 0x2b0508, line: (0xffffff, 0.45), shadow: true,
-        look: Look { today: Today::Underline, columns: true, large: false, radius: 0.0 }, day: face(Family::Pretendard, 600), month: face(Family::Light, 400), year: face(Family::Pretendard, 400) },
+        look: Look { today: Today::Underline, columns: true, large: false, radius: 0.0 }, day: face(Family::Pretendard, 600), month: face(Family::Light, 400), year: face(Family::Pretendard, 400), text: Family::Pretendard },
     Theme { name: "벽달력", sheet: (0xfdfcf8, 1.0), ink: 0x16181b, sub: 0x5d6167, red: 0xc91b17, blue: 0x2459a6, accent: 0xc91b17, on_accent: 0xffffff, on_red: 0xffffff, line: (0x16181b, 0.25), shadow: false,
-        look: Look { today: Today::Pen, columns: true, large: true, radius: 0.0 }, day: face(Family::Windows("Impact"), 400), month: face(Family::Windows("Impact"), 400), year: face(Family::Windows("Impact"), 400) },
+        look: Look { today: Today::Pen, columns: true, large: true, radius: 0.0 }, day: face(Family::Windows("Impact"), 400), month: face(Family::Windows("Impact"), 400), year: face(Family::Windows("Impact"), 400), text: Family::Pretendard },
     Theme { name: "청자", sheet: (0xd6e3d9, 0.97), ink: 0x17332c, sub: 0x3e594f, red: 0xa1251a, blue: 0x24557f, accent: 0x185f4d, on_accent: 0xffffff, on_red: 0xffffff, line: (0xffffff, 0.69), shadow: false,
-        look: Look { today: Today::Ring, columns: true, large: false, radius: 14.0 }, day: face(Family::Windows("Georgia"), 400), month: face(Family::Serif, 400), year: face(Family::Windows("Georgia"), 400) },
+        look: Look { today: Today::Ring, columns: true, large: false, radius: 14.0 }, day: face(Family::Windows("Georgia"), 400), month: face(Family::Serif, 400), year: face(Family::Windows("Georgia"), 400), text: Family::Pretendard },
 ];
 /// The order in which the settings show them.
 pub const SHOWN: [usize; 6] = [0, 1, 3, 2, 4, 5];
@@ -65,6 +68,13 @@ pub const WASH: f32 = 0.6;
 pub const SHADOW: f32 = 0.45;
 
 impl Theme {
+    /// With the typefaces that were chosen. `Pretendard` for a part takes the place of what the theme has there.
+    pub fn with(mut self, chosen: [Option<Family>; 3]) -> Theme {
+        if let Some(f) = chosen[typeface::MONTH] { (self.month, self.year) = (face(f, 700), face(f, 400)) }
+        if let Some(f) = chosen[typeface::DAY] { self.day = face(f, 600) }
+        if let Some(f) = chosen[typeface::BODY] { self.text = f }
+        self
+    }
     pub fn dark(&self) -> bool { luminance(self.sheet.0) < 0.2 }
     /// The lowest opacity that can be chosen, in percent. Below it the red days are hard to read on some desktops.
     pub fn least_opacity(&self) -> u32 { if self.shadow || self.sheet.1 < 0.5 { 30 } else { 80 } }

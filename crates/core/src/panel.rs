@@ -1,6 +1,6 @@
 //! Windows besides the calendar, drawn with the same shapes: the search, the settings, the quick entry and small ones next to the calendar.
 //! `A` is what a click means.
-use crate::{find, layout::*, style::{Form, Style, Worn}, theme::{THEMES, Theme}};
+use crate::{find, layout::*, style::{Form, Style, Worn}, typeface, theme::{THEMES, Theme}};
 use std::ops::Range;
 
 /// Colours of these windows. They are light or dark like the calendar, but never transparent.
@@ -164,6 +164,8 @@ pub enum Value<A> {
     Key { name: String, taken: bool, waits: bool, does: A, off: A },
     /// The text control, as wide as the name leaves room.
     Field,
+    /// Names of typefaces, each in its own: whether it is chosen, what a click does, and the line.
+    Faces(Vec<(bool, A, typeface::Line)>),
     /// Small buttons over the whole width, in as many lines as needed.
     Days(Vec<(String, bool, A)>),
 }
@@ -172,131 +174,169 @@ pub struct Row<A> { pub name: String, pub value: Value<A> }
 #[derive(Clone, Debug)]
 pub struct Group<A> { pub name: String, pub rows: Vec<Row<A>> }
 
-pub const SETTINGS: (f32, f32) = (732.0, 560.0);
+pub const SETTINGS: (f32, f32) = (800.0, 640.0);
 /// Height of the part that moves the window.
 pub const TOP: f32 = 42.0;
 /// Size of a picture with the desktop around it, and how much of the desktop is visible.
-pub const PICTURE: (f32, f32, f32) = (172.0, 106.0, 7.0);
+pub const PICTURE: (f32, f32, f32) = (146.0, 102.0, 5.0);
+/// So many of them stand next to each other.
+const ACROSS: usize = 4;
+/// Height of the name of a typeface in the list.
+const FACE: f32 = 32.0;
 
-/// The settings: pages on the left, the groups of the chosen one on the right. `at` = pixels scrolled.
+/// The groups of a page from `y` on, as far as they are seen between `top` and `end`. Returns where they end.
 #[allow(clippy::too_many_arguments)]
-pub fn settings<A: Clone>(h: f32, s: f32, m: &dyn Measure, c: &'static Shade, pages: &[(&str, Icon)], page: usize, go: impl Fn(usize) -> A, close: A, groups: &[Group<A>], at: f32) -> Panel<A> {
+fn rows<A: Clone>(p: &mut Pen<A>, groups: &[Group<A>], mut y: f32, (left, right): (f32, f32), (top, end): (f32, f32), draw: bool, field: &mut Option<Rect>) -> f32 {
+    let (c, s, tall) = (p.c, p.s, p.px(33.0));
+    let seen = |y: f32, tall: f32| draw && y + tall > top && y < end;
+    for (n, g) in groups.iter().enumerate() {
+        if n > 0 { y += p.px(12.0) }
+        let title = if g.name.is_empty() { 0.0 } else { p.px(26.0) };
+        if seen(y, title) { p.text(left, y, title, &g.name, SMALL, Weight::Bold, c.sub, right - left); }
+        y += title;
+        for r in &g.rows {
+            let lines = if let Value::Days(all) = &r.value { flow(p, all.iter().map(|d| &*d.0), right - left) } else { Vec::new() };
+            let step = p.px(28.0);
+            let (pw, ph, name_h) = (p.px(PICTURE.0), p.px(PICTURE.1), p.px(25.0));
+            let tall = match &r.value {
+                Value::Days(_) => lines.last().map_or(tall, |l| (l.1 + 1.0) * step + p.px(8.0)),
+                Value::Pictures(all, _) => (ph + name_h + p.px(4.0)) * all.len().div_ceil(ACROSS) as f32,
+                Value::Faces(all) => p.px(FACE) * all.len().max(1) as f32,
+                _ => tall,
+            };
+            if seen(y, tall) {
+                let mut x = right;
+                // The button that leaves the choice to the program
+                let auto = |p: &mut Pen<A>, x: f32, auto: &Option<(String, bool, A)>| match auto {
+                    Some((name, on, does)) => p.button(x, y, tall, name, if *on { Look::Chosen } else { Look::Other }, Some(does.clone())) - p.px(8.0),
+                    None => x,
+                };
+                match &r.value {
+                    Value::Switch(on, does) => { p.switch(right, y, tall, *on, does.clone()); x -= p.px(40.0) }
+                    Value::Choice(all) => for (i, (name, on, does)) in all.iter().enumerate().rev() { x = p.button(x, y, tall, name, if *on { Look::Chosen } else { Look::Other }, Some(does.clone())) - if i > 0 { p.px(6.0) } else { 0.0 } },
+                    Value::Buttons(all) => for (i, (name, does)) in all.iter().enumerate().rev() { x = p.button(x, y, tall, name, Look::Other, does.clone()) - if i > 0 { p.px(6.0) } else { 0.0 } },
+                    Value::Noted(text, (name, does)) => {
+                        x = p.button(x, y, tall, name, Look::Other, Some(does.clone())) - p.px(10.0);
+                        let tw = p.wide(text, SMALL, Weight::Regular);
+                        x -= tw;
+                        p.text(x, y, tall, text, SMALL, Weight::Regular, c.sub, tw + 0.5);
+                    }
+                    Value::Confirm { no, yes } => {
+                        x = p.button(x, y, tall, &no.0, Look::Other, Some(no.1.clone())) - p.px(6.0);
+                        x = p.button(x, y, tall, &yes.0, Look::Warning, Some(yes.1.clone()));
+                    }
+                    Value::Key { name, taken, waits, does, off } => {
+                        x = p.button(x, y, tall, if *waits { "키 입력" } else { name }, if *waits { Look::Chosen } else { Look::Other }, Some(does.clone())) - p.px(8.0);
+                        if *waits { x = p.button(x, y, tall, "끔", Look::Other, Some(off.clone())) - p.px(8.0) }
+                        else if *taken { let tw = p.wide("사용 중", SMALL, Weight::Regular); x -= tw; p.text(x, y, tall, "사용 중", SMALL, Weight::Regular, c.red, tw + 0.5); }
+                    }
+                    Value::Text(t) => { let tw = p.wide(t, BODY, Weight::Regular).min((right - left) * 0.7); x -= tw; p.text(x, y, tall, t, BODY, Weight::Regular, c.sub, tw + 0.5); }
+                    Value::Colors(all, by_itself) => {
+                        x = auto(p, x, by_itself);
+                        let (k, step) = (p.px(16.0), p.px(24.0));
+                        x -= step * all.len() as f32;
+                        for (i, (color, on, does)) in all.iter().enumerate() {
+                            let cell = Rect { x: x + step * i as f32, y, w: step, h: tall };
+                            let dot = Rect { x: cell.x + (step - k) / 2.0, y: y + ((tall - k) / 2.0).round(), w: k, h: k };
+                            let around = p.px(3.0);
+                            if *on { p.frame(Rect { x: dot.x - around, y: dot.y - around, w: k + around * 2.0, h: k + around * 2.0 }, c.ink, 1.3) }
+                            p.fill(dot, *color, 3.0);
+                            p.hits.push((cell, does.clone()));
+                        }
+                    }
+                    Value::Slider { range, now, text, does, auto: by_itself } => {
+                        // As wide as the longest value, so that the line stays where it is
+                        let tw = p.wide(text, BODY, Weight::Regular);
+                        p.text(right - tw, y, tall, text, BODY, Weight::Regular, c.ink, tw + 0.5);
+                        let track = Rect { x: right - p.px(46.0) - p.px(150.0), y, w: p.px(150.0), h: tall };
+                        p.slide(track, *range, *now, Some(*does));
+                        let before = track.x - p.px(16.0);
+                        x = auto(p, before, by_itself);
+                    }
+                    Value::Pictures(all, back) => {
+                        let gap = (right - left - pw * ACROSS as f32) / (ACROSS - 1) as f32;
+                        let inner = p.px(PICTURE.2);
+                        for (i, (name, on, does)) in all.iter().enumerate() {
+                            let rect = Rect { x: (left + (pw + gap) * (i % ACROSS) as f32).round(), y: y + (ph + name_h + p.px(4.0)) * (i / ACROSS) as f32, w: pw, h: ph };
+                            p.fill(rect, *back, 6.0);
+                            p.out.push(Shape::Picture { rect: Rect { x: rect.x + inner, y: rect.y + inner, w: rect.w - inner * 2.0, h: rect.h - inner * 2.0 }, n: i });
+                            if *on { p.out.push(Shape::Outline { rect, ink: Ink::Rgb(c.accent), line: p.px(2.0), radius: 6.0 * s }) }
+                            let weight = if *on { Weight::SemiBold } else { Weight::Regular };
+                            let nw = p.wide(name, SMALL, weight);
+                            p.text(rect.x + ((pw - nw) / 2.0).round(), rect.bottom(), name_h, name, SMALL, weight, c.ink, nw + 0.5);
+                            p.hits.push((Rect { h: ph + name_h, ..rect }, does.clone()));
+                        }
+                    }
+                    Value::Field => {
+                        let from = left + p.px(92.0);
+                        let box_ = Rect { x: from, y: y + p.px(2.0), w: right - from, h: tall - p.px(4.0) };
+                        x = from;
+                        p.frame(box_, c.edge, 1.0);
+                        let (dx, dy) = (p.px(9.0), p.px(4.0));
+                        let inner = Rect { x: box_.x + dx, y: box_.y + dy, w: box_.w - dx * 2.0, h: box_.h - dy * 2.0 };
+                        // The control cannot be cut at the edge
+                        if inner.y >= top && inner.bottom() <= end { *field = Some(inner) }
+                    }
+                    Value::Faces(all) => {
+                        let high = p.px(FACE);
+                        for (i, (on, does, line)) in all.iter().enumerate() {
+                            let rect = Rect { x: left - p.px(8.0), y: y + high * i as f32, w: right - left + p.px(16.0), h: high };
+                            if !seen(rect.y, high) { continue }
+                            if *on { p.fill(Rect { h: high - p.px(2.0), y: rect.y + p.px(1.0), ..rect }, c.tint, 4.0) }
+                            let nw = p.wide(&line.note, SMALL, Weight::Regular).min((right - left) * 0.42);
+                            p.text(right - nw, rect.y, high, &line.note, SMALL, Weight::Regular, c.sub, nw + 0.5);
+                            p.out.push(Shape::Sample { rect: Rect { x: left, w: right - left - nw - p.px(14.0), ..rect }, text: line.name.clone(), px: 15.0 * s, face: line.sample.clone(), ink: Ink::Rgb(c.ink) });
+                            p.hits.push((rect, does.clone()));
+                        }
+                    }
+                    Value::Days(all) => for ((name, on, does), (x, line, wide)) in all.iter().zip(&lines) {
+                        let rect = Rect { x: left + x, y: y + p.px(4.0) + line * step, w: *wide, h: p.px(23.0) };
+                        p.chip(rect, name, if *on { Look::Chosen } else { Look::Other }, Some(does.clone()));
+                    },
+                }
+                if !r.name.is_empty() { p.text(left, y, tall, &r.name, BODY, Weight::Regular, c.ink, x - left - p.px(8.0)); }
+            }
+            y += tall;
+        }
+    }
+    y
+}
+/// The settings: pages on the left, the groups of the chosen one on the right. So many of the first and of the last groups are `held`,
+/// and `at` = pixels that the others are scrolled.
+#[allow(clippy::too_many_arguments)]
+pub fn settings<A: Clone>(h: f32, s: f32, m: &dyn Measure, c: &'static Shade, pages: &[(&str, Icon)], page: usize, go: impl Fn(usize) -> A, close: A, groups: &[Group<A>], held: (usize, usize), at: f32) -> Panel<A> {
     let mut p = Pen::new(m, s, c);
     let w = p.px(SETTINGS.0);
     let (top, side) = (p.px(TOP), p.px(150.0));
     p.fill(Rect { x: 0.0, y: 0.0, w, h }, c.back, 0.0);
-    let (left, right) = (side + p.px(20.0), w - p.px(20.0));
-    let (tall, pad) = (p.px(33.0), p.px(10.0));
+    let (sides, pad) = ((side + p.px(20.0), w - p.px(20.0)), p.px(10.0));
     let mut field = None;
+    let (first, rest) = groups.split_at(held.0);
+    let (moved, last) = rest.split_at(rest.len() - held.1);
+    let mut tall = |g: &[Group<A>]| if g.is_empty() { 0.0 } else { rows(&mut p, g, 0.0, sides, (0.0, 0.0), false, &mut None) + pad };
+    let (mut head, mut foot) = (tall(first), tall(last));
+    // A low window has no room for what is held: everything is scrolled then
+    let all = h - top - head - foot < 120.0 * s;
+    let (first, moved, last) = if all { (head, foot) = (0.0, 0.0); (&groups[..0], groups, &groups[..0]) } else { (first, moved, last) };
+    let (from, to) = (top + head, h - foot);
     // Measured first, then drawn as far as it is visible
-    let mut most = 0.0;
-    for draw in [false, true] {
-        let mut y = top + if draw { -at.clamp(0.0, most) } else { 0.0 };
-        for (n, g) in groups.iter().enumerate() {
-            if n > 0 { y += p.px(12.0) }
-            let title = if g.name.is_empty() { 0.0 } else { p.px(26.0) };
-            let seen = |y: f32, tall: f32| draw && y + tall > top && y < h;
-            if seen(y, title) { p.text(left, y, title, &g.name, SMALL, Weight::Bold, c.sub, right - left); }
-            y += title;
-            for r in &g.rows {
-                let lines = if let Value::Days(all) = &r.value { flow(&p, all.iter().map(|d| &*d.0), right - left) } else { Vec::new() };
-                let step = p.px(28.0);
-                let (pw, ph, name_h) = (p.px(PICTURE.0), p.px(PICTURE.1), p.px(25.0));
-                let tall = match &r.value {
-                    Value::Days(_) => lines.last().map_or(tall, |l| (l.1 + 1.0) * step + p.px(8.0)),
-                    Value::Pictures(all, _) => (ph + name_h + p.px(4.0)) * all.len().div_ceil(3) as f32,
-                    _ => tall,
-                };
-                if seen(y, tall) {
-                    let mut x = right;
-                    // The button that leaves the choice to the program
-                    let auto = |p: &mut Pen<A>, x: f32, auto: &Option<(String, bool, A)>| match auto {
-                        Some((name, on, does)) => p.button(x, y, tall, name, if *on { Look::Chosen } else { Look::Other }, Some(does.clone())) - p.px(8.0),
-                        None => x,
-                    };
-                    match &r.value {
-                        Value::Switch(on, does) => { p.switch(right, y, tall, *on, does.clone()); x -= p.px(40.0) }
-                        Value::Choice(all) => for (i, (name, on, does)) in all.iter().enumerate().rev() { x = p.button(x, y, tall, name, if *on { Look::Chosen } else { Look::Other }, Some(does.clone())) - if i > 0 { p.px(6.0) } else { 0.0 } },
-                        Value::Buttons(all) => for (i, (name, does)) in all.iter().enumerate().rev() { x = p.button(x, y, tall, name, Look::Other, does.clone()) - if i > 0 { p.px(6.0) } else { 0.0 } },
-                        Value::Noted(text, (name, does)) => {
-                            x = p.button(x, y, tall, name, Look::Other, Some(does.clone())) - p.px(10.0);
-                            let tw = p.wide(text, SMALL, Weight::Regular);
-                            x -= tw;
-                            p.text(x, y, tall, text, SMALL, Weight::Regular, c.sub, tw + 0.5);
-                        }
-                        Value::Confirm { no, yes } => {
-                            x = p.button(x, y, tall, &no.0, Look::Other, Some(no.1.clone())) - p.px(6.0);
-                            x = p.button(x, y, tall, &yes.0, Look::Warning, Some(yes.1.clone()));
-                        }
-                        Value::Key { name, taken, waits, does, off } => {
-                            x = p.button(x, y, tall, if *waits { "키 입력" } else { name }, if *waits { Look::Chosen } else { Look::Other }, Some(does.clone())) - p.px(8.0);
-                            if *waits { x = p.button(x, y, tall, "끔", Look::Other, Some(off.clone())) - p.px(8.0) }
-                            else if *taken { let tw = p.wide("사용 중", SMALL, Weight::Regular); x -= tw; p.text(x, y, tall, "사용 중", SMALL, Weight::Regular, c.red, tw + 0.5); }
-                        }
-                        Value::Text(t) => { let tw = p.wide(t, BODY, Weight::Regular).min((right - left) * 0.7); x -= tw; p.text(x, y, tall, t, BODY, Weight::Regular, c.sub, tw + 0.5); }
-                        Value::Colors(all, by_itself) => {
-                            x = auto(&mut p, x, by_itself);
-                            let (k, step) = (p.px(16.0), p.px(24.0));
-                            x -= step * all.len() as f32;
-                            for (i, (color, on, does)) in all.iter().enumerate() {
-                                let cell = Rect { x: x + step * i as f32, y, w: step, h: tall };
-                                let dot = Rect { x: cell.x + (step - k) / 2.0, y: y + ((tall - k) / 2.0).round(), w: k, h: k };
-                                let around = p.px(3.0);
-                                if *on { p.frame(Rect { x: dot.x - around, y: dot.y - around, w: k + around * 2.0, h: k + around * 2.0 }, c.ink, 1.3) }
-                                p.fill(dot, *color, 3.0);
-                                p.hits.push((cell, does.clone()));
-                            }
-                        }
-                        Value::Slider { range, now, text, does, auto: by_itself } => {
-                            // As wide as the longest value, so that the line stays where it is
-                            let tw = p.wide(text, BODY, Weight::Regular);
-                            p.text(right - tw, y, tall, text, BODY, Weight::Regular, c.ink, tw + 0.5);
-                            let track = Rect { x: right - p.px(46.0) - p.px(150.0), y, w: p.px(150.0), h: tall };
-                            p.slide(track, *range, *now, Some(*does));
-                            let before = track.x - p.px(16.0);
-                            x = auto(&mut p, before, by_itself);
-                        }
-                        Value::Pictures(all, back) => {
-                            let gap = (right - left - pw * 3.0) / 2.0;
-                            let inner = p.px(PICTURE.2);
-                            for (i, (name, on, does)) in all.iter().enumerate() {
-                                let rect = Rect { x: (left + (pw + gap) * (i % 3) as f32).round(), y: y + (ph + name_h + p.px(4.0)) * (i / 3) as f32, w: pw, h: ph };
-                                p.fill(rect, *back, 6.0);
-                                p.out.push(Shape::Picture { rect: Rect { x: rect.x + inner, y: rect.y + inner, w: rect.w - inner * 2.0, h: rect.h - inner * 2.0 }, n: i });
-                                if *on { p.out.push(Shape::Outline { rect, ink: Ink::Rgb(c.accent), line: p.px(2.0), radius: 6.0 * s }) }
-                                let weight = if *on { Weight::SemiBold } else { Weight::Regular };
-                                let nw = p.wide(name, SMALL, weight);
-                                p.text(rect.x + ((pw - nw) / 2.0).round(), rect.bottom(), name_h, name, SMALL, weight, c.ink, nw + 0.5);
-                                p.hits.push((Rect { h: ph + name_h, ..rect }, does.clone()));
-                            }
-                        }
-                        Value::Field => {
-                            let from = left + p.px(92.0);
-                            let box_ = Rect { x: from, y: y + p.px(2.0), w: right - from, h: tall - p.px(4.0) };
-                            x = from;
-                            p.frame(box_, c.edge, 1.0);
-                            let (dx, dy) = (p.px(9.0), p.px(4.0));
-                            let inner = Rect { x: box_.x + dx, y: box_.y + dy, w: box_.w - dx * 2.0, h: box_.h - dy * 2.0 };
-                            // The control cannot be cut at the edge
-                            if inner.y >= top && inner.bottom() <= h { field = Some(inner) }
-                        }
-                        Value::Days(all) => for ((name, on, does), (x, line, wide)) in all.iter().zip(&lines) {
-                            let rect = Rect { x: left + x, y: y + p.px(4.0) + line * step, w: *wide, h: p.px(23.0) };
-                            p.chip(rect, name, if *on { Look::Chosen } else { Look::Other }, Some(does.clone()));
-                        },
-                    }
-                    if !r.name.is_empty() { p.text(left, y, tall, &r.name, BODY, Weight::Regular, c.ink, x - left - p.px(8.0)); }
-                }
-                y += tall;
-            }
-        }
-        if !draw { most = (y + pad - h).max(0.0).ceil() }
-    }
-    p.bar(w, top, h, most, at.clamp(0.0, most));
+    let most = (rows(&mut p, moved, from, sides, (from, to), false, &mut field) + pad - to).max(0.0).ceil();
+    rows(&mut p, moved, from - at.clamp(0.0, most), sides, (from, to), true, &mut field);
+    p.bar(w, from, to, most, at.clamp(0.0, most));
     // What was scrolled out goes behind the header, or below the window
-    p.hits.retain(|(r, _)| r.y + r.h / 2.0 > top && r.y < h);
-    p.slides.retain(|s| s.room.y + s.room.h / 2.0 > top);
-    p.fill(Rect { x: 0.0, y: 0.0, w, h: top }, c.back, 0.0);
+    p.hits.retain_mut(|(r, _)| {
+        let seen = r.y + r.h / 2.0 > from && if last.is_empty() { r.y < h } else { r.y + r.h / 2.0 < to };
+        let end = if last.is_empty() { r.bottom() } else { r.bottom().min(to) };
+        (r.y, r.h) = (r.y.max(from), end - r.y.max(from));
+        seen
+    });
+    p.slides.retain(|s| s.room.y + s.room.h / 2.0 > from);
+    p.fill(Rect { x: 0.0, y: 0.0, w, h: from }, c.back, 0.0);
+    rows(&mut p, first, top, sides, (top, from), true, &mut field);
+    if !last.is_empty() {
+        p.fill(Rect { x: 0.0, y: to, w, h: h - to }, c.back, 0.0);
+        rows(&mut p, last, to + pad / 2.0, sides, (to, h), true, &mut field);
+    }
     p.fill(Rect { x: 0.0, y: 0.0, w: side, h }, c.side, 0.0);
     p.text(p.px(17.0), 0.0, top, "설정", BODY, Weight::Bold, c.ink, side);
     p.close(w, top, close);

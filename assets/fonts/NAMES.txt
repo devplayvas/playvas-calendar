@@ -1,0 +1,55 @@
+Names.ttc holds the letters of the names of these typefaces, taken from them and stored under other names.
+All of them are licensed under the SIL Open Font License 1.1 (OFL.txt).
+
+Nanum Gothic: Copyright © 2011 NHN Corporation. All rights reserved. Font designed by Sandoll Communications Inc.
+Noto Sans KR: © 2014-2021 Adobe (http://www.adobe.com/).
+Spoqa Han Sans Neo: Copyright 2020 Spoqa (http://www.spoqa-han-sans.com)
+SUIT: Copyright © 2022 Sun.
+SUITE: Copyright © 2023 Sun.
+Wanted Sans: Copyright © 2024 Wanted Lab, Inc.
+IBM Plex Sans KR: Copyright 2018 IBM Corp. All rights reserved.
+Gowun Dodum: Copyright 2021 The Gowun Dodum Project Authors (https://github.com/yangheeryu/Gowun-Dodum)
+Gothic A1: (C) Copyright HanYang I&C Co.,Ltd. All rights reserved.
+Asta Sans: Copyright 2024 The Asta Sans Project Authors (https://github.com/42dot/Asta-Sans).
+Sunflower: Copyright 2008 The Sunflower Project Authors
+Orbit: Copyright 2022 The Orbit Project Authors (https://github.com/JAMO-TYPEFACE/Orbit)
+Gulim: Copyright 2024 The Gulim and Dotum Project Authors (https://github.com/googlefonts/gulim)
+Dotum: Copyright 2024 The Gulim and Dotum Project Authors (https://github.com/googlefonts/gulim)
+Nanum Myeongjo: Copyright © 2010 NHN Corporation. All rights reserved. Font designed by FONTRIX.
+Noto Serif KR: © 2017-2024 Adobe (http://www.adobe.com/).
+Gowun Batang: Copyright 2021 The Gowun Batang Project Authors (https://github.com/yangheeryu/Gowun-Batang)
+Hahmlet: Copyright 2020 The Hahmlet Project Authors (https://github.com/hyper-type/hahmlet)
+Song Myung: Copyright 2018 The Song Myung Project Authors
+Diphylleia: Copyright 2022 The Diphylleia Project Authors (https://github.com/JAMO-TYPEFACE/Diphylleia)
+Grandiflora One: Copyright 2022 The Grandiflora Project Authors (https://github.com/JAMO-TYPEFACE/Grandiflora)
+Batang: Copyright 2024 The Batang and Gungsuh Project Authors (https://github.com/googlefonts/batang)
+Gungsuh: Copyright 2024 The Batang and Gungsuh Project Authors (https://github.com/googlefonts/batang)
+Nanum Pen Script: Copyright © 2010 NHN Corporation. All rights reserved. Font designed by Sandoll Communications Inc.
+Nanum Brush Script: Copyright © 2010 NHN Corporation. All rights reserved. Font designed by Sandoll Communications Inc.
+Gaegu: Copyright 2018 The Gaegu Project Authors
+Gamja Flower: Copyright (c) YoonDesign Inc. All Rights Reserved.
+Hi Melody: Copyright (c) YoonDesign Inc. All Rights Reserved.
+Poor Story: Copyright (c) YoonDesign Inc. All Rights Reserved.
+Single Day: Copyright 2015 DXKorea Inc. All rights reserved.
+Dokdo: Copyright (c) 2005-2017 FONTRIX. All Rights Reserved.
+East Sea Dokdo: Copyright (c) YoonDesign Inc. All Rights Reserved.
+Jua: Copyright 2018 The BM JUA Project Authors
+Do Hyeon: Copyright 2018 The Do Hyeon Project Authors
+Black Han Sans: Copyright 2015 The Black Han Sans Project Authors (https://github.com/zesstype/Black-Han-Sans)
+Dongle: Copyright 2021 The Dongle Project Authors (https://github.com/yangheeryu/Dongle)
+Yeon Sung: Copyright 2018 The Yeon Sung Project Authors
+Kirang Haerang: Copyright 2018 The Kirang Haerang Project Authors
+Gugi: Copyright (c) 2017 by TAE System & Typefaces Co.. All rights reserved.
+Stylish: Copyright (c) 1992-2018 AsiaSoft Inc. Seoul Korea All Rights Reserved.
+Cute Font: COPYRIGHT ⓒ 2004-2017 by TypoDesign Lab. Inc. All rights reserved. Font designed by TypoDesign Lab. Inc.
+Bagel Fat One: Copyright 2022 The Bagel Fat Project Authors (https://github.com/JAMO-TYPEFACE/BagelFat)
+Gasoek One: Copyright 2022 The Gasoek Project Authors (https://github.com/JAMO-TYPEFACE/Gasoek)
+Moirai One: Copyright 2022 The Moirai Project Authors (https://github.com/JAMO-TYPEFACE/Moirai)
+Black And White Picture: Copyright (c) 1992-2018 AsiaSoft Inc. Seoul Korea All Rights Reserved.
+Nanum Gothic Coding: Copyright © 2009 NHN Corporation. All rights reserved. Font designed by Sandoll Communications Inc.
+D2Coding: Copyright (c) 2015-2016 NAVER Corporation. All rights reserved. Font designed by FONTRIX Inc.
+Galmuri: Copyright (c) 2019-2025 Lee Minseo (quiple@quiple.dev)
+GulimChe: Copyright 2024 The Gulim and Dotum Project Authors (https://github.com/googlefonts/gulim)
+DotumChe: Copyright 2024 The Gulim and Dotum Project Authors (https://github.com/googlefonts/gulim)
+BatangChe: Copyright 2024 The Batang and Gungsuh Project Authors (https://github.com/googlefonts/batang)
+GungsuhChe: Copyright 2024 The Batang and Gungsuh Project Authors (https://github.com/googlefonts/batang)

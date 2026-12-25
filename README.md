@@ -44,12 +44,13 @@ A free and open-source desktop calendar for Windows 10 and 11.
 | **Shift work** | An order such as `주간 주간 야간 야간 비번 휴무` or `DDEENNOO` is repeated over all days, with a colour for each shift. A new order can apply from today on and leaves the past as it was |
 | **Search** | Finds entries by any part of the title and by initial consonants (`ㅎㅅ` finds `헬스`), separately for appointments, to-dos and counted days. The chosen one is shown in the calendar |
 | **Themes** | Six, each with its own numbers, lines and mark for today. Glass takes its colours from the wallpaper behind it, and Line turns its text dark on a light one. Contrast is computed for the wallpaper, and the sheet gets denser where text would be hard to read. Follows the high contrast mode of Windows |
+| **Typefaces and sizes** | 52 free Korean typefaces and every typeface of the computer, found by name or initial consonants and shown in their own letters. The month, the dates and the entries can each have a typeface and a size of their own. Letters are measured, so that a typeface with large or low letters stays within its line |
 | **Past days** | Dimmed, so that what is still to come stands out. Finished to-dos move behind the others |
 | **Red days** | Saturdays, Sundays and Korean public holidays in red in every theme and at every size, including lunar holidays and substitute holidays from 2025 to 2040 |
 | **Lunar dates and solar terms** | Korean lunar dates from 1912 and the 24 solar terms from 1962, both to 2050. Computed from the JPL ephemeris DE440 and tested against the dates published by the Korea Astronomy and Space Science Institute. Shown for the first and fifteenth of a lunar month and for today, or for all days |
 | **Light on memory** | Drawn directly with Direct2D on the CPU, without a browser engine or a graphics device. Nothing runs while nothing changes |
-| **Local data** | Entries are kept in one SQLite file on the computer, with a daily copy of the last seven days that can be restored in the settings. No account and no network access |
-| **Settings** | Theme, accent, opacity, text size, number of weeks, first day of the week, colour of Saturdays, lunar dates, numbers of the weeks, reminders and backups. Every change is shown at once |
+| **Local data** | Entries are kept in one SQLite file on the computer, with a daily copy of the last seven days that can be restored in the settings. No account. The network is used for one thing only: a free typeface that is not on the computer is fetched from its public repository when it is chosen, and used only if its SHA-256 checksum is the expected one |
+| **Settings** | Theme, accent, opacity, typefaces, text sizes, number of weeks, first day of the week, colour of Saturdays, lunar dates, numbers of the weeks, reminders and backups. Every change is shown at once |
 
 The calendar is in Korean.
 
@@ -93,4 +94,4 @@ The program is a single file, `PlayvasCalendar.exe`. `--data <folder>` keeps the
 
 ## License
 
-[GPL-3.0-or-later](LICENSE). The bundled fonts, Pretendard and two subsets for the name of the month made from Noto Serif CJK KR and Pretendard (`scripts/fonts.py`), are licensed under the [SIL Open Font License 1.1](assets/fonts/OFL.txt).
+[GPL-3.0-or-later](LICENSE). The bundled fonts, Pretendard and two subsets for the name of the month made from Noto Serif CJK KR and Pretendard (`scripts/fonts.py`), are licensed under the [SIL Open Font License 1.1](assets/fonts/OFL.txt). So are the 52 typefaces that can be fetched; the program holds only the letters of their names (`scripts/typefaces.py`), with the notices of their authors in [NAMES.txt](assets/fonts/NAMES.txt).

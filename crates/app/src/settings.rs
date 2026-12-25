@@ -1,6 +1,6 @@
 //! The settings. Every change takes effect at once.
 use crate::{app::{App, Dress, app}, files, sheet::{self, Field}, system::{message, shield, work_areas}};
-use playvas_calendar_core::{duty, ics::Read, hotkey::Key, panel::{Panel, SETTINGS, TOP}, place::{self, Area}, settings::{self, Act, DUTY, Taken}};
+use playvas_calendar_core::{duty, ics::Read, hotkey::Key, panel::{Panel, SETTINGS, TOP}, place::{self, Area}, settings::{self, Act, DUTY, LETTERS, LOOKS, Taken}, typeface::Installed};
 use playvas_calendar_render::Picture;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -12,7 +12,8 @@ use windows::core::*;
 const CLASS: PCWSTR = w!("PlayvasCalendarSettings");
 
 struct Settings {
-    hwnd: HWND, field: Field, scale: Cell<f32>,
+    hwnd: HWND, field: Field, /// Searches in the typefaces.
+    find: Field, scale: Cell<f32>,
     page: Cell<usize>, scrolled: Cell<f32>,
     /// What waits for a confirmation.
     ask: RefCell<Option<Act>>,
@@ -27,6 +28,10 @@ struct Settings {
     file: RefCell<Option<(Read, Taken)>>,
     /// Position in `SPANS`
     span: Cell<usize>,
+    /// Which part a typeface is for, and which kinds are listed.
+    part: Cell<usize>, kind: Cell<usize>,
+    /// The typefaces of the computer, once the list was opened.
+    installed: RefCell<Option<Rc<Vec<Installed>>>>,
 }
 thread_local! { static OPEN: RefCell<Option<Rc<Settings>>> = const { RefCell::new(None) }; }
 fn current() -> Option<Rc<Settings>> { OPEN.with(|o| o.borrow().clone()) }
@@ -40,7 +45,8 @@ pub fn open(app: &App, calendar: Area, scale: f32) -> Result<()> { unsafe {
     let (w, h) = size(scale, work);
     let hwnd = sheet::window(CLASS, w!("Playvas Calendar"), WS_EX_APPWINDOW, (work.x + (work.w - w) / 2).max(work.x), (work.y + (work.h - h) / 2).max(work.y), w, h)?;
     let field = Field::new(hwnd, &app.order(), 14.0, scale, field_proc).inspect_err(|_| { let _ = DestroyWindow(hwnd); })?;
-    let s = Rc::new(Settings { hwnd, field, scale: Cell::new(scale), page: Default::default(), scrolled: Default::default(), ask: Default::default(), panel: Default::default(), pictures: Default::default(), slide: Default::default(), listens: Default::default(), file: Default::default(), span: Default::default() });
+    let find = Field::new(hwnd, "", 14.0, scale, field_proc).inspect_err(|_| { let _ = DestroyWindow(hwnd); })?;
+    let s = Rc::new(Settings { hwnd, field, find, scale: Cell::new(scale), page: Default::default(), scrolled: Default::default(), ask: Default::default(), panel: Default::default(), pictures: Default::default(), slide: Default::default(), listens: Default::default(), file: Default::default(), span: Default::default(), part: Default::default(), kind: Default::default(), installed: Default::default() });
     OPEN.with(|o| *o.borrow_mut() = Some(s.clone()));
     s.arrange(app);
     let _ = ShowWindow(hwnd, SW_SHOW);
@@ -53,7 +59,8 @@ pub fn close() {
         // Closed while a slider is being dragged
         if s.slide.take().is_some() && let Some(app) = app() { app.keep() }
         if s.listens.take().is_some() && let Some(app) = app() { app.take_keys() }
-        s.field.release(); unsafe { let _ = DestroyWindow(s.hwnd); }
+        s.field.release(); s.find.release(); unsafe { let _ = DestroyWindow(s.hwnd); }
+        if let Some(app) = app() { app.fonts.show_names(false) }
     }
 }
 /// Size in pixels. A low screen gets a lower window, which can be scrolled.
@@ -69,6 +76,11 @@ impl Settings {
     fn arrange(&self, app: &App) {
         let mut state = app.state(&duty::read(&self.field.text()), self.ask.borrow().clone());
         state.listens = self.listens.get();
+        if self.page.get() == LETTERS {
+            let l = &mut state.letters;
+            (l.part, l.kind, l.search) = (self.part.get(), self.kind.get(), self.find.text());
+            l.installed = self.installed.borrow_mut().get_or_insert_with(|| app.fonts.installed().into()).clone();
+        }
         state.span = self.span.get();
         state.file = self.file.borrow().as_ref().map(|f| f.1.clone());
         if app.veiled() && let Some(f) = &mut state.file { for l in f.left.iter_mut().chain(&mut f.altered) { l.title = "일정".into() } }
@@ -76,9 +88,11 @@ impl Settings {
         let _ = unsafe { GetClientRect(self.hwnd, &mut r) };
         let p = settings::compose_in(r.bottom as f32, self.scale.get(), &app.fonts, &state, self.page.get(), self.scrolled.get());
         let dress = app.dress(self.scale.get());
-        if self.page.get() == 0 && self.pictures.borrow().0.as_ref() != Some(&dress) { let drawn = app.pictures(self.scale.get()); self.pictures.replace((Some(dress), drawn)); }
+        if self.page.get() == LOOKS && self.pictures.borrow().0.as_ref() != Some(&dress) { let drawn = app.pictures(self.scale.get()); self.pictures.replace((Some(dress), drawn)); }
         self.scrolled.set(self.scrolled.get().clamp(0.0, p.most));
-        self.field.place(p.field);
+        let page = self.page.get();
+        self.field.place(p.field.filter(|_| page == DUTY));
+        self.find.place(p.field.filter(|_| page == LETTERS));
         self.panel.replace(Some(p));
         unsafe {
             SendMessageW(self.hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(app.tray_icon().0 as isize)));
@@ -89,13 +103,16 @@ impl Settings {
         let asked = self.ask.take();
         let listened = self.listens.take().is_some();
         self.field.finish_syllable();
+        self.find.finish_syllable();
         match a {
             Act::Close => { if listened { app.take_keys() } return close() }
             Act::Page(n) => {
                 self.page.set(n);
                 self.file.take();
                 self.scrolled.set(0.0);
-                if n != DUTY { unsafe { let _ = SetFocus(Some(self.hwnd)); } }
+                if n == LETTERS { app.look_for_faces() }
+                app.fonts.show_names(n == LETTERS);
+                unsafe { let _ = SetFocus(Some(if n == LETTERS { self.find.hwnd } else { self.hwnd })); }
             }
             Act::Ask(what) => *self.ask.borrow_mut() = what.map(|a| *a),
             Act::Restore(file) => if asked == Some(Act::Restore(file.clone())) { app.restore(&file); self.field.set(&app.order()) },
@@ -125,6 +142,9 @@ impl Settings {
             }
             Act::Leave => { self.file.take(); }
             Act::Span(n) => self.span.set(n),
+            Act::Part(n) => self.part.set(n),
+            Act::Kind(n) => { self.kind.set(n); self.scrolled.set(0.0) }
+            Act::Face(c) => app.choose_face(self.part.get(), c),
             Act::Export { csv } => {
                 let done = match app.export(self.span.get(), csv) {
                     Ok(None) => Err("일정 없음".into()),
@@ -156,7 +176,7 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
         WM_PAINT => { let p = s.panel.borrow(); if let Some(p) = &*p { sheet::paint(&app, hwnd, &p.shapes, &s.pictures.borrow().1, &app.shade().theme(), s.scale.get()) } else { return other() } }
         WM_ERASEBKGND => return LRESULT(1),
         WM_CTLCOLOREDIT => return sheet::field_colors(w, app.shade()),
-        WM_COMMAND if (w.0 >> 16) as u32 == EN_CHANGE => { s.ask.take(); s.arrange(&app) }
+        WM_COMMAND if (w.0 >> 16) as u32 == EN_CHANGE => { s.ask.take(); if HWND(l.0 as *mut _) == s.find.hwnd { s.scrolled.set(0.0) } s.arrange(&app) }
         // The window is moved by its header
         WM_NCHITTEST => { let (x, y) = sheet::mouse(hwnd); return LRESULT(if y < TOP * s.scale.get() && s.hit((x, y)).is_none() { HTCAPTION } else { HTCLIENT } as isize) }
         WM_LBUTTONDOWN => {
@@ -186,6 +206,7 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
             let r = &*(l.0 as *const RECT);
             s.scale.set(GetDpiForWindow(hwnd).max(96) as f32 / 96.0);
             s.field.scale(s.scale.get());
+            s.find.scale(s.scale.get());
             let work = place::home(Area { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top }, &work_areas());
             let (w, h) = size(s.scale.get(), work);
             let _ = SetWindowPos(hwnd, None, r.left, r.top.min(work.y + work.h - h).max(work.y), w, h, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -197,10 +218,18 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
     LRESULT(0)
 } }
 unsafe extern "system" fn field_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT { unsafe {
-    let (Some(s), Some(app)) = (current().filter(|s| s.field.hwnd == hwnd), app()) else { return DefWindowProcW(hwnd, msg, w, l) };
+    let (Some(s), Some(app)) = (current().filter(|s| s.field.hwnd == hwnd || s.find.hwnd == hwnd), app()) else { return DefWindowProcW(hwnd, msg, w, l) };
     match msg {
         WM_KEYDOWN => match VIRTUAL_KEY(w.0 as u16) {
             VK_ESCAPE => { let _ = PostMessageW(Some(s.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)); return LRESULT(0) }
+            // As a click on the first typeface that was found
+            VK_RETURN if hwnd == s.find.hwnd => {
+                s.find.finish_syllable();
+                let first = s.panel.borrow().as_ref().and_then(|p| p.hits().iter().find(|h| matches!(h.1, Act::Face(_))).map(|h| h.1.clone()));
+                if !s.find.text().trim().is_empty() && let Some(a) = first { s.act(&app, a) }
+                return LRESULT(0);
+            }
+            VK_NEXT | VK_PRIOR => return SendMessageW(s.hwnd, msg, Some(w), Some(l)),
             // As the button for all days, if it can be used without a question
             VK_RETURN => {
                 s.ask.take();
@@ -217,5 +246,5 @@ unsafe extern "system" fn field_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
         WM_MOUSEWHEEL => return SendMessageW(s.hwnd, msg, Some(w), Some(l)),
         _ => {}
     }
-    CallWindowProcW(s.field.before, hwnd, msg, w, l)
+    CallWindowProcW(if hwnd == s.find.hwnd { s.find.before } else { s.field.before }, hwnd, msg, w, l)
 } }

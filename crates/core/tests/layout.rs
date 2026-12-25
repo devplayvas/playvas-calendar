@@ -19,10 +19,14 @@ fn looks() -> [Options; 4] {
         Options { look: Look { today: Today::Seal, columns: true, large: false, radius: 1.0 }, lunar: Moon::All, week_numbers: true, week_start: 1, ..o }]
 }
 
-fn sweep(contents: &[Content], scales: &[f32], texts: &[f32], step: usize) {
-    let looks = looks();
+/// Sizes that were chosen for the month, the days and the entries.
+const SIZES: [(f32, f32, f32); 6] = [(1.0, 1.0, 1.0), (1.8, 1.0, 1.0), (1.0, 1.8, 1.0), (1.0, 1.0, 1.8), (0.7, 1.6, 0.7), (1.4, 0.7, 1.3)];
+fn sized(n: usize, o: Options) -> Options { let (month, day, body) = SIZES[n]; Options { sizes: Sizes { month, day, body }, ..o } }
+
+fn sweep(contents: &[Content], scales: &[f32], texts: &[f32], step: usize) { sweep_all(contents, scales, texts, step, &looks()) }
+fn sweep_all(contents: &[Content], scales: &[f32], texts: &[f32], step: usize, looks: &[Options]) {
     let mut jobs = Vec::new();
-    for c in contents { for &scale in scales { for &text in texts { for o in &looks { jobs.push((c, scale, text, o)) } } } }
+    for c in contents { for &scale in scales { for &text in texts { for o in looks { jobs.push((c, scale, text, o)) } } } }
     let next = std::sync::atomic::AtomicUsize::new(0);
     let count = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|s| for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get()) {
@@ -32,7 +36,7 @@ fn sweep(contents: &[Content], scales: &[f32], texts: &[f32], step: usize) {
                 let f = Frame { w: (w as f32 * scale) as i32, h: (h as f32 * scale) as i32, scale, text };
                 let l = compose(f, c, o, &Rough);
                 let bad = audit(&l, f, c, o, &Rough);
-                assert!(bad.is_empty(), "{f:?} {:?} {}-{} {:?} {} weeks\n{}", o.look, c.year, c.month, l.detail, l.weeks, bad[..bad.len().min(6)].join("\n"));
+                assert!(bad.is_empty(), "{f:?} {:?} {:?} {}-{} {:?} {} weeks\n{}", o.sizes, o.look, c.year, c.month, l.detail, l.weeks, bad[..bad.len().min(6)].join("\n"));
                 count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             } }
         });
@@ -46,6 +50,35 @@ fn no_overlap_or_cut_text_at_any_size() {
         sample::on_duty(sample::december(), "주간 주간 야간 야간 비번 휴무"), sample::on_duty(sample::crowded(2026, 5, d(2026, 5, 24)), "D E N O"), sample::on_duty(sample::crowded(2026, 2, d(2026, 2, 28)), "야간당직근무조 오전 오후 휴"),
         sample::dressed(sample::december()), sample::dressed(sample::on_duty(sample::crowded(2026, 5, d(2026, 5, 24)), "주간 야간 휴무")), sample::dressed(sample::empty(2027, 5, d(2027, 5, 1)))];
     sweep(&contents, &[1.0, 1.25, 1.5, 1.75, 2.0, 2.5], &[0.85, 1.0, 1.2, 1.4], 29);
+}
+
+#[test]
+fn chosen_sizes_fit_at_any_size() {
+    let contents = [sample::december(), sample::crowded(2026, 5, d(2026, 5, 24)), sample::on_duty(sample::crowded(2026, 2, d(2026, 2, 28)), "야간당직근무조 오전 오후 휴"), sample::dressed(sample::december())];
+    let all: Vec<Options> = (1..SIZES.len()).flat_map(|n| looks().map(|o| sized(n, o))).collect();
+    sweep_all(&contents, &[1.0, 1.5, 2.0], &[0.8, 1.0, 1.4], 47, &all);
+}
+/// Each of the three sizes changes only what it is for.
+#[test]
+fn every_size_has_its_own_text() {
+    let texts = |sizes: (f32, f32, f32)| {
+        let (month, day, body) = sizes;
+        let l = compose(Frame { w: 1040, h: 740, scale: 1.0, text: 1.0 }, &sample::december(), &Options { sizes: Sizes { month, day, body }, ..Default::default() }, &Rough);
+        let of = |k: Weight| l.shapes.iter().find_map(|s| match s { Shape::Text { px, weight, .. } if *weight == k => Some(*px), _ => None }).unwrap();
+        (of(Weight::Month), of(Weight::Year), of(Weight::Day), l.body_px)
+    };
+    let usual = texts((1.0, 1.0, 1.0));
+    let (a, b, c) = (texts((1.5, 1.0, 1.0)), texts((1.0, 1.5, 1.0)), texts((1.0, 1.0, 1.5)));
+    assert!(a.0 > usual.0 * 1.3 && a.1 > usual.1 * 1.3 && a.2 == usual.2, "{usual:?} {a:?}");
+    assert!(b.2 > usual.2 * 1.3 && b.0 == usual.0 && b.1 == usual.1, "{usual:?} {b:?}");
+    assert!(c.3 > usual.3 * 1.2 && c.2 == usual.2 && c.0 <= usual.0 && c.0 > usual.0 * 0.75, "{usual:?} {c:?}");
+}
+/// The year stands before the month, as it is written in Korean.
+#[test]
+fn the_year_comes_first() {
+    let l = at(1040, 740);
+    let x = |t: &str| l.shapes.iter().find_map(|s| match s { Shape::Text { rect, text, .. } if text == t => Some(*rect), _ => None }).unwrap();
+    assert!(x("2026").right() < x("12월").x && x("2026").w < x("12월").w);
 }
 
 fn at(w: i32, h: i32) -> Layout { compose(Frame { w, h, scale: 1.0, text: 1.0 }, &sample::december(), &Options::default(), &Rough) }
@@ -116,7 +149,7 @@ fn rank(d: Detail) -> u8 { match d { Detail::Dots => 0, Detail::Titles => 1, Det
 fn a_larger_window_never_shows_less() {
     std::thread::scope(|s| for text in [0.85, 1.0, 1.1, 1.2, 1.3, 1.4] { for scale in [1.0, 1.5] {
         s.spawn(move || for c in [sample::december(), sample::empty(2026, 5, d(2026, 5, 3)), sample::on_duty(sample::december(), "주간 야간 휴무")] {
-            let o = Options::default();
+            for (n, o) in [0, 2, 3, 4].map(|n| (n, sized(n, Options::default()))) { if n > 0 && text != 1.0 { continue }
             let at = |w: i32, h: i32| { let l = compose(Frame { w, h, scale, text }, &c, &o, &Rough); (rank(l.detail), l.weeks, l.lunar) };
             let px = |v: i32| (v as f32 * scale) as i32;
             for h in (140..1100).step_by(23) {
@@ -126,6 +159,7 @@ fn a_larger_window_never_shows_less() {
             for w in (180..2000).step_by(61) {
                 let mut last = (0, 0, false);
                 for h in px(140)..px(1500) { let n = at(px(w), h); assert!(n.0 >= last.0 && n.1 >= last.1 && n.2 >= last.2, "width {} height {h} scale {scale} text {text}: {last:?} → {n:?}", px(w)); last = n; }
+            }
             }
         });
     } });
@@ -362,9 +396,10 @@ fn days_left_can_be_clicked() {
 fn a_wider_window_keeps_every_day_as_it_was() {
     let months = [sample::december(), sample::empty(2026, 5, d(2026, 5, 3)), sample::empty(2026, 6, d(2026, 6, 3)), sample::empty(2025, 10, d(2025, 10, 3)), sample::on_duty(sample::december(), "주간 야간 비번 휴무"), sample::on_duty(sample::empty(2026, 6, d(2026, 6, 3)), "D N O"), filled(2025, 5, 4), filled(2025, 10, 5), sample::dressed(sample::december())];
     let lost = std::sync::Mutex::new(Vec::new());
-    let sizes = [(0, 1.0, 1.0), (0, 1.0, 1.3), (1, 1.0, 1.0), (2, 1.25, 1.2), (0, 1.25, 1.2), (0, 1.25, 1.3), (0, 1.5, 1.0), (0, 1.75, 1.1), (0, 2.0, 1.25), (1, 1.25, 1.3), (1, 1.5, 1.0), (2, 1.0, 1.0), (3, 1.0, 1.3)];
+    let sizes = [(0, 1.0, 1.0), (0, 1.0, 1.3), (1, 1.0, 1.0), (2, 1.25, 1.2), (0, 1.25, 1.2), (0, 1.25, 1.3), (0, 1.5, 1.0), (0, 1.75, 1.1), (0, 2.0, 1.25), (1, 1.25, 1.3), (1, 1.5, 1.0), (2, 1.0, 1.0), (3, 1.0, 1.3), (12, 1.0, 1.0), (13, 1.0, 1.0), (14, 1.25, 1.0), (22, 1.0, 1.2)];
     std::thread::scope(|s| for (k, c) in months.iter().enumerate() { for &(n, scale, text) in &sizes[..if k < 6 { sizes.len() } else { 4 }] {
-        let (lost, o) = (&lost, looks()[n]);
+        // The tens stand for other looks, the ones above ten for sizes
+        let (lost, o) = (&lost, if n < 10 { looks()[n] } else { sized(n % 10, looks()[n / 10 - 1]) });
         s.spawn(move || for h in [300, 420, 500, 740] {
             let mut last: Vec<(bool, bool, usize, usize, usize)> = Vec::new();
             let mut px = 0.0;
@@ -403,8 +438,8 @@ fn chosen_weeks_fill_the_window_with_their_days() {
 fn a_higher_window_keeps_every_day_as_it_was() {
     let months = [sample::december(), sample::crowded(2026, 5, d(2026, 5, 24)), sample::on_duty(sample::december(), "주간 야간 비번 휴무"), sample::dressed(sample::crowded(2026, 5, d(2026, 5, 24)))];
     let lost = std::sync::Mutex::new(Vec::new());
-    std::thread::scope(|s| for c in &months { for (n, scale, text) in [(0, 1.0, 1.0), (0, 1.0, 1.3), (0, 1.25, 1.2), (0, 1.5, 1.0), (0, 2.0, 1.25), (1, 1.0, 1.0), (1, 1.0, 1.3), (1, 1.25, 1.2), (1, 1.5, 1.0), (1, 2.0, 1.25), (2, 1.25, 1.0), (3, 1.0, 1.1)] {
-        let (lost, o) = (&lost, looks()[n]);
+    std::thread::scope(|s| for c in &months { for (n, scale, text) in [(0, 1.0, 1.0), (0, 1.0, 1.3), (0, 1.25, 1.2), (0, 1.5, 1.0), (0, 2.0, 1.25), (1, 1.0, 1.0), (1, 1.0, 1.3), (1, 1.25, 1.2), (1, 1.5, 1.0), (1, 2.0, 1.25), (2, 1.25, 1.0), (3, 1.0, 1.1), (12, 1.0, 1.0), (13, 1.0, 1.0), (14, 1.25, 1.0), (22, 1.0, 1.2), (24, 1.0, 1.0)] {
+        let (lost, o) = (&lost, if n < 10 { looks()[n] } else { sized(n % 10, looks()[n / 10 - 1]) });
         s.spawn(move || for w in [320, 470, 520, 740, 980, 1300] {
             let mut last: Vec<(Date, usize)> = Vec::new();
             for h in (200.0 * scale) as i32..(1100.0 * scale) as i32 {

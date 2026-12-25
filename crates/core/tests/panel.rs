@@ -59,21 +59,23 @@ fn clicks_in_the_settings_do_what_they_show() {
     let s = State { file: None, ..s };
     let p = |page| settings::compose(1.0, &Rough, &s, page, 0.0);
     let on = |p: &Panel<Act>, name: &str| p.shapes.iter().rev().find_map(|s| match s { Shape::Text { rect, text, .. } if text == name => p.hit(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0), _ => None });
-    assert_eq!(on(&p(0), "2주"), Some(Act::Weeks(2)));
-    assert_eq!(on(&p(0), "그대로"), Some(Act::DimPast(false)));
-    for (n, t) in THEMES.iter().enumerate() { assert_eq!(on(&p(0), t.name), Some(Act::Theme(n))) }
-    assert_eq!(on(&p(1), "자료"), Some(Act::Page(5)));
-    assert_eq!(on(&p(1), "모든 날"), Some(Act::Lunar(2)));
-    assert_eq!(on(&p(1), "음력"), None);
+    // The first page has what is looked for first
+    assert!(p(0).hits().iter().any(|h| h.1 == Act::Start(!s.start)));
+    assert_eq!(on(&p(1), "2주"), Some(Act::Weeks(2)));
+    assert_eq!(on(&p(1), "그대로"), Some(Act::DimPast(false)));
+    for (n, t) in THEMES.iter().enumerate() { assert_eq!(on(&p(1), t.name), Some(Act::Theme(n))) }
+    assert_eq!(on(&p(2), "자료"), Some(Act::Page(FILES)));
+    assert_eq!(on(&p(2), "모든 날"), Some(Act::Lunar(2)));
+    assert_eq!(on(&p(2), "음력"), None);
     // The desktop can only be followed by themes that have colours for it
-    let follow = |theme| settings::compose(1.0, &Rough, &State { theme, ..s.clone() }, 0, 0.0).hits().iter().any(|h| h.1 == Act::Follow(false));
+    let follow = |theme| settings::compose(1.0, &Rough, &State { theme, ..s.clone() }, 1, 0.0).hits().iter().any(|h| h.1 == Act::Follow(false));
     assert!(follow(0) && follow(3) && ![1, 2, 4, 5].into_iter().any(follow));
     assert_eq!(on(&p(DUTY), "전체"), Some(Act::Order { all: true }));
     assert_eq!(on(&p(DUTY), "오늘부터"), None, "cannot be used now");
     // The first name on the page is that of today, colours come after it
     assert!(p(DUTY).hits().iter().any(|h| h.1 == Act::Align(1)) && p(DUTY).hits().iter().any(|h| h.1 == Act::DutyColor("야간".into(), 6)));
     assert!(p(FILES).hits().iter().any(|h| h.1 == Act::Restore("1".into())) && p(FILES).hits().iter().any(|h| h.1 == Act::Ask(None)));
-    assert_eq!(p(0).hit(730.0, 5.0), Some(Act::Close));
+    assert_eq!(p(1).hit(730.0, 5.0), Some(Act::Close));
     // Older orders are only removed after a question
     let all = Act::Order { all: true };
     let mut s = State { several: true, ..s.clone() };
@@ -86,7 +88,7 @@ fn clicks_in_the_settings_do_what_they_show() {
 #[test]
 fn sliders_follow_the_mouse() {
     let s = state("");
-    let p = settings::compose(1.5, &Rough, &s, 0, 0.0);
+    let p = settings::compose(1.5, &Rough, &s, 1, 0.0);
     let [opacity, text] = p.slides() else { panic!("{}", p.slides().len()) };
     let (a, b) = (opacity.track.x, opacity.track.right());
     assert_eq!([a - 300.0, a, (a + b) / 2.0, b, b + 900.0].map(|x| opacity.at(x)), [80, 80, 90, 100, 100].map(Act::Opacity));
@@ -142,7 +144,7 @@ fn a_low_screen_can_be_scrolled() {
         let open = settings::compose_in(h, scale, &Rough, &s, page, 0.0);
         let end = settings::compose_in(h, scale, &Rough, &s, page, open.most);
         check(&end, (SETTINGS.0 * scale).round(), h, (TOP * scale).round(), PAGES[page].0);
-        if page == 0 { assert!(open.most > 0.0 && end.hits().iter().any(|(r, a)| *a == Act::Size(3) && r.bottom() <= h), "{h}") }
+        if page == 1 { assert!(open.most > 0.0 && end.hits().iter().any(|(r, a)| *a == Act::Size(3) && r.bottom() <= h), "{h}") }
     } }
 }
 

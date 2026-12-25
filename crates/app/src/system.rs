@@ -1,6 +1,7 @@
 //! Clock, monitors, the notification area and starting with Windows.
 use playvas_calendar_core::{date::Date, place::Area, theme::Theme, tone::{self, Fit, Plain, Seen}};
 use playvas_calendar_render::{Canvas, Fonts, Picture};
+use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::{Com::*, Registry::*, SystemInformation::GetLocalTime};
@@ -144,29 +145,64 @@ impl Tray {
 const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 /// Task Manager keeps its own on/off state here. An odd first byte means off.
 const APPROVED: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
-const NAME: PCWSTR = w!("PlayvasCalendar");
 
-fn command() -> Option<String> { Some(format!("\"{}\"", std::env::current_exe().ok()?.to_str()?)) }
-pub fn starts_with_windows() -> bool { unsafe {
-    let mut text = [0u16; 1024];
-    let mut size = size_of_val(&text) as u32;
-    let set = RegGetValueW(HKEY_CURRENT_USER, RUN, NAME, RRF_RT_REG_SZ, None, Some(text.as_mut_ptr().cast()), Some(&mut size)).is_ok()
-        && command().is_some_and(|c| wide(&c)[..] == text[..(size as usize / 2).min(text.len())]);
-    let mut state = [0u8; 12];
-    let mut size = 12;
-    let off = RegGetValueW(HKEY_CURRENT_USER, APPROVED, NAME, RRF_RT_REG_BINARY, None, Some(state.as_mut_ptr().cast()), Some(&mut size)).is_ok() && state[0] & 1 == 1;
-    set && !off
-} }
-pub fn start_with_windows(on: bool) -> Result<()> { unsafe {
-    if on {
-        let c = wide(&command().ok_or_else(Error::empty)?);
-        RegSetKeyValueW(HKEY_CURRENT_USER, RUN, NAME, REG_SZ.0, Some(c.as_ptr().cast()), c.len() as u32 * 2).ok()?;
-        let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, APPROVED, NAME);
-        Ok(())
-    } else {
-        RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, NAME).ok()
+/// Starting with Windows. The entry is that of the task manager and of the settings of Windows, where it can be turned off as well.
+pub struct Startup { name: HSTRING, /// What Windows starts.
+    program: PathBuf, arguments: String }
+impl Startup {
+    /// `other` = with a folder of its own, next to the calendar of the user.
+    pub fn new(folder: &Path, other: bool) -> Result<Startup> {
+        let program = std::env::current_exe().map_err(|_| Error::empty())?;
+        // Another drive may be missing when Windows starts, or be ready too late. A copy next to the entries is used then.
+        let near = program.components().next() == folder.components().next();
+        Ok(Startup {
+            name: HSTRING::from(if other { "PlayvasCalendar.Other" } else { "PlayvasCalendar" }), program: if near { program } else { folder.join("PlayvasCalendar.exe") },
+            arguments: if other { format!(" --data \"{}\"", folder.display()) } else { String::new() },
+        })
     }
-} }
+    fn command(&self) -> Vec<u16> { wide(&format!("\"{}\"{}", self.program.display(), self.arguments)) }
+    fn entered(&self) -> Option<Vec<u16>> { unsafe {
+        let mut text = [0u16; 2048];
+        let mut size = size_of_val(&text) as u32;
+        RegGetValueW(HKEY_CURRENT_USER, RUN, &self.name, RRF_RT_REG_SZ, None, Some(text.as_mut_ptr().cast()), Some(&mut size)).is_ok().then(|| text[..(size as usize / 2).min(text.len())].to_vec())
+    } }
+    fn enter(&self) -> Result<()> { unsafe {
+        let c = self.command();
+        RegSetKeyValueW(HKEY_CURRENT_USER, RUN, &self.name, REG_SZ.0, Some(c.as_ptr().cast()), c.len() as u32 * 2).ok()
+    } }
+    /// Brings the copy up to date, if one is used.
+    fn copy(&self) -> std::io::Result<()> {
+        let from = std::env::current_exe()?;
+        if from == self.program { return Ok(()) }
+        // Drives do not all keep the time to the same fraction
+        let same = |a: std::fs::Metadata, b: std::fs::Metadata| Ok::<_, std::io::Error>(a.len() == b.len() && { let (a, b) = (a.modified()?, b.modified()?); a.max(b).duration_since(a.min(b)).is_ok_and(|d| d.as_secs() < 3) });
+        if let Ok(b) = self.program.metadata() && same(from.metadata()?, b)? { return Ok(()) }
+        // Under another name first, so that there is never half a program
+        let part = self.program.with_extension("new");
+        std::fs::copy(&from, &part).and_then(|_| std::fs::rename(&part, &self.program)).inspect_err(|_| { let _ = std::fs::remove_file(&part); })
+    }
+    pub fn is_on(&self) -> bool { unsafe {
+        let mut state = [0u8; 12];
+        let mut size = 12;
+        let off = RegGetValueW(HKEY_CURRENT_USER, APPROVED, &self.name, RRF_RT_REG_BINARY, None, Some(state.as_mut_ptr().cast()), Some(&mut size)).is_ok() && state[0] & 1 == 1;
+        !off && self.entered().is_some_and(|e| e == self.command())
+    } }
+    pub fn set(&self, on: bool) -> std::result::Result<(), String> { unsafe {
+        if on {
+            self.copy().map_err(|e| e.to_string())?;
+            self.enter().map_err(|e| e.to_string())?;
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, APPROVED, &self.name);
+            Ok(())
+        } else {
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, &self.name).ok().map_err(|e| e.to_string())
+        }
+    } }
+    /// A newer version may be in another place than the one that was entered. Whether it is turned off stays as it is.
+    pub fn keep(&self) {
+        let Some(now) = self.entered() else { return };
+        if self.copy().is_ok() && now != self.command() { let _ = self.enter(); }
+    }
+}
 
 /// What the desktop behind a place is made of. It is only read again when this changes.
 #[derive(Clone, PartialEq, Debug)]

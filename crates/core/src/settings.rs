@@ -1,11 +1,14 @@
 //! Content of the settings: what stands on each page, and what a click does.
 use crate::{date::Date, duty::Duties, ics::{Left, Why}, hotkey::{HOTKEYS, Key}, layout::*, panel::{self, Group, Panel, Row, Value}, theme::{PALETTE, SHOWN, THEMES}, tone::{ACCENTS, swatch}};
 
-pub const PAGES: [(&str, Icon); 8] = [("화면", Icon::Screen), ("날짜", Icon::Date), ("일정", Icon::Entries), ("근무", Icon::Duties), ("조작", Icon::Controls), ("자료", Icon::Data), ("휴지통", Icon::Trash), ("정보", Icon::About)];
-pub const DUTY: usize = 3;
-pub const CONTROLS: usize = 4;
-pub const FILES: usize = 5;
-pub const TRASH: usize = 6;
+pub const PAGES: [(&str, Icon); 9] = [("일반", Icon::Settings), ("화면", Icon::Screen), ("날짜", Icon::Date), ("일정", Icon::Entries), ("근무", Icon::Duties), ("조작", Icon::Controls), ("자료", Icon::Data), ("휴지통", Icon::Trash), ("정보", Icon::About)];
+pub const DUTY: usize = 4;
+pub const CONTROLS: usize = 5;
+pub const FILES: usize = 6;
+pub const TRASH: usize = 7;
+const LOOK: usize = 1;
+const DAYS: usize = 2;
+const ENTRIES: usize = 3;
 /// Lowest and highest size of the text in percent, and the step.
 pub const TEXT: panel::Range3 = (80, 160, 5);
 pub const SIZE_NAMES: [&str; 4] = ["작게", "보통", "크게", "전체"];
@@ -127,6 +130,9 @@ pub fn page(s: &State, page: usize) -> Vec<Group<Act>> {
     let palette = |now: u8, does: &dyn Fn(u8) -> Act| Value::Colors((0..7).map(|c| (PALETTE[c as usize], c == now, does(c))).collect(), None);
     match page {
         0 => vec![group("", vec![
+            row("Windows 시작 시 자동 실행", on(s.start, Act::Start(!s.start))), row("달력 표시", on(s.visible, Act::Visible(!s.visible))), row("잠금", on(s.locked, Act::Locked(!s.locked))), row("화면 캡처 제외", on(s.shield, Act::Shield(!s.shield))),
+        ])],
+        LOOK => vec![group("", vec![
             row("", Value::Pictures(SHOWN.iter().map(|n| (THEMES[*n].name.to_string(), *n == s.theme, Act::Theme(*n))).collect(), s.desktop)),
             row("배경 맞춤", Value::Switch(s.follow, follows(s.theme).then_some(Act::Follow(!s.follow)))),
             row("불투명도", Value::Slider { range: (s.least, 100, 1), now: s.dense, text: format!("{}%", s.dense), does: Act::Opacity, auto: Some(("자동".into(), s.opacity == 0, Act::Opacity(0))) }),
@@ -136,7 +142,7 @@ pub fn page(s: &State, page: usize) -> Vec<Group<Act>> {
             row("표시 주", choice(WEEKS.map(|n| (if n == 0 { "자동".into() } else { format!("{n}주") }, n)), s.weeks, Act::Weeks)),
             row("크기", Value::Buttons(numbered(&SIZE_NAMES).into_iter().map(|(n, i)| (n, Some(Act::Size(i)))).collect())),
         ])],
-        1 => vec![group("", vec![
+        DAYS => vec![group("", vec![
             row("한 주의 시작", choice([("일요일".to_string(), 0), ("월요일".to_string(), 1)], s.week_start, Act::WeekStart)),
             row("토요일 색", choice([("빨강".to_string(), false), ("파랑".to_string(), true)], s.saturday_blue, Act::SaturdayBlue)),
             row("음력", choice([("끔".to_string(), 0), ("주요 날".to_string(), 1), ("모든 날".to_string(), 2)], s.lunar, Act::Lunar)),
@@ -144,7 +150,7 @@ pub fn page(s: &State, page: usize) -> Vec<Group<Act>> {
             row("주 번호", on(s.week_numbers, Act::WeekNumbers(!s.week_numbers))),
             row("D-day", on(s.ddays, Act::Ddays(!s.ddays))),
         ])],
-        2 => vec![group("", vec![
+        ENTRIES => vec![group("", vec![
             row("기본 색", palette(s.color, &Act::Color)),
             row("할 일 칸", on(s.todos, Act::Todos(!s.todos))),
             row("알림", on(s.remind, Act::Remind(!s.remind))),
@@ -224,7 +230,6 @@ pub fn page(s: &State, page: usize) -> Vec<Group<Act>> {
             })).collect())]
         }
         _ => vec![
-            group("실행", vec![row("시작 프로그램", on(s.start, Act::Start(!s.start))), row("달력 표시", on(s.visible, Act::Visible(!s.visible))), row("잠금", on(s.locked, Act::Locked(!s.locked))), row("화면 캡처 제외", on(s.shield, Act::Shield(!s.shield)))]),
             group("Playvas Calendar", vec![
             row("버전", Value::Text(s.version.clone())), row("라이선스", Value::Text("GPL-3.0".into())), row("글꼴", Value::Text("Pretendard, 본명조 (OFL 1.1)".into())),
             row("소스 코드", Value::Buttons(vec![("GitHub".into(), Some(Act::Source))])),

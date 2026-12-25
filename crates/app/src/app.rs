@@ -223,6 +223,7 @@ pub struct App {
     column: Cell<(usize, bool)>,
     /// Ctrl is held down: what is dragged is copied.
     copies: Cell<bool>,
+    startup: Startup,
     taskbar: u32,
 }
 
@@ -281,8 +282,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> { unsafe {
         hub, calendar: Default::default(), store: RefCell::new(store), fonts: Fonts::new()?, canvas: Canvas::new()?, tray: Tray::new(hub), view: Cell::new(view),
         wanted: Cell::new((Area { x: 0, y: 0, w: 0, h: 0 }, 96)), dragging: Default::default(), placing: Default::default(), edited: Default::default(), data: RefCell::new(Loaded::empty(year, month, today)),
         loaded: Default::default(), layout: Default::default(), drawn: Default::default(), behind: Default::default(), seen: Default::default(), plain: Default::default(), pressed: Default::default(), pressed_at: Default::default(), carry: Default::default(), turning: Default::default(), turns: Default::default(), quiet: Default::default(), wheel: Default::default(), raised: Default::default(), looks: Default::default(), column: Default::default(), copies: Default::default(),
-        taskbar: RegisterWindowMessageW(w!("TaskbarCreated")),
+        taskbar: RegisterWindowMessageW(w!("TaskbarCreated")), startup: Startup::new(&folder, other)?,
     });
+    app.startup.keep();
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
 
     let work = work_areas();
@@ -766,7 +768,7 @@ impl App {
         let several = duties.rotas.len() > 1;
         let usable = (new || (duties.rotas.len() > 1 && !order.is_empty()), new && now.is_some());
         State {
-            today: v.today, start: starts_with_windows(), visible: self.visible(), locked: v.locked, week_start: v.week_start, text: v.text, weeks: v.weeks, dim_past: v.dim_past, lunar: v.lunar as u32, terms: v.terms, week_numbers: v.week_numbers, ddays: v.ddays, saturday_blue: v.saturday_blue,
+            today: v.today, start: self.startup.is_on(), visible: self.visible(), locked: v.locked, week_start: v.week_start, text: v.text, weeks: v.weeks, dim_past: v.dim_past, lunar: v.lunar as u32, terms: v.terms, week_numbers: v.week_numbers, ddays: v.ddays, saturday_blue: v.saturday_blue,
             theme: v.theme, follow: v.follow, accent: v.accent, opacity: v.opacity, dense: (theme.sheet.1 * 100.0).round() as u32, least: THEMES[v.theme].least_opacity(), dark: theme.dark(), desktop: self.seen.get().map_or(0x5b6b7c, |s| tone::oklch(s.light, s.chroma, s.hue)), color: store.color, duties, duties_on: v.duties, usable, remind: v.remind, again: v.again, todos: v.todos.is_some(), by_weeks: v.by_weeks, one_click: v.one_click, peek: v.peek, tray_date: v.tray_date, tray_opens: v.tray_opens, keys: self.keys.get(), listens: None, shield: v.shield, several, backups: store.backups().into_iter().map(|c| shown::Backup { day: c.day, before: c.before, file: c.file.to_string_lossy().into() }).collect(), file: None, span: 0,
             trash: store.trash().unwrap_or_else(|e| { eprintln!("trash not read: {e}"); Vec::new() }).into_iter().map(|t| shown::Gone { id: t.id, title: if !v.veil { t.title } else if t.date.is_some() { "일정".into() } else { "할 일".into() }, date: t.date, repeats: t.repeats, left: t.left }).collect(), ask, version: env!("CARGO_PKG_VERSION").into(),
         }
@@ -774,7 +776,7 @@ impl App {
     /// A click in the settings.
     pub fn act(&self, a: Act) {
         match a {
-            Act::Start(on) => if let Err(e) = start_with_windows(on) { message(None, &format!("시작 프로그램 변경 실패\n{e}")) },
+            Act::Start(on) => if let Err(e) = self.startup.set(on) { message(None, &format!("자동 실행 변경 실패\n{e}")) },
             Act::Visible(on) => self.set_visible(on),
             Act::Locked(on) => self.set_locked(on),
             Act::WeekStart(n) => self.set("week_start", n, |v| (v.week_start, v.skip, v.start) = (n, None, None)),

@@ -30,10 +30,10 @@ impl Mine { pub fn new(folder: PathBuf) -> Mine { Mine { all: Default::default()
 
 impl App {
     fn stored(&self, key: &str) -> Option<String> { self.store.borrow().setting(key).ok().flatten() }
-    /// Reads them again, when the program begins and after a copy was restored.
-    pub fn read_mine(&self) {
+    /// Reads them again. `clean` = no theme is being made, so that pictures without one can go.
+    pub fn read_mine(&self, clean: bool) {
         let r = self.store.borrow().themes();
-        let made = match r { Ok(t) => { self.clean_photos(&t); t } Err(e) => { eprintln!("themes not read: {e}"); Vec::new() } };
+        let made = match r { Ok(t) => { if clean { self.clean_photos(&t) } t } Err(e) => { eprintln!("themes not read: {e}"); Vec::new() } };
         let m = &self.mine;
         m.all.replace(made.into_iter().map(|t| Kept { id: t.id, name: t.name, own: Own::read(&t.value) }).collect());
         m.worn.replace(self.stored("own").filter(|id| m.all.borrow().iter().any(|t| t.id == *id)));
@@ -68,6 +68,8 @@ impl App {
         if !is_photo(name) { return None }
         self.canvas.load(&self.mine.folder.join(name), most).inspect_err(|e| eprintln!("picture not read: {e}")).ok()
     }
+    /// The files of all pictures that themes have, and where they are.
+    pub fn photos(&self) -> (PathBuf, Vec<String>) { (self.mine.folder.clone(), self.mine.all.borrow().iter().filter_map(|t| Some(t.own.photo.as_ref()?.0.clone())).collect()) }
     pub fn own_colors(&self, solid: bool) -> Option<Theme> { self.mine.colors.get().map(|c| c[solid as usize]) }
     /// Shows one that is not stored, or again the one that is used.
     pub fn try_own(&self, own: Option<&Own>) { self.mine.tried.replace(own.cloned()); self.settle(); self.recolor() }
@@ -106,12 +108,14 @@ impl App {
             }
         };
         self.wear_own(&id);
+        self.sync_soon();
         if let Some((file, _)) = before { self.forget_photo(&file) }
         Ok(())
     }
     pub fn drop_own(&self, id: &str) {
         let r = self.store.borrow().drop_theme(id);
         if let Err(e) = r { return message(None, &format!("테마 삭제 실패\n{e}")) }
+        self.sync_soon();
         let gone = { let mut all = self.mine.all.borrow_mut(); all.iter().position(|t| t.id == id).map(|n| all.remove(n)) };
         let n = self.theme_number();
         if self.mine.worn.borrow().as_deref() == Some(id) { self.wear(n) } else { self.settle() }

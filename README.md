@@ -50,7 +50,8 @@ A free and open-source desktop calendar for Windows 10 and 11.
 | **Red days** | Saturdays, Sundays and Korean public holidays in red in every theme and at every size, including lunar holidays and substitute holidays from 2025 to 2040 |
 | **Lunar dates and solar terms** | Korean lunar dates from 1912 and the 24 solar terms from 1962, both to 2050. Computed from the JPL ephemeris DE440 and tested against the dates published by the Korea Astronomy and Space Science Institute. Shown for the first and fifteenth of a lunar month and for today, or for all days |
 | **Light on memory** | Drawn directly with Direct2D on the CPU, without a browser engine or a graphics device. Nothing runs while nothing changes |
-| **Local data** | Entries are kept in one SQLite file on the computer, with a daily copy of the last seven days that can be restored in the settings. No account. The network is used for one thing only: a free typeface that is not on the computer is fetched from its public repository when it is chosen, and used only if its SHA-256 checksum is the expected one |
+| **Several computers** | A folder that is kept in step by OneDrive, Dropbox, Google Drive or a network drive brings the calendars of several computers together. Each computer writes only files of its own, so nothing is overwritten. Changes to different parts of one entry are both kept, of two changes to the same part the later one, and an empty or missing folder never removes anything. Entries, to-dos, looks of days, shifts and own themes go along; size, place and the chosen theme stay with each computer |
+| **Local data** | Entries are kept in one SQLite file on the computer, with a daily copy of the last seven days that can be restored in the settings. No account. The program itself uses the network for one thing only: a free typeface that is not on the computer is fetched from its public repository when it is chosen, and used only if its SHA-256 checksum is the expected one |
 | **Settings** | Theme, accent, opacity, typefaces, text sizes, number of weeks, first day of the week, colour of Saturdays, lunar dates, numbers of the weeks, reminders and backups. Every change is shown at once |
 
 The calendar is in Korean.
@@ -88,7 +89,7 @@ The program is a single file, `PlayvasCalendar.exe`. `--data <folder>` keeps the
 | Folder | Contents |
 |---|---|
 | `crates/core` | Dates, holidays, lunar dates, rules for repeating entries and shifts, the text of an entry, matching for the search, the themes and how they follow the wallpaper, iCalendar and CSV files, layout of the calendar, the search and the settings, and the audit that checks layouts for overlaps, cut text and missing entries |
-| `crates/store` | Entries, to-dos and settings, search, undo, the trash, backups, taking in and giving out files |
+| `crates/store` | Entries, to-dos and settings, search, undo, the trash, backups, taking in and giving out files, bringing several computers together |
 | `crates/render` | Direct2D drawing |
 | `crates/app` | The desktop window, the window of a day, the to-do sticker, search and settings, notifications and the notification area icon |
 | `crates/preview` | Command-line tool that renders and checks sizes |

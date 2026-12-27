@@ -55,7 +55,8 @@ impl Store {
         let new = Todo { id: self.new_id()?, title, done: None, color, style: Style::default(), sort, state: State::Live };
         self.act(None, |w| { w.todos.push((None, new)); Ok(()) })
     }
-    /// Another title. Without one it is removed.
+    /// It is still to be done or was, but it was not removed.
+    pub fn has_todo(&self, id: &str) -> Result<bool> { Ok(self.todo(id)?.is_some_and(|t| t.state == State::Live)) }
     pub fn rename_todo(&mut self, id: &str, title: &str) -> Result<bool> {
         let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
         if title.is_empty() { return self.remove_todo(id) }
@@ -73,14 +74,15 @@ impl Store {
         let end = self.range(date, date)?.iter().filter(|o| o.origin.is_none() && o.line.span.is_none()).map(|o| o.sort + 1).max().unwrap_or(0);
         self.act((date, date), |w| {
             let line = Line { title: t.title, done: Some(t.done.is_some()), ..Line::default() };
-            w.put(Row { id: w.store.new_id()?, date, line, more: More { style: t.style, ..More::default() }, color: t.color.unwrap_or(w.store.color), sort: end, state: State::Live, of: None })?;
+            let new = w.id_of(&["plan", id])?;
+            w.put(Row { id: new, date, line, more: More { style: t.style, ..More::default() }, color: t.color.unwrap_or(w.store.color), sort: end, state: State::Live, of: None })?;
             w.todo(id, |t| t.state = State::Gone)
         })
     }
     /// What was to be done before today and is not, the oldest first.
     /// Of a repeating entry only the last day counts, and only until the next one has come.
     pub fn late(&self, today: Date) -> Result<Vec<Entry>> {
-        let mut out: Vec<Entry> = self.rows("done = 0 AND repeat IS NULL AND series IS NULL AND deleted = 0 AND ifnull(last, day) < ?1", [today.number()])?.into_iter().map(Row::single).collect();
+        let mut out: Vec<Entry> = self.rows("done = 0 AND repeat IS NULL AND deleted = 0 AND ifnull(last, day) < ?1 AND NOT EXISTS (SELECT 1 FROM entry s WHERE s.id = entry.series AND s.repeat IS NOT NULL)", [today.number()])?.into_iter().map(Row::single).collect();
         for s in self.series()?.values().filter(|s| s.line.done.is_some()) {
             let Some(rule) = &s.line.repeat else { continue };
             // A later one may have been moved to a day before today

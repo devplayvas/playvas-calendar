@@ -2,7 +2,7 @@
 use crate::{date::Date, duty::Duties, ics::{Left, Why}, hotkey::{HOTKEYS, Key}, layout::*, panel::{self, Group, Panel, Row, Value}, theme::{self, PALETTE, SHOWN, THEMES}, tone::{ACCENTS, swatch}, typeface::{self, Chosen, Installed, KINDS, PARTS, Stored}};
 use std::rc::Rc;
 
-pub const PAGES: [(&str, Icon); 11] = [("일반", Icon::Settings), ("테마", Icon::Palette), ("화면", Icon::Screen), ("글꼴", Icon::Letters), ("날짜", Icon::Date), ("일정", Icon::Entries), ("근무", Icon::Duties), ("조작", Icon::Controls), ("자료", Icon::Data), ("휴지통", Icon::Trash), ("정보", Icon::About)];
+pub const PAGES: [(&str, Icon); 12] = [("일반", Icon::Settings), ("테마", Icon::Palette), ("화면", Icon::Screen), ("글꼴", Icon::Letters), ("날짜", Icon::Date), ("일정", Icon::Entries), ("근무", Icon::Duties), ("조작", Icon::Controls), ("동기화", Icon::Sync), ("자료", Icon::Data), ("휴지통", Icon::Trash), ("정보", Icon::About)];
 pub const START: usize = 0;
 pub const LOOKS: usize = 1;
 pub const SCREEN: usize = 2;
@@ -11,8 +11,9 @@ pub const DAYS: usize = 4;
 pub const ENTRIES: usize = 5;
 pub const DUTY: usize = 6;
 pub const CONTROLS: usize = 7;
-pub const FILES: usize = 8;
-pub const TRASH: usize = 9;
+pub const SYNC: usize = 8;
+pub const FILES: usize = 9;
+pub const TRASH: usize = 10;
 /// Lowest and highest size of the text in percent, and the step.
 pub const TEXT: panel::Range3 = (80, 160, 5);
 /// The same for each of `PARTS`, on top of it.
@@ -54,6 +55,10 @@ pub enum Act {
     TrayOpens(bool),
     Key(usize, Option<Key>), /// The next keys that are pressed are for this one.
     Listen(Option<usize>),
+    /// Brings computers together through a folder, or no longer.
+    Sync(bool), /// Asks which folder.
+    SyncFolder, SyncNow, SyncAuto(bool), /// Also without a power supply.
+    SyncBattery(bool),
     BackUp, Folder,
     /// Asks for a file, and takes what was read from it.
     Import, TakeIn, /// Leaves it.
@@ -93,6 +98,14 @@ pub struct Taken { pub name: String, pub new: usize, /// They were taken before.
 #[derive(Clone, Debug)]
 pub struct Gone { pub id: String, pub title: String, pub date: Option<Date>, pub repeats: bool, /// Days until it is gone for good.
     pub left: i64 }
+
+/// How computers are brought together.
+#[derive(Clone, Debug, Default)]
+pub struct Together { pub on: bool, pub folder: String, pub auto: bool, pub battery: bool, /// When it was done last.
+    pub last: String, pub busy: bool, /// Why it cannot be done.
+    pub trouble: Option<&'static str>,
+    /// Their names, and when they last wrote something.
+    pub devices: Vec<(String, String)> }
 
 /// Sizes and typefaces.
 #[derive(Clone, Debug)]
@@ -137,7 +150,7 @@ pub struct State {
     /// More than one order is stored, and using one for all days removes the others.
     pub several: bool,
     /// The newest first, those made before a restore at the end.
-    pub backups: Vec<Backup>,
+    pub backups: Vec<Backup>, pub sync: Together,
     pub file: Option<Taken>, pub span: usize, pub trash: Vec<Gone>,
     /// What waits for a confirmation.
     pub ask: Option<Act>,
@@ -260,6 +273,20 @@ pub fn page(s: &State, page: usize) -> Vec<Group<Act>> {
                 row("아이콘 클릭", choice([("작은 달력".to_string(), true), ("달력 표시".to_string(), false)], s.tray_opens, Act::TrayOpens)),
             ]),
         ],
+        SYNC => {
+            let t = &s.sync;
+            let mut place = vec![row("서비스", choice([("폴더".to_string(), true), ("끔".to_string(), false)], t.on, Act::Sync))];
+            if !t.on { return vec![group("저장 위치", place)] }
+            place.push(row("폴더", Value::Noted(t.folder.clone(), ("변경".into(), Act::SyncFolder))));
+            let mut all = vec![group("저장 위치", place), group("동기화", vec![
+                row("자동 동기화", on(t.auto, Act::SyncAuto(!t.auto))),
+                row("마지막 동기화", if t.busy { Value::Text("동기화 중".into()) } else { Value::Noted(t.last.clone(), ("지금 동기화".into(), Act::SyncNow)) }),
+                row("배터리 사용 중 동기화", on(t.battery, Act::SyncBattery(!t.battery))),
+            ])];
+            if let Some(w) = t.trouble { all[1].rows.insert(1, row("상태", Value::Text(w.into()))) }
+            if !t.devices.is_empty() { all.push(group("기기", t.devices.iter().map(|(name, at)| row(name, Value::Text(at.clone()))).collect())) }
+            all
+        }
         FILES => {
             let last = s.backups.iter().find(|c| c.before.is_none());
             let mut rows = Vec::new();

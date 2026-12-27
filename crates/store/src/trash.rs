@@ -20,15 +20,15 @@ pub struct Trashed {
 
 /// Removed entries, days taken out of a repeating entry that is still there, and what goes with either.
 /// Days that were left out from the beginning have no title.
-const ENTRIES: &str = "((deleted = 1 AND series IS NULL) OR (deleted = 2 AND title <> '' AND EXISTS (SELECT 1 FROM entry s WHERE s.id = entry.series AND s.deleted = 0)))";
+const ENTRIES: &str = "((deleted = 1 AND title <> '' AND NOT EXISTS (SELECT 1 FROM entry s WHERE s.id = entry.series AND s.repeat IS NOT NULL)) OR (deleted = 2 AND title <> '' AND EXISTS (SELECT 1 FROM entry s WHERE s.id = entry.series AND s.deleted = 0)))";
 
 impl Store {
     /// The last removed first.
-    pub fn trash(&self) -> Result<Vec<Trashed>> { self.trash_at(now()) }
+    pub fn trash(&self) -> Result<Vec<Trashed>> { self.trash_at(self.now()) }
     fn trash_at(&self, now: i64) -> Result<Vec<Trashed>> {
         let since = now - KEPT * DAY;
         let mut out: Vec<(i64, Trashed)> = self.db.prepare_cached(&format!("SELECT id, title, day, repeat IS NOT NULL, color, changed FROM entry WHERE {ENTRIES} AND changed > ?1
-            UNION ALL SELECT id, title, NULL, 0, color, changed FROM todo WHERE deleted = 1 AND changed > ?1"))?
+            UNION ALL SELECT id, title, NULL, 0, color, changed FROM todo WHERE deleted = 1 AND title <> '' AND changed > ?1"))?
             .query_map([since], |r| {
                 let changed: i64 = r.get(5)?;
                 Ok((changed, Trashed { id: r.get(0)?, title: r.get(1)?, date: r.get::<_, Option<i32>>(2)?.map(Date::from_number), repeats: r.get(3)?, color: r.get(4)?, left: (changed - since + DAY - 1).div_euclid(DAY).min(KEPT) }))
@@ -42,19 +42,26 @@ impl Store {
         let days = self.rows("series = ?1 AND deleted = 1 AND changed = (SELECT changed FROM entry WHERE id = ?1)", [&t.id])?;
         self.act((date, date), |w| {
             let Some(r) = w.get(&t.id)?.filter(|r| matches!(r.state, State::Deleted | State::Skipped)) else { return Ok(()) };
-            for r in days.into_iter().chain([r]) { w.put(Row { state: State::Live, ..r })? }
+            for mut d in days {
+                // Its text was cleared before: it has that of the others
+                if d.line.title.is_empty() { d.line.title = r.line.title.clone(); d.line.remind = r.line.remind.clone(); d.more = More { until: d.more.until, sign: d.more.sign, ..r.more.clone() } }
+                w.put(Row { state: State::Live, ..d })?;
+            }
+            w.put(Row { state: State::Live, ..r })?;
             Ok(())
         })
     }
     /// Forgets what was removed: everything, or only what is older than it is kept.
-    /// The rows stay without their text, as other computers have to learn that they are gone.
-    pub fn clear_trash(&mut self, all: bool) -> Result<()> { self.clear_trash_at(now(), all) }
+    /// The rows stay without their text, as other computers have to learn that they are gone. What is only old
+    /// is forgotten by each computer for itself: the clock of one that is wrong would clear the trash of all.
+    pub fn clear_trash(&mut self, all: bool) -> Result<()> { self.clear_trash_at(self.now(), all) }
     fn clear_trash_at(&mut self, now: i64, all: bool) -> Result<()> {
         let upto = if all { i64::MAX } else { now - KEPT * DAY };
         const NOTHING: &str = "title = '', place = '', link = '', memo = '', remind = '', style = ''";
         let t = self.db.transaction()?;
-        t.execute(&format!("UPDATE entry SET {NOTHING}, deleted = CASE deleted WHEN 2 THEN 2 ELSE 3 END WHERE changed <= ?1 AND title <> '' AND deleted <> 0"), [upto])?;
-        t.execute("UPDATE todo SET title = '', style = '', deleted = 3 WHERE changed <= ?1 AND title <> '' AND deleted <> 0", [upto])?;
+        t.execute(&format!("UPDATE entry SET {NOTHING}, deleted = CASE WHEN deleted = 2 OR NOT ?2 THEN deleted ELSE 3 END,
+            changed = CASE WHEN deleted = 2 AND ?2 THEN max(changed + 1, ?3) ELSE changed END WHERE changed <= ?1 AND title || place || link || memo || remind || style <> '' AND deleted <> 0"), params![upto, all, now])?;
+        t.execute("UPDATE todo SET title = '', style = '', deleted = CASE WHEN ?2 THEN 3 ELSE deleted END WHERE changed <= ?1 AND title || style <> '' AND deleted <> 0", params![upto, all])?;
         t.commit()
     }
 }
@@ -74,7 +81,7 @@ mod tests {
         for e in s.range(d, d).unwrap() { s.remove(&e, Scope::This).unwrap(); }
         let t = s.todos(d).unwrap().remove(0);
         s.remove_todo(&t.id).unwrap();
-        let (now, titles) = (now(), |s: &Store, at| s.trash_at(at).unwrap().into_iter().map(|t| (t.title, t.left)).collect::<Vec<_>>());
+        let (now, titles) = (s.now(), |s: &Store, at| s.trash_at(at).unwrap().into_iter().map(|t| (t.title, t.left)).collect::<Vec<_>>());
         assert_eq!(titles(&s, now + 1000).len(), 3);
         assert!(titles(&s, now + 1000).iter().all(|t| t.1 == 30));
         assert!(titles(&s, now + 29 * DAY + 1000).iter().all(|t| t.1 == 1));

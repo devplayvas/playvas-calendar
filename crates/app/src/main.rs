@@ -16,6 +16,7 @@
 #[cfg(windows)] mod sheet;
 #[cfg(windows)] mod slip;
 #[cfg(windows)] mod sticker;
+#[cfg(windows)] mod sync;
 #[cfg(windows)] mod system;
 #[cfg(windows)] mod toast;
 

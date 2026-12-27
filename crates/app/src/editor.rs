@@ -185,6 +185,12 @@ impl Editor {
         }
         let scope = self.form.borrow().scope().map_or(Scope::This, |s| SCOPES[s.0]);
         let Some(e) = self.entry.borrow().clone() else { return true };
+        // Another computer may have removed it meanwhile. What is written is not lost with it
+        if matches!(app.store.borrow().find(&e.key()), Ok(None)) {
+            let mut line = d.line;
+            if e.origin.is_some() { line.repeat = None }
+            return app.change(|s| s.add_all(d.date, line, d.more, d.color)).is_some();
+        }
         let stored = app.change(|s| s.revise(&e, d.date, &d.line, &d.more, d.color, scope)).is_some();
         if stored && restyled { app.used(style) }
         stored
@@ -278,9 +284,15 @@ impl Editor {
     }
     /// Stores what was chosen for the day.
     fn keep_decor(&self, app: &App) {
-        let Some(k) = self.dressing.borrow().clone() else { return };
+        let Some(mut k) = self.dressing.borrow().clone() else { return };
         let was = self.stored.borrow().clone();
         if (&k.decor, k.every) == (&was.decor, was.every) || (k.decor.is_empty() && was.decor.is_empty()) { return }
+        // What another computer has put there since stays, unless it was changed here as well
+        let there = app.store.borrow().decor(self.date);
+        if let Ok((there, every)) = there && every == was.every {
+            if k.decor.wash == was.decor.wash { k.decor.wash = there.wash }
+            if k.decor.sticker == was.decor.sticker { k.decor.sticker = there.sticker }
+        }
         let from = Some(was.every).filter(|e| k.every != Every::Once || self.under.get() != Some(*e));
         if app.change(|s| s.set_decor(self.date, &k.decor, k.every, from)).is_none() { self.dressing.replace(Some(Dressing { writes: k.writes, ..was })); return }
         // Another one may lie below the one that was taken away, or above the new one
@@ -389,8 +401,9 @@ impl Editor {
         self.read(app);
         // What is being written about it goes on
         if own && stored {
-            let now = self.entries.borrow().iter().find(|o| o.key() == e.key()).cloned();
-            if let Some(now) = now { self.entry.replace(Some(now)); self.form.borrow_mut().tick(done) }
+            // Nothing else of it: what another computer has changed would look like something that is taken back here
+            if let Some(o) = self.entry.borrow_mut().as_mut() { o.line.done = Some(done) }
+            self.form.borrow_mut().tick(done);
         }
         self.arrange(app, None);
     }

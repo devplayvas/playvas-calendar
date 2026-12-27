@@ -69,6 +69,11 @@ impl Work<'_> {
     pub(crate) fn get(&self, id: &str) -> Result<Option<Row>> {
         match self.rows.iter().find(|r| r.1.id == id) { Some(r) => Ok(Some(r.1.clone())), None => self.store.get(id) }
     }
+    /// The same on every computer when the same is done there, so that two of them do not make two.
+    pub(crate) fn id_of(&self, of: &[&str]) -> Result<String> {
+        let id = playvas_calendar_core::ics::id(of);
+        if self.get(&id)?.is_some_and(|r| r.state != State::Gone) { self.store.new_id() } else { Ok(id) }
+    }
     fn live(&self, id: &str) -> Result<Option<Row>> { Ok(self.get(id)?.filter(|r| r.state == State::Live)) }
     pub(crate) fn put(&mut self, row: Row) -> Result<()> {
         match self.rows.iter_mut().find(|r| r.1.id == row.id) { Some(r) => r.1 = row, None => { let before = self.store.get(&row.id)?; self.rows.push((before, row)) } }
@@ -84,7 +89,10 @@ impl Work<'_> {
     /// The row of the day `e`, made from the entry when it has none yet.
     fn one(&self, series: &Row, origin: Date, shown: Date) -> Result<Row> {
         if let Some(r) = self.own(&series.id)?.into_iter().find(|r| r.of.as_ref().is_some_and(|o| o.1 == origin)) { return Ok(r) }
-        let mut r = Row { id: self.store.new_id()?, of: Some((series.id.clone(), origin)), ..series.clone() };
+        // The same on every computer, so that two of them do not make two. One that went to another entry stays there
+        let mut id = playvas_calendar_core::ics::id(&["day", &series.id, &origin.number().to_string()]);
+        if self.get(&id)?.is_some_and(|r| r.state != State::Gone && r.of.as_ref().is_none_or(|o| o.0 != series.id)) { id = self.store.new_id()? }
+        let mut r = Row { id, of: Some((series.id.clone(), origin)), ..series.clone() };
         r.line.repeat = None;
         r.put(shown);
         Ok(r)
@@ -98,6 +106,7 @@ impl Work<'_> {
         let done = r.line.done;
         r.line.done = done.map(|_| false);
         r.line.repeat = Some(rule.clone());
+        r.of = None;
         self.put(r.clone())?;
         let first = rule.days(start, start, start.add(400)).first().copied().unwrap_or((start, start));
         self.keys.push(((r.id.clone(), None), (r.id.clone(), Some(first.0))));
@@ -201,7 +210,7 @@ impl Work<'_> {
             let mut ended = series.clone();
             end_before(&mut ended, origin);
             self.put(ended)?;
-            target.id = self.store.new_id()?;
+            target.id = self.id_of(&["later", &series.id, &origin.number().to_string()])?;
             // A rule that stays keeps its turn, also when it does not give this day
             target.put(if new_rule { origin } else { turn(&series, origin) });
         }

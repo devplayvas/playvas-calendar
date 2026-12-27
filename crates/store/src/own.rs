@@ -13,12 +13,12 @@ impl Store {
     }
     /// Adds one, or changes the one with this id.
     pub fn keep_theme(&self, t: &Made) -> Result<()> {
-        self.db.prepare_cached("INSERT INTO theme (id, name, value, deleted, changed) VALUES (?1, ?2, ?3, 0, ?4) ON CONFLICT (id) DO UPDATE SET name = ?2, value = ?3, deleted = 0, changed = ?4")?.execute(params![t.id, t.name, t.value, now()])?;
+        self.db.prepare_cached("INSERT INTO theme (id, name, value, deleted, changed) VALUES (?1, ?2, ?3, 0, ?4) ON CONFLICT (id) DO UPDATE SET name = ?2, value = ?3, deleted = 0, changed = ?4")?.execute(params![t.id, t.name, t.value, self.now()])?;
         Ok(())
     }
     /// Its row stays, so that another computer learns that it is gone.
     pub fn drop_theme(&self, id: &str) -> Result<()> {
-        self.db.prepare_cached("UPDATE theme SET name = '', value = '', deleted = 1, changed = ?2 WHERE id = ?1")?.execute(params![id, now()])?;
+        self.db.prepare_cached("UPDATE theme SET name = '', value = '', deleted = 1, changed = ?2 WHERE id = ?1")?.execute(params![id, self.now()])?;
         Ok(())
     }
 }

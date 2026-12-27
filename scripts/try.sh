@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# With ASIDE=1 the calendar is started and driven on a desktop that is never shown.
+# With TWIN=-2 it is a second one, as on another computer. With ASIDE=1 the calendar is started and driven on a desktop that is never shown.
 # Starts the built calendar with its own test entries (start), or as the user does (open), stops it (stop), answers its notifications (toast, see toast.ps1), or drives it (anything else, see drive.ps1).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-T="$(wslpath "$(cmd.exe /c 'echo %TEMP%' 2>/dev/null | tr -d '\r')")/playvas-calendar-test"; mkdir -p "$T"; W="$(wslpath -w "$T")"
+T="$(wslpath "$(cmd.exe /c 'echo %TEMP%' 2>/dev/null | tr -d '\r')")/playvas-calendar-test${TWIN:-}"; mkdir -p "$T"; W="$(wslpath -w "$T")"
 cp scripts/drive.ps1 "$T/"
 run() { powershell.exe -NoProfile -ExecutionPolicy Bypass "$@" 2>&1 | tr -d '\r'; }
 drive() { if [ -n "${ASIDE:-}" ]; then cp scripts/aside.ps1 "$T/"; printf '%s' "$1" > "$T/steps.txt"

@@ -259,3 +259,14 @@ fn a_quick_line_uses_the_given_day_when_it_says_none() {
     // Words count from today, also when another day is chosen
     assert_eq!(note::quick("내일 회의", chosen, Near { today }).date, Some(d(2026, 12, 24)));
 }
+
+#[test]
+fn lines_that_came_while_a_text_was_written_stay() {
+    let merged = playvas_calendar_core::note::merged;
+    assert_eq!(merged("우유", "우유\n건전지", "우유 2개"), "우유 2개\n건전지");
+    assert_eq!(merged("우유", "우유", "우유\n빵  \n"), "우유\n빵");
+    // What was removed on either side does not come back
+    assert_eq!(merged("우유\n빵", "우유", "빵"), "빵");
+    assert_eq!(merged("우유", "우유\n건전지", ""), "건전지");
+    assert_eq!(merged("", "가\n\n나", "나"), "나\n가");
+}

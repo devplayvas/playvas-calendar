@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 playvas-calendar-core = { path = "../core" }
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }

@@ -513,6 +513,11 @@ fn buttons_leave_with_the_mouse() {
     l.rest(&lit.look, 1.0);
     assert!(!l.shapes.iter().any(|k| matches!(k, Shape::Lit { .. })));
     assert_eq!(icons(&l), [Icon::Prev, Icon::Next, Icon::Lock]);
+    // The cloud says that something is wrong, which nobody would notice under the mouse
+    let wrong = Options { icons: &[Icon::Sticker, Icon::Sync, Icon::Unlock, Icon::Settings, Icon::More], ..Options::default() };
+    let mut l = compose(Frame { w: 1040, h: 740, scale: 1.0, text: 1.0 }, &sample::december(), &wrong, &Rough);
+    l.rest(&wrong.look, 1.0);
+    assert_eq!(icons(&l), [Icon::Prev, Icon::Next, Icon::Sync]);
     let near = |a: &Rect, b: &Rect| a.right().min(b.right()) - a.x.max(b.x) > 0.6 && a.bottom().min(b.bottom()) - a.y.max(b.y) > 0.6;
     // A drawing in the corner is not covered, nor does the lock cover a word instead
     for look in THEMES.iter().map(|t| t.look).filter(|l| l.corner > 0.0) { for (w, h, s) in [(180, 150, 1.0), (260, 220, 1.0), (330, 300, 1.0), (620, 490, 1.25), (1040, 740, 1.5), (2400, 1400, 2.0)] {

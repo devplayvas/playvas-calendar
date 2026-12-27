@@ -61,7 +61,7 @@ fn finish(save: bool) -> bool {
         s.field.finish_syllable();
         let text = s.field.text().replace("\r\n", "\n");
         app.edited.set(unsafe { GetTickCount64() });
-        if text.trim_end() != s.was.trim_end() && !app.write_down(&s.what, &text) { s.closing.set(false); return false }
+        if text.trim_end() != s.was.trim_end() && !app.write_down(&s.what, &s.was, &text) { s.closing.set(false); return false }
     }
     OPEN.with(|o| o.borrow_mut().take());
     s.field.release();

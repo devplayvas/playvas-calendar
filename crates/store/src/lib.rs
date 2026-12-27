@@ -1,7 +1,7 @@
 //! Entries and settings in one SQLite file.
 //!
 //! Removed entries keep their row (`deleted`), and every row knows when it was last changed.
-//! Sync between computers builds on both.
+//! Sync between computers (`sync`) builds on both.
 //!
 //! An entry that repeats is one row with a rule. A day that differs from the rule has a row of its own,
 //! which names the entry (`series`) and the day the rule gives (`origin`).
@@ -16,6 +16,7 @@ mod decor;
 mod exchange;
 mod look;
 mod own;
+pub mod sync;
 mod todo;
 mod trash;
 pub use change::Scope;
@@ -28,7 +29,7 @@ pub use trash::{KEPT, Trashed};
 pub use rusqlite::Error;
 pub type Result<T> = std::result::Result<T, Error>;
 
-const VERSION: i32 = 5;
+const VERSION: i32 = 6;
 const UNDO_LIMIT: usize = 100;
 const BACKUPS: usize = 7;
 /// Copies kept of what was there before a restore.
@@ -109,7 +110,8 @@ struct Change { rows: Vec<(Option<Row>, Row)>, todos: Vec<(Option<Todo>, Todo)>,
     keys: Vec<(Key, Key)> }
 
 pub struct Store { /// Colour of new entries.
-    pub color: u8, db: Connection, path: PathBuf, undo: Vec<Change>, redo: Vec<Change> }
+    pub color: u8, /// Milliseconds added to the clock of the computer. For tests.
+    pub ahead: i64, db: Connection, path: PathBuf, undo: Vec<Change>, redo: Vec<Change> }
 
 const COLUMNS: &str = "id, day, minute, title, done, color, sort, deleted, last, repeat, remind, series, origin, dday, until, place, link, memo, mark, style";
 fn row(r: &Found) -> Result<Row> {
@@ -134,8 +136,6 @@ fn row(r: &Found) -> Result<Row> {
         of: r.get::<_, Option<String>>(11)?.zip(date(12)?),
     })
 }
-/// Milliseconds since 1970.
-fn now() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64) }
 fn write(t: &Transaction, r: &Row, now: i64) -> Result<()> {
     let (l, more) = (&r.line, &r.more);
     let minutes = |t: Option<(u8, u8)>| t.map(|(h, m)| h as u16 * 60 + m as u16);
@@ -257,18 +257,28 @@ impl Store {
                 CREATE TABLE todo (id TEXT PRIMARY KEY, title TEXT NOT NULL, done INTEGER, color INTEGER, sort INTEGER NOT NULL,
                     deleted INTEGER NOT NULL, changed INTEGER NOT NULL) STRICT;")?; }
             // In `decor`, `day` is a day, one of every month, or month * 100 + day of every year. `theme` is for those the user makes.
-            t.execute_batch("
+            if version < 5 { t.execute_batch("
                 ALTER TABLE entry ADD COLUMN style TEXT NOT NULL DEFAULT '';
                 ALTER TABLE todo ADD COLUMN style TEXT NOT NULL DEFAULT '';
                 CREATE TABLE decor (every INTEGER NOT NULL, day INTEGER NOT NULL, color INTEGER, part INTEGER NOT NULL, sticker TEXT NOT NULL,
                     deleted INTEGER NOT NULL, changed INTEGER NOT NULL, PRIMARY KEY (every, day)) STRICT;
-                CREATE TABLE theme (id TEXT PRIMARY KEY, name TEXT NOT NULL, value TEXT NOT NULL, deleted INTEGER NOT NULL, changed INTEGER NOT NULL) STRICT;")?;
+                CREATE TABLE theme (id TEXT PRIMARY KEY, name TEXT NOT NULL, value TEXT NOT NULL, deleted INTEGER NOT NULL, changed INTEGER NOT NULL) STRICT;")?; }
+            // For sync: what is known of each row, the files that were read, the computers, texts that were replaced, and its own state
+            t.execute_batch("
+                CREATE TABLE base (kind TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, due INTEGER NOT NULL, held TEXT, PRIMARY KEY (kind, id)) STRICT;
+                CREATE INDEX base_due ON base (kind, id) WHERE due > 0;
+                CREATE TABLE seen (device TEXT NOT NULL, number INTEGER NOT NULL, mark TEXT NOT NULL, PRIMARY KEY (device, number, mark)) STRICT;
+                CREATE TABLE device (id TEXT PRIMARY KEY, name TEXT NOT NULL, at INTEGER NOT NULL) STRICT;
+                CREATE TABLE lost (kind TEXT NOT NULL, id TEXT NOT NULL, part TEXT NOT NULL, at INTEGER NOT NULL, value TEXT NOT NULL, kept INTEGER NOT NULL, PRIMARY KEY (kind, id, part, at)) STRICT;
+                CREATE TABLE sync (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;")?;
             t.pragma_update(None, "user_version", VERSION)?;
             t.commit()?;
         }
-        Ok(Store { color: COLOR, db, path: path.into(), undo: Vec::new(), redo: Vec::new() })
+        Ok(Store { color: COLOR, ahead: 0, db, path: path.into(), undo: Vec::new(), redo: Vec::new() })
     }
 
+    /// Milliseconds since 1970.
+    fn now(&self) -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64) + self.ahead }
     fn rows(&self, which: &str, values: impl rusqlite::Params) -> Result<Vec<Row>> {
         self.db.prepare_cached(&format!("SELECT {COLUMNS} FROM entry WHERE {which}"))?.query_map(values, row)?.collect()
     }
@@ -348,9 +358,9 @@ impl Store {
         Ok(true)
     }
     fn write_all(&mut self, rows: impl Iterator<Item = Row>, todos: impl Iterator<Item = Todo>, decor: impl Iterator<Item = Day>, keys: &[(Key, Key)]) -> Result<()> {
-        let t = self.db.transaction()?;
         // The same for all, which tells what was removed together
-        let now = now();
+        let now = self.now();
+        let t = self.db.transaction()?;
         for r in rows { write(&t, &r, now)? }
         for r in todos { todo::write(&t, &r, now)? }
         for r in decor { decor::write(&t, &r, now)? }
@@ -365,15 +375,70 @@ impl Store {
     pub fn undo(&mut self) -> Result<Option<Date>> {
         let Some(change) = self.undo.last().cloned() else { return Ok(None) };
         let back: Vec<(Key, Key)> = change.keys.iter().rev().map(|(a, b)| (b.clone(), a.clone())).collect();
-        self.write_all(change.rows.into_iter().map(|(before, after)| before.unwrap_or(Row { state: State::Gone, ..after })),
-            change.todos.into_iter().map(|(before, after)| before.unwrap_or(Todo { state: State::Gone, ..after })),
-            change.decor.into_iter().map(|(before, after)| before.unwrap_or(Day { decor: Default::default(), ..after })), &back)?;
+        // What was new and has not been told to anyone was never there
+        let known = |kind: &str, id: &str| self.db.prepare_cached("SELECT 1 FROM base WHERE kind = ?1 AND id = ?2")?.exists([kind, id]);
+        let (mut rows, mut todos, mut decor, mut never) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for (before, after) in &change.rows {
+            match before {
+                Some(b) => rows.push(b.clone()),
+                None if known("entry", &after.id)? => rows.push(self.as_before(after, &change)?),
+                None => never.push(("DELETE FROM entry WHERE id = ?1", after.id.clone())),
+            }
+        }
+        for (before, after) in &change.todos {
+            match before {
+                Some(b) => todos.push(b.clone()),
+                None if known("todo", &after.id)? => todos.push(Todo { state: State::Gone, ..after.clone() }),
+                None => never.push(("DELETE FROM todo WHERE id = ?1", after.id.clone())),
+            }
+        }
+        for (before, after) in &change.decor {
+            let id = format!("{}:{}", after.every as u8, after.day);
+            match before {
+                Some(b) => decor.push(b.clone()),
+                None if known("decor", &id)? => decor.push(Day { decor: Default::default(), ..after.clone() }),
+                None => never.push(("DELETE FROM decor WHERE every || ':' || day = ?1", id)),
+            }
+        }
+        self.with_days(&mut rows)?;
+        self.write_all(rows.into_iter(), todos.into_iter(), decor.into_iter(), &back)?;
+        for (how, id) in never { self.db.execute(how, [id])?; }
         self.redo.extend(self.undo.pop());
         Ok(change.days.map(|d| d.0))
     }
+    /// Days that stayed as rows after they were taken back go with their entry.
+    fn with_days(&self, rows: &mut Vec<Row>) -> Result<()> {
+        // Its entry was removed elsewhere in the meantime
+        for n in 0..rows.len() {
+            let Some((series, _)) = rows[n].of.clone().filter(|_| rows[n].state == State::Live) else { continue };
+            let of = match rows.iter().find(|r| r.id == series) { Some(r) => Some(r.clone()), None => self.get(&series)? };
+            if let Some(of) = of && of.state != State::Live && of.line.repeat.is_some() { rows[n].state = of.state }
+        }
+        let gone: Vec<(String, State)> = rows.iter().filter(|r| r.of.is_none() && (r.state != State::Live || r.line.repeat.is_none())).map(|r| (r.id.clone(), if r.state == State::Live { State::Gone } else { r.state })).collect();
+        for (id, state) in gone {
+            let days = self.rows("series = ?1 AND deleted = 0", [&id])?;
+            for d in days { if !rows.iter().any(|r| r.id == d.id) { rows.push(Row { state, ..d }) } }
+        }
+        Ok(())
+    }
+    /// A new row that another computer may know, after it was taken back. A single day is as its entry again:
+    /// what was changed for it elsewhere stays.
+    fn as_before(&self, after: &Row, change: &Change) -> Result<Row> {
+        let gone = Row { state: State::Gone, ..after.clone() };
+        let Some((series, origin)) = &after.of else { return Ok(gone) };
+        let entry = match change.rows.iter().find(|r| r.1.id == *series) { Some((before, _)) => before.clone(), None => self.get(series)? };
+        let Some((entry, rule)) = entry.filter(|r| r.state == State::Live).and_then(|r| { let rule = r.line.repeat.clone()?; Some((r, rule)) }) else { return Ok(gone) };
+        let Some((_, shown)) = rule.days(entry.date, *origin, origin.add(SHIFT)).into_iter().find(|d| d.0 == *origin) else { return Ok(gone) };
+        let mut r = Row { id: after.id.clone(), of: after.of.clone(), ..entry };
+        r.line.repeat = None;
+        r.put(shown);
+        Ok(r)
+    }
     pub fn redo(&mut self) -> Result<Option<Date>> {
         let Some(change) = self.redo.last().cloned() else { return Ok(None) };
-        self.write_all(change.rows.into_iter().map(|c| c.1), change.todos.into_iter().map(|c| c.1), change.decor.into_iter().map(|c| c.1), &change.keys)?;
+        let mut rows: Vec<Row> = change.rows.into_iter().map(|c| c.1).collect();
+        self.with_days(&mut rows)?;
+        self.write_all(rows.into_iter(), change.todos.into_iter().map(|c| c.1), change.decor.into_iter().map(|c| c.1), &change.keys)?;
         self.undo.extend(self.redo.pop());
         Ok(change.days.map(|d| d.1))
     }
@@ -460,17 +525,18 @@ impl Store {
             for (id, name, value, deleted, changed) in self.db.prepare("SELECT id, name, value, deleted, changed FROM theme ORDER BY rowid")?.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?)))?.collect::<Result<Vec<_>>>()? {
                 store.db.execute("INSERT INTO theme (id, name, value, deleted, changed) VALUES (?1, ?2, ?3, ?4, ?5)", params![id, name, value, deleted, changed])?;
             }
+            self.hand_over(&store.db)?;
             store.range(Date::from_number(0), Date::from_number(0))?;
             store.db.close().map_err(|e| e.1)?;
             Ok(())
         };
         let done = check().and_then(|_| self.keep_before(minute, &keep));
         if let Err(e) = done { let _ = std::fs::remove_file(&new); return Err(e) }
-        let color = self.color;
+        let (color, ahead) = (self.color, self.ahead);
         // The file can only be replaced while it is closed
         self.db = Connection::open_in_memory()?;
         let replaced = again(|| std::fs::rename(&new, &self.path));
-        *self = Store { color, ..again(|| Store::open(&self.path))? };
+        *self = Store { color, ahead, ..again(|| Store::open(&self.path))? };
         if replaced.is_err() { let _ = std::fs::remove_file(&new); }
         Ok(replaced?)
     }

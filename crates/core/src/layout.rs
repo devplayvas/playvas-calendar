@@ -205,7 +205,7 @@ pub struct Options {
     pub lit: bool,
 }
 impl Default for Options {
-    fn default() -> Self { Options { sizes: Sizes::default(), week_start: 0, weeks: None, lunar: Moon::Main, dim_past: true, week_numbers: false, look: Look::default(), saturday_blue: false, icons: &[Icon::Search, Icon::Sync, Icon::Lock, Icon::Settings], skip: None, start: None, list_from: None, veil: false, lit: false } }
+    fn default() -> Self { Options { sizes: Sizes::default(), week_start: 0, weeks: None, lunar: Moon::Main, dim_past: true, week_numbers: false, look: Look::default(), saturday_blue: false, icons: &[Icon::Sticker, Icon::Search, Icon::Lock, Icon::Settings, Icon::More], skip: None, start: None, list_from: None, veil: false, lit: false } }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -273,9 +273,10 @@ impl Layout {
     }
     /// Where a button is, also when it is not drawn.
     pub fn button(&self, h: Hit) -> Option<Rect> { self.hits.iter().find(|b| b.1 == h).map(|b| b.0) }
-    /// Leaves out the buttons that are only needed with the mouse. The lock stays while it is closed.
+    /// Leaves out the buttons that are only needed with the mouse. The lock stays while it is closed, and the cloud while something is wrong.
     pub fn rest(&mut self, look: &Look, s: f32) {
-        self.shapes.retain(|s| !matches!(s, Shape::Lit { .. }) && !matches!(s, Shape::Icon { icon, .. } | Shape::Plate { icon, .. } if !matches!(icon, Icon::Prev | Icon::Next | Icon::Lock | Icon::Add)));
+        let stays = |i: &Icon| matches!(i, Icon::Prev | Icon::Next | Icon::Lock | Icon::Add) || (*i == Icon::Sync && look.corner <= 0.0);
+        self.shapes.retain(|s| !matches!(s, Shape::Lit { .. }) && !matches!(s, Shape::Icon { icon, .. } | Shape::Plate { icon, .. } if !stays(icon)));
         // The lock stands beside the drawing in the corner, not on it
         if look.corner <= 0.0 { return }
         let Some(Shape::Sheet { rect: sheet }) = self.shapes.first() else { return };

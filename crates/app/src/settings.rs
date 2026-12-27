@@ -71,6 +71,10 @@ pub fn show_themes(app: &App, own: bool) {
     app.settings();
     if let Some(s) = current() { s.act(app, Act::Page(LOOKS)); s.act(app, Act::Themes(if own { KINDS.len() - 1 } else { 0 })) }
 }
+/// The order of the shifts was changed on another computer. What the user is writing stays.
+pub fn reorder(app: &App, was: &str) { if let Some(s) = current() && s.field.text() == was { s.field.set(&app.order()) } }
+/// Goes to a page.
+pub fn show(app: &App, page: usize) { if let Some(s) = current() { s.act(app, Act::Page(page)) } }
 /// Shows what was changed elsewhere, for example in the menu.
 pub fn refresh(app: &App) { if let Some(s) = current() { s.arrange(app) } }
 /// The entries were changed: a question about the trash was about another list.
@@ -140,6 +144,9 @@ impl Settings {
                 match read { Ok(f) => { self.file.replace(Some(f)); } Err(e) => message(Some(self.hwnd), &e) }
                 self.scrolled.set(0.0);
             }
+            // Without a folder it is asked for
+            Act::SyncFolder => self.join(app),
+            Act::Sync(true) if !app.sync.has_folder() => self.join(app),
             Act::TakeIn => {
                 let file = self.file.take();
                 if let Some((r, t)) = file {
@@ -184,6 +191,14 @@ impl Settings {
         if listened && self.listens.get().is_none() { app.take_keys() }
         // It may have been closed by a message in between
         if current().is_some() { self.arrange(app) }
+    }
+    /// Asks for the folder that other computers have too.
+    fn join(&self, app: &App) {
+        match files::ask_folder(self.hwnd) {
+            Ok(Some(path)) => app.sync_with(true, Some(path)),
+            Ok(None) => {}
+            Err(e) => message(Some(self.hwnd), &format!("폴더를 고를 수 없음\n{e}")),
+        }
     }
     fn pick(&self, kind: files::Kind) -> Option<std::path::PathBuf> {
         match files::ask_open(self.hwnd, kind) { Ok(p) => p.filter(|_| current().is_some()), Err(e) => { message(Some(self.hwnd), &format!("파일을 고를 수 없음\n{e}")); None } }

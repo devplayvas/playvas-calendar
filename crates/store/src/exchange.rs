@@ -42,7 +42,7 @@ impl Store {
         for day in new.chunk_by(|a, b| a.date == b.date) {
             let date = day[0].date;
             // The order of the single entries of the day
-            let mut order = arrange(self.rows("day = ?1 AND repeat IS NULL AND last IS NULL AND series IS NULL AND deleted = 0", [date.number()])?.into_iter().map(Row::single).collect());
+            let mut order = arrange(self.rows("day = ?1 AND repeat IS NULL AND last IS NULL AND deleted = 0 AND NOT EXISTS (SELECT 1 FROM entry s WHERE s.id = entry.series AND s.repeat IS NOT NULL)", [date.number()])?.into_iter().map(Row::single).collect());
             let empty = order.is_empty();
             let mut added: HashSet<&str> = HashSet::new();
             for e in day {

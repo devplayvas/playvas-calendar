@@ -2,7 +2,7 @@
 //!
 //! Two windows: `hub` is never shown and owns the notification area icon and the clock,
 //! `calendar` is the visible one. Nothing runs between events, and no picture is kept after it was handed to Windows.
-use crate::{corner, editor, fetch, files, looks::{self, About}, maker, mine::Mine, months, peek, quick, search, settings, slip, sticker, system::*, toast::*};
+use crate::{corner, editor, fetch, files, looks::{self, About}, maker, mine::Mine, months, peek, quick, search, settings, slip, sticker, sync::{self, Sync}, system::*, toast::*};
 use playvas_calendar_core::{date::{Date, days_in_month}, day, duty::Duties, form::{self, At}, ics, table, holiday, hotkey::{self, HOTKEYS}, layout::*, lunar, note::{self, Line, Near}, place::{self, Area, Edge, Preset}, panel::{self, Shade}, remind, sticker::{Group, PAPERS}, style::{self, Style}, settings::{self as shown, AGAIN, Act, Letters, PART, SIZE_NAMES, State, WEEKS}, theme::{Family, THEMES, Theme}, tone::{self, Choice, Seen}, typeface::{self, Chosen, Stored, TYPEFACES}};
 use playvas_calendar_render::*;
 use playvas_calendar_store::{Due, Entry, Key, Scope, Store, Todo};
@@ -178,7 +178,7 @@ pub type Dress = (u32, Option<Seen>, Option<Theme>, bool, Option<usize>, bool, (
 fn short(d: Date) -> String { let (_, m, k) = d.ymd(); format!("{m}/{k}") }
 
 pub struct App {
-    hub: HWND,
+    pub hub: HWND,
     pub calendar: Cell<HWND>,
     pub store: RefCell<Store>,
     pub fonts: Fonts,
@@ -236,7 +236,7 @@ pub struct App {
     /// Where it was last, `None` over the header or an edge.
     mouse: Cell<Option<(i32, i32)>>,
     /// Driven by a test with messages only, so the real mouse says nothing about the calendar.
-    tested: bool,
+    pub tested: bool,
     /// The keys that work in every program, and whether another one has them.
     keys: Cell<[(Option<hotkey::Key>, bool); 4]>,
     looks: Cell<u32>,
@@ -251,6 +251,7 @@ pub struct App {
     /// How often one of them was changed.
     worn: Cell<u32>,
     pub mine: Mine,
+    pub sync: Sync,
     typefaces: PathBuf,
     /// Where the free ones are, once the settings were open.
     stored: RefCell<Vec<Stored>>,
@@ -321,11 +322,11 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> { unsafe {
         hub, calendar: Default::default(), store: RefCell::new(store), fonts: Fonts::new()?, canvas: Canvas::new()?, tray: Tray::new(hub), view: Cell::new(view),
         wanted: Cell::new((Area { x: 0, y: 0, w: 0, h: 0 }, 96)), dragging: Default::default(), placing: Default::default(), edited: Default::default(), data: RefCell::new(Loaded::empty(year, month, today)),
         loaded: Default::default(), layout: Default::default(), drawn: Default::default(), behind: Default::default(), seen: Default::default(), plain: Default::default(), pressed: Default::default(), pressed_at: Default::default(), carry: Default::default(), turning: Default::default(), turns: Default::default(), quiet: Default::default(), wheel: Default::default(), raised: Default::default(), looks: Default::default(), picked: Default::default(), copies: Default::default(),
-        taskbar: RegisterWindowMessageW(w!("TaskbarCreated")), startup: Startup::new(&folder, other)?, faces: RefCell::new(faces), worn: Default::default(), typefaces: folder.join("fonts"), mine: Mine::new(folder.join("photos")), stored: Default::default(), awaited: Default::default(), fetched: Default::default(),
+        taskbar: RegisterWindowMessageW(w!("TaskbarCreated")), startup: Startup::new(&folder, other)?, faces: RefCell::new(faces), worn: Default::default(), typefaces: folder.join("fonts"), mine: Mine::new(folder.join("photos")), sync: Sync::new(&folder), stored: Default::default(), awaited: Default::default(), fetched: Default::default(),
     });
     app.startup.keep();
     for part in 0..3 { app.load_face(part); }
-    app.read_mine();
+    app.read_mine(true);
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
 
     let work = work_areas();
@@ -351,6 +352,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> { unsafe {
     app.take_keys();
     if backup.is_err() { app.tray.notify("Playvas Calendar", "백업 실패", true) }
     app.wait_for_tomorrow();
+    app.begin_sync();
     app.remind();
     let watch = |event, last| SetWinEventHook(event, last, None, Some(windows_changed), 0, 0, WINEVENT_OUTOFCONTEXT);
     let hooks = [watch(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND), watch(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND)];
@@ -524,12 +526,17 @@ impl App {
         let [month, day, body] = v.sizes.map(|n| n as f32 / 100.0);
         Options {
             sizes: Sizes { month, day, body }, lunar: v.lunar, dim_past: v.dim_past, week_numbers: v.week_numbers, look: theme.look, skip: v.skip, start: v.start, list_from: None, veil: v.veil, lit: v.todos, week_start: v.week_start, weeks: Some(v.weeks).filter(|n| *n > 0), saturday_blue: v.saturday_blue,
-            icons: if v.locked { &[Icon::Sticker, Icon::Search, Icon::Lock, Icon::Settings, Icon::More] } else { &[Icon::Sticker, Icon::Search, Icon::Unlock, Icon::Settings, Icon::More] },
+            // The cloud is only there when something is wrong. It takes the place of the search, so that nothing else moves or goes
+            icons: match (v.locked, self.sync.warns()) {
+                (true, false) => &[Icon::Sticker, Icon::Search, Icon::Lock, Icon::Settings, Icon::More], (false, false) => &[Icon::Sticker, Icon::Search, Icon::Unlock, Icon::Settings, Icon::More],
+                (true, true) => &[Icon::Sticker, Icon::Sync, Icon::Lock, Icon::Settings, Icon::More], (false, true) => &[Icon::Sticker, Icon::Sync, Icon::Unlock, Icon::Settings, Icon::More],
+            },
         }
     }
     pub fn save(&self, key: &str, value: &str) -> bool {
         let r = self.store.borrow().set_setting(key, value);
         if let Err(e) = &r { message(None, &format!("설정 저장 실패\n{e}")) }
+        if key == "memo" || key.starts_with("duty_") { self.sync_soon() }
         r.is_ok()
     }
     /// Windows brings the desktop in front of all windows on Win+D. The calendar then moves just above it,
@@ -632,7 +639,9 @@ impl App {
     }
 
     /// Shows the reminders that are due and waits for the next one.
-    fn remind(&self) {
+    pub fn remind(&self) {
+        // It is called again when they need not wait any longer
+        if self.sync.holds() { unsafe { let _ = KillTimer(Some(self.hub), REMIND); } return }
         let now = minute().0;
         // The clock may have been set back
         let last = self.reminded.get().clamp(now - OLDEST * 1440, now);
@@ -664,7 +673,7 @@ impl App {
         if self.toasts.show(title, text, about, todo, quiet, draw).is_err() { self.tray.notify(title, text, false) }
     }
     /// Looks up the next reminder of today. Those of tomorrow are looked up at midnight.
-    fn wait_for_reminder(&self) {
+    pub fn wait_for_reminder(&self) {
         let (now, passed) = minute();
         let store = self.store.borrow();
         // From the last time on: a minute may have begun since
@@ -713,6 +722,7 @@ impl App {
         self.redraw(None);
         corner::refresh(self);
         sticker::refresh(self);
+        self.sync_soon();
     }
     /// What was removed long ago goes for good.
     /// A file with the entries of some days, and a name for it. `span` = position in `SPANS`.
@@ -904,6 +914,7 @@ impl App {
         State {
             today: v.today, start: self.startup.is_on(), visible: self.visible(), locked: v.locked, week_start: v.week_start, text: v.text, letters: Letters { sizes: v.sizes, chosen: self.faces.borrow().clone(), stored: self.stored.borrow().clone(), ..Letters::default() }, weeks: v.weeks, dim_past: v.dim_past, lunar: v.lunar as u32, terms: v.terms, week_numbers: v.week_numbers, ddays: v.ddays, saturday_blue: v.saturday_blue,
             theme: v.theme, themes: self.themes(), follow: v.follow, accent: v.accent, opacity: v.opacity, dense: (theme.sheet.1 * 100.0).round() as u32, least: THEMES[v.theme].least_opacity(), dark: theme.dark(), desktop: self.seen.get().map_or(0x5b6b7c, |s| tone::oklch(s.light, s.chroma, s.hue)), color: store.color, duties, duties_on: v.duties, usable, remind: v.remind, again: v.again, todos: v.todos, overdue: v.overdue, by_weeks: v.by_weeks, one_click: v.one_click, peek: v.peek, tray_date: v.tray_date, tray_opens: v.tray_opens, keys: self.keys.get(), listens: None, shield: v.shield, several, backups: store.backups().into_iter().map(|c| shown::Backup { day: c.day, before: c.before, file: c.file.to_string_lossy().into() }).collect(), file: None, span: 0,
+            sync: self.together(&store),
             trash: store.trash().unwrap_or_else(|e| { eprintln!("trash not read: {e}"); Vec::new() }).into_iter().map(|t| shown::Gone { id: t.id, title: if !v.veil { t.title } else if t.date.is_some() { "일정".into() } else { "할 일".into() }, date: t.date, repeats: t.repeats, left: t.left }).collect(), ask, version: env!("CARGO_PKG_VERSION").into(),
         }
     }
@@ -954,6 +965,10 @@ impl App {
                 self.save(HOTKEYS[n].1, &hotkey::Key::stored(key));
                 self.take_keys();
             }
+            Act::Sync(on) => self.sync_with(on, None),
+            Act::SyncNow => self.sync_now(true),
+            Act::SyncAuto(on) => self.sync_auto(on),
+            Act::SyncBattery(on) => self.sync_battery(on),
             Act::BackUp => {
                 let r = self.store.borrow().backup(self.view.get().today, true).map_err(|e| e.to_string());
                 match r { Ok(true) => {} Ok(false) => message(None, "일정 없음"), Err(e) => message(None, &format!("백업 실패\n{e}")) }
@@ -969,7 +984,7 @@ impl App {
             }
             Act::EmptyTrash => { self.change(|s| s.clear_trash(true)); }
             Act::Source => { show(env!("CARGO_PKG_REPOSITORY")); }
-            Act::Themes(_) | Act::NewTheme | Act::PhotoTheme | Act::EditTheme | Act::TakeTheme | Act::DropTheme(_) | Act::Part(_) | Act::Kind(_) | Act::Face(_) | Act::Page(_) | Act::Close | Act::Order { .. } | Act::Ask(_) | Act::Restore(_) | Act::Listen(_) | Act::Import | Act::TakeIn | Act::Leave | Act::Span(_) | Act::Export { .. } => {}
+            Act::Themes(_) | Act::SyncFolder | Act::NewTheme | Act::PhotoTheme | Act::EditTheme | Act::TakeTheme | Act::DropTheme(_) | Act::Part(_) | Act::Kind(_) | Act::Face(_) | Act::Page(_) | Act::Close | Act::Order { .. } | Act::Ask(_) | Act::Restore(_) | Act::Listen(_) | Act::Import | Act::TakeIn | Act::Leave | Act::Span(_) | Act::Export { .. } => {}
         }
     }
     /// Shows a value of a slider without storing it. Returns whether it is another one.
@@ -983,6 +998,9 @@ impl App {
     }
     /// Stores what was tried out.
     pub fn keep(&self) { let v = self.view.get(); self.save("opacity", &v.opacity.to_string()); self.save("text", &v.text.to_string()); for (key, n) in SIZE_KEYS.iter().zip(v.sizes) { self.save(key, &n.to_string()); } }
+    pub fn is_dragging(&self) -> bool { self.dragging.get() || self.carry.borrow().is_some() }
+    pub fn today(&self) -> Date { self.view.get().today }
+    pub fn read_duties(&self) { *self.duties.borrow_mut() = duties(&self.store.borrow()); }
     fn set_duties(&self, f: impl FnOnce(&mut Duties, Date)) {
         let (order, colors) = {
             let mut d = self.duties.borrow_mut();
@@ -1002,8 +1020,8 @@ impl App {
     pub fn restore(&self, file: &str) {
         if !editor::close() { return }
         let r = self.store.borrow_mut().restore(std::path::Path::new(file), minute().0, |key| !key.starts_with("duty_") && key != "memo").map_err(|e| e.to_string());
-        *self.duties.borrow_mut() = duties(&self.store.borrow());
-        self.read_mine();
+        self.read_duties();
+        self.read_mine(true);
         self.reload();
         self.wait_for_reminder();
         if let Err(e) = r { let lost = self.store.borrow().lost();
@@ -1025,11 +1043,12 @@ impl App {
     }
     fn stick(&self) { if let Err(e) = sticker::open(self) { message(None, &format!("할 일 스티커를 열 수 없음\n{e}")) } }
     /// Stores what was written on the sticker.
-    pub fn write_down(&self, what: &slip::What, text: &str) -> bool {
+    pub fn write_down(&self, what: &slip::What, was: &str, text: &str) -> bool {
+        // Another computer may have changed it while it was written
         match what {
             slip::What::New => self.change(|s| s.add_todo(text, None)).is_some(),
-            slip::What::Title(id) => self.change(|s| s.rename_todo(id, text)).is_some(),
-            slip::What::Memo => { let done = self.save("memo", text.trim_end()); if done { self.reload() } done }
+            slip::What::Title(id) => self.change(|s| if s.has_todo(id)? { s.rename_todo(id, text) } else { s.add_todo(text, None) }).is_some(),
+            slip::What::Memo => { let now = self.store.borrow().setting("memo").ok().flatten().unwrap_or_default(); let done = self.save("memo", &note::merged(was, &now, text)); if done { self.reload() } done }
         }
     }
     /// A quick entry that names no day goes on the sticker, while that is there.
@@ -1323,6 +1342,7 @@ impl App {
             Hit::Icon(Icon::Next) => self.turn(1, None),
             Hit::Icon(Icon::Lock | Icon::Unlock) => self.set_locked(!self.view.get().locked),
             Hit::Icon(Icon::Search) => self.search(),
+            Hit::Icon(Icon::Sync) => { self.settings(); settings::show(self, shown::SYNC) }
             Hit::Icon(Icon::Sticker) => self.set_todos(!self.view.get().todos),
             Hit::Icon(Icon::Settings) => self.settings(),
             Hit::Icon(_) => self.menu(None),
@@ -1405,6 +1425,8 @@ impl App {
         m.add(15, "할 일 스티커", true, v.todos);
         m.list("크기", 10, &strings(&SIZE_NAMES), None);
         m.add(8, "설정", true, false);
+        if let Some(w) = self.sync.why() { m.add(17, w, true, false) }
+        if self.sync.is_on() { m.add(16, "지금 동기화", !self.sync.is_busy(), false) }
         m.line();
         m.add(1, &format!("{}{}", if self.visible() { "달력 숨기기" } else { "달력 표시" }, keys[hotkey::SHOW]), true, false);
         m.add(5, &format!("앞으로 가져오기{}", keys[hotkey::FRONT]), true, self.front.get().is_some());
@@ -1449,11 +1471,13 @@ impl App {
             2 => self.set_locked(!self.view.get().locked),
             3 | 4 => self.undo(id == 4),
             5 => self.bring(),
-            6 => if editor::close() && slip::close() && looks::close() && maker::leave(self) { search::close(); settings::close(); quick::close(false); corner::close(); months::close(); peek::hide(); sticker::close(); unsafe { let _ = DestroyWindow(self.calendar.get()); let _ = DestroyWindow(self.hub); } },
+            6 => if editor::close() && slip::close() && looks::close() && maker::leave(self) { self.sync_note(); search::close(); settings::close(); quick::close(false); corner::close(); months::close(); peek::hide(); sticker::close(); unsafe { let _ = DestroyWindow(self.calendar.get()); let _ = DestroyWindow(self.hub); } },
             7 => self.search(),
             8 => self.settings(),
             9 => self.quick(),
             15 => self.set_todos(!self.view.get().todos),
+            16 => self.sync_now(true),
+            17 => { self.settings(); settings::show(self, shown::SYNC) }
             14 => self.set_veil(!self.view.get().veil),
             10..=13 => self.resize(id - 10),
             40..=46 => if let Some(e) = entry { self.change(|s| s.set_color(&e, (id - 40) as u8)); },
@@ -1485,6 +1509,10 @@ unsafe extern "system" fn hub_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         WM_TIMER if w.0 == REMIND => app.remind(),
         ANSWER => app.answer(),
         fetch::FETCHED => app.fetched(),
+        sync::SYNCED => app.synced(),
+        WM_TIMER if w.0 == sync::HELD => app.sync_let_go(),
+        WM_TIMER if w.0 == sync::LATER => { let _ = KillTimer(Some(hwnd), sync::LATER); app.synced() }
+        WM_TIMER if w.0 == sync::TIMER => app.sync_now(false),
         WM_HOTKEY => app.hotkey((w.0 as usize).wrapping_sub(1)),
         WM_TIMER if w.0 == DESKTOP => {
             app.follow_desktop();
@@ -1494,13 +1522,17 @@ unsafe extern "system" fn hub_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         WM_TIMER if w.0 == MARK => { let _ = KillTimer(Some(hwnd), MARK); app.view.set(View { marked: None, ..app.view.get() }); app.redraw(None) }
         WM_TIMER if w.0 == MONITORS => if !app.dragging.get() { let _ = KillTimer(Some(hwnd), MONITORS); app.put_back(); sticker::put_back(); app.follow_behind() },
         WM_TIMER if w.0 == BEHIND => { let _ = KillTimer(Some(hwnd), BEHIND); if !app.dragging.get() { app.follow_behind() } }
-        WM_TIMECHANGE | WM_POWERBROADCAST => { app.check_day(); return LRESULT(1) }
+        WM_TIMECHANGE | WM_POWERBROADCAST => {
+            if msg == WM_POWERBROADCAST && w.0 as u32 == PBT_APMRESUMEAUTOMATIC { app.sync_first() }
+            app.check_day();
+            return LRESULT(1);
+        }
         // Windows moves windows around for a moment after monitors changed
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE => { SetTimer(Some(hwnd), MONITORS, 1500, None); }
         WM_QUERYENDSESSION => {
             quick::close(true);
             // Looks are stored when they are chosen
-            if editor::leave() && slip::close() { return LRESULT(1) }
+            if editor::leave() && slip::close() { app.sync_note(); return LRESULT(1) }
             let _ = ShutdownBlockReasonCreate(app.calendar.get(), w!("저장 실패"));
             return LRESULT(0);
         }

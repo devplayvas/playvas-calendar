@@ -1,5 +1,5 @@
 //! Reading and writing files of other calendars.
-use playvas_calendar_core::{ics, table};
+use playvas_calendar_core::{date::Date, ics, table};
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::{MB_ERR_INVALID_CHARS, MultiByteToWideChar};
@@ -43,6 +43,12 @@ pub fn ask_open(owner: HWND, kind: Kind) -> Result<Option<PathBuf>> { unsafe {
     d.SetOptions(d.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_DONTADDTORECENT)?;
     chosen(&d, owner)
 } }
+/// Asks for a folder.
+pub fn ask_folder(owner: HWND) -> Result<Option<PathBuf>> { unsafe {
+    let d: IFileDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+    d.SetOptions(d.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT)?;
+    chosen(&d, owner)
+} }
 /// Asks where to write to. Windows asks before an existing file is replaced.
 pub fn ask_save(owner: HWND, name: &str, kind: Kind) -> Result<Option<PathBuf>> { unsafe {
     let d: IFileDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
@@ -70,6 +76,8 @@ fn text(bytes: &[u8]) -> Option<String> {
         (n > 0).then(|| String::from_utf16_lossy(&out[..n as usize]))
     }
 }
+/// Day and minute of the day here, for a minute in UTC since 1970.
+pub fn when(utc: i64) -> (Date, i64) { let m = local(utc); (Date::from_number(m.div_euclid(1440) as i32), m.rem_euclid(1440)) }
 /// Local time of a minute in UTC, both counted from 1970, as it was or will be on that day.
 fn local(utc: i64) -> i64 { unsafe {
     const TICKS: i64 = 600_000_000;

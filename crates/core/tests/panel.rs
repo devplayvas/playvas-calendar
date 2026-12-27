@@ -18,7 +18,7 @@ fn state(order: &str) -> State {
     duties.set(duty::read(order), today, None);
     State {
         today, start: true, visible: true, locked: false, week_start: 0, text: 100, letters: letters(), weeks: 0, dim_past: true, lunar: 1, terms: false, week_numbers: false, ddays: true, saturday_blue: false, theme: 0, themes: Themes::default(), follow: true, accent: None, opacity: 0, dense: 86, least: 80, dark: true, desktop: 0x808080, color: 4,
-        duties, duties_on: true, usable: (true, false), remind: true, again: 10, todos: true, overdue: false, shield: false, by_weeks: true, one_click: false, peek: true, tray_date: true, tray_opens: true, keys: [(Some(HOTKEYS[0].2), false), (Some(HOTKEYS[1].2), true), (Some(HOTKEYS[2].2), false), (None, false)], listens: Some(2), several: false, backups: (0..9).map(|n| settings::Backup { day: today.add(-(n % 7)), before: (n > 6).then_some((15, 47)), file: format!("{n}") }).collect(), file: Some(Taken { name: "가족 달력.ics".into(), new: 128, known: 3, days: Some((today, today.add(400))), left: vec![Left { title: "월급날".into(), date: Some(today), why: Why::Rule }], altered: vec![Left { title: "정산".into(), date: Some(today), why: Why::LastDay }], done: false }), span: 0, trash: vec![Gone { id: "a".into(), title: "치과".into(), date: Some(today), repeats: true, left: 30 }, Gone { id: "b".into(), title: "책장 정리".into(), date: None, repeats: false, left: 1 }], ask: Some(Act::Restore("1".into())), version: "0.0.1".into(),
+        duties, duties_on: true, usable: (true, false), remind: true, again: 10, todos: true, overdue: false, sync: Together { on: true, folder: "C:\\Users\\Playvas\\OneDrive\\문서\\달력".into(), auto: true, battery: true, last: "오늘 19:41".into(), busy: false, trouble: None, devices: vec![("집 PC".into(), "현재 기기".into()), ("노트북".into(), "오늘 08:12".into())] }, shield: false, by_weeks: true, one_click: false, peek: true, tray_date: true, tray_opens: true, keys: [(Some(HOTKEYS[0].2), false), (Some(HOTKEYS[1].2), true), (Some(HOTKEYS[2].2), false), (None, false)], listens: Some(2), several: false, backups: (0..9).map(|n| settings::Backup { day: today.add(-(n % 7)), before: (n > 6).then_some((15, 47)), file: format!("{n}") }).collect(), file: Some(Taken { name: "가족 달력.ics".into(), new: 128, known: 3, days: Some((today, today.add(400))), left: vec![Left { title: "월급날".into(), date: Some(today), why: Why::Rule }], altered: vec![Left { title: "정산".into(), date: Some(today), why: Why::LastDay }], done: false }), span: 0, trash: vec![Gone { id: "a".into(), title: "치과".into(), date: Some(today), repeats: true, left: 30 }, Gone { id: "b".into(), title: "책장 정리".into(), date: None, repeats: false, left: 1 }], ask: Some(Act::Restore("1".into())), version: "0.0.1".into(),
     }
 }
 fn overlap(a: &Rect, b: &Rect) -> bool { a.right().min(b.right()) - a.x.max(b.x) > 0.6 && a.bottom().min(b.bottom()) - a.y.max(b.y) > 0.6 }
@@ -373,4 +373,19 @@ fn the_window_for_a_theme_fits_at_every_size() {
         assert_eq!((has(Make::Save), has(Make::Leave), has(Make::Start(3))), (!asks, asks, !editing));
         assert!(v.panel.slides().len() == 2 && has(Make::MixInk) && has(Make::MixAccent) && has(Make::MixSheet(0)) == (o.base != Base::Photo) && has(Make::MixSheet(1)) == (o.base == Base::Two));
     } } } }
+}
+
+#[test]
+fn computers_are_brought_together_in_the_settings() {
+    let s = state("");
+    let hits = |s: &State| settings::compose(1.0, &Rough, s, SYNC, 0.0).hits().iter().map(|h| h.1.clone()).collect::<Vec<_>>();
+    let texts = |s: &State| settings::compose(1.0, &Rough, s, SYNC, 0.0).shapes.into_iter().filter_map(|k| match k { Shape::Text { text, .. } => Some(text), _ => None }).collect::<Vec<_>>();
+    let on = hits(&s);
+    for a in [Act::Sync(false), Act::SyncFolder, Act::SyncNow, Act::SyncAuto(false), Act::SyncBattery(false)] { assert!(on.contains(&a), "{a:?}") }
+    for t in ["현재 기기", "노트북", "오늘 08:12"] { assert!(texts(&s).iter().any(|x| x == t), "{t}") }
+    assert!(!texts(&s).iter().any(|t| t == "상태"));
+    let wrong = State { sync: Together { trouble: Some("폴더 연결 안 됨"), busy: true, ..s.sync.clone() }, ..s.clone() };
+    assert!(texts(&wrong).iter().any(|t| t == "폴더 연결 안 됨") && !hits(&wrong).contains(&Act::SyncNow));
+    let off = State { sync: Together { folder: String::new(), ..Default::default() }, ..s };
+    assert!(hits(&off).contains(&Act::Sync(true)) && !hits(&off).contains(&Act::SyncNow));
 }

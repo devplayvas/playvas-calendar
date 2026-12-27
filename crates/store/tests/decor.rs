@@ -131,7 +131,7 @@ fn rows(file: &std::path::Path) -> Vec<String> {
     let all = |sql: &str, n: usize| db.prepare(sql).unwrap().query_map([], |r| Ok((0..n).map(|i| format!("{:?}", r.get::<_, rusqlite::types::Value>(i).unwrap())).collect::<Vec<_>>().join("|"))).unwrap().map(Result::unwrap).collect::<Vec<_>>();
     [all("SELECT id, day, minute, title, done, color, sort, deleted, last, repeat, remind, series, origin, dday, until, place, link, memo, mark, off, changed FROM entry ORDER BY id", 21), all("SELECT id, title, done, color, sort, deleted, changed FROM todo ORDER BY id", 7), all("SELECT * FROM setting ORDER BY key", 2)].concat()
 }
-const FOURTH: &str = "DROP TABLE decor; DROP TABLE theme; ALTER TABLE entry DROP COLUMN style; ALTER TABLE todo DROP COLUMN style; PRAGMA user_version = 4";
+const FOURTH: &str = "DROP TABLE base; DROP TABLE seen; DROP TABLE device; DROP TABLE lost; DROP TABLE sync; DROP TABLE decor; DROP TABLE theme; ALTER TABLE entry DROP COLUMN style; ALTER TABLE todo DROP COLUMN style; PRAGMA user_version = 4";
 
 #[test]
 fn files_of_the_fourth_version_are_carried_over() {
@@ -192,7 +192,7 @@ fn copies_of_the_version_before_are_compared_as_well() {
     s.add_todo("이불", None).unwrap();
     s.backup(d(1), false).unwrap();
     let file = s.backups()[0].file.clone();
-    rusqlite::Connection::open(&file).unwrap().execute_batch("ALTER TABLE entry DROP COLUMN style; ALTER TABLE todo DROP COLUMN style; DROP TABLE decor; DROP TABLE theme; PRAGMA user_version = 4").unwrap();
+    rusqlite::Connection::open(&file).unwrap().execute_batch("ALTER TABLE entry DROP COLUMN style; ALTER TABLE todo DROP COLUMN style; DROP TABLE decor; DROP TABLE theme; DROP TABLE base; DROP TABLE seen; DROP TABLE device; DROP TABLE lost; DROP TABLE sync; PRAGMA user_version = 4").unwrap();
     // The entries of now are in that copy already
     for n in 0..3 { s.restore(&file, d(2).number() as i64 * 1440 + n, |_| true).unwrap(); }
     assert!(s.backups().iter().all(|b| b.before.is_none()));

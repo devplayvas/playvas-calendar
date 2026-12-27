@@ -53,6 +53,12 @@ pub fn quick(line: &str, day: Date, near: Near) -> Quick {
     Quick { date: line.span.map(|s| s.0).or(date), line }
 }
 
+/// What someone wrote into a text, together with lines that came into it meanwhile. `was` = the text both began with.
+pub fn merged(was: &str, now: &str, text: &str) -> String {
+    let has = |all: &str, l: &str| all.lines().any(|o| o.trim_end() == l.trim_end());
+    let new = now.lines().filter(|l| !l.trim().is_empty() && !has(was, l) && !has(text, l));
+    [text.trim_end()].into_iter().filter(|t| !t.is_empty()).chain(new).collect::<Vec<_>>().join("\n")
+}
 /// `30분 전`, `1일 전`; `at` stands for no time before.
 pub fn before(minutes: u16, at: &str) -> String {
     match minutes {

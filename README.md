@@ -50,8 +50,8 @@ A free and open-source desktop calendar for Windows 10 and 11.
 | **Red days** | Saturdays, Sundays and Korean public holidays in red in every theme and at every size, including lunar holidays and substitute holidays from 2025 to 2040 |
 | **Lunar dates and solar terms** | Korean lunar dates from 1912 and the 24 solar terms from 1962, both to 2050. Computed from the JPL ephemeris DE440 and tested against the dates published by the Korea Astronomy and Space Science Institute. Shown for the first and fifteenth of a lunar month and for today, or for all days |
 | **Light on memory** | Drawn directly with Direct2D on the CPU, without a browser engine or a graphics device. Nothing runs while nothing changes |
-| **Several computers** | A folder that is kept in step by OneDrive, Dropbox, Google Drive or a network drive brings the calendars of several computers together. Each computer writes only files of its own, so nothing is overwritten. Changes to different parts of one entry are both kept, of two changes to the same part the later one, and an empty or missing folder never removes anything. Entries, to-dos, looks of days, shifts and own themes go along; size, place and the chosen theme stay with each computer |
-| **Local data** | Entries are kept in one SQLite file on the computer, with a daily copy of the last seven days that can be restored in the settings. No account. The program itself uses the network for one thing only: a free typeface that is not on the computer is fetched from its public repository when it is chosen, and used only if its SHA-256 checksum is the expected one |
+| **Several computers** | The calendars of several computers are brought together through Google Drive, or through a folder that is kept in step by OneDrive, Dropbox or a network drive. In Google Drive the program uses a hidden folder of its own and cannot see any other file. The user signs in with the browser, and what keeps the program signed in is encrypted by Windows and stays on that computer. Each computer writes only files of its own, so nothing is overwritten. Changes to different parts of one entry are both kept, of two changes to the same part the later one, and an empty or missing folder never removes anything. Entries, to-dos, looks of days, shifts and own themes go along; size, place and the chosen theme stay with each computer |
+| **Local data** | Entries are kept in one SQLite file on the computer, with a daily copy of the last seven days that can be restored in the settings. No account is needed, and there is no server of ours. The program uses the network for two things only: Google Drive, once the user has signed in, and a free typeface that is not on the computer, which is fetched from its public repository when it is chosen and used only if its SHA-256 checksum is the expected one |
 | **Settings** | Theme, accent, opacity, typefaces, text sizes, number of weeks, first day of the week, colour of Saturdays, lunar dates, numbers of the weeks, reminders and backups. Every change is shown at once |
 
 The calendar is in Korean.
@@ -81,6 +81,8 @@ cargo test -p playvas-calendar-core -p playvas-calendar-store
 ```
 
 The program is a single file, `PlayvasCalendar.exe`. `--data <folder>` keeps the entries in another folder.
+
+Google Drive needs an OAuth client of the type "Desktop app" with the scope `drive.appdata`. Its values go into `.env` (see `.env.example`), which `scripts/build.sh` reads. Without them everything else works, and Google Drive is not offered.
 
 `scripts/preview.sh` renders the calendar at any size to PNG files without opening a window.
 

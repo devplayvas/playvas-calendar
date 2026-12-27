@@ -1,8 +1,9 @@
 //! Brings this calendar together with those of other computers: when it is done, and what is shown of it.
+//! The place is a folder that the user chose, or Google Drive.
 //! Files are read and written on another thread. The entries themselves are only touched here.
-use crate::{app::App, files, maker, settings, system::{message, minute}};
-use playvas_calendar_core::{ics, settings::Together};
-use playvas_calendar_store::{Store, sync::*};
+use crate::{app::App, files, google::{self, Signing}, maker, settings, system::{message, minute, show}, web::Net};
+use playvas_calendar_core::{ics, settings::{Service, Together}};
+use playvas_calendar_store::{Store, sync::{*, google::{Account, Drive, Session}}};
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,8 @@ use windows::core::*;
 
 /// Sent to the hidden window when the other thread is ready.
 pub const SYNCED: u32 = WM_APP + 6;
+/// Sent to it when somebody has signed in with the browser, or has not.
+pub const SIGNED: u32 = WM_APP + 7;
 pub const TIMER: usize = 20;
 /// Seconds after the program has begun, after a change, while the computer is used, and while it is not.
 const BEGIN: u32 = 20;
@@ -33,7 +36,14 @@ enum Answer { Found(Reach<Found>), /// Whether pictures have come.
     Sent(Reach<Reach<bool>>) }
 #[derive(Default)]
 pub struct Sync {
-    on: Cell<bool>, folder: RefCell<Option<PathBuf>>, auto: Cell<bool>, battery: Cell<bool>,
+    service: Cell<Service>, /// These are kept while another one is used, or none.
+    folder: RefCell<Option<PathBuf>>, session: RefCell<Option<Arc<Session>>>, auto: Cell<bool>, battery: Cell<bool>,
+    /// Some place was used once, and may be used again. Until then it does not matter when things were changed.
+    used: Cell<bool>,
+    /// The browser is open for it.
+    signing: RefCell<Option<Signing>>,
+    /// Folder of the entries, where the account is kept too.
+    home: PathBuf,
     /// This computer and this file, which is another one after it was copied.
     machine: String,
     busy: Cell<bool>,
@@ -66,22 +76,25 @@ impl Sync {
         let mut size = size_of_val(&id) as u32;
         let _ = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, w!("SOFTWARE\\Microsoft\\Cryptography"), w!("MachineGuid"), RRF_RT_REG_SZ, None, Some(id.as_mut_ptr().cast()), Some(&mut size)) };
         // Only a number made from it is kept
-        Sync { machine: ics::id(&["computer", &String::from_utf16_lossy(&id), &name(), &folder.to_string_lossy().to_lowercase()]), ..Sync::default() }
+        Sync { machine: ics::id(&["computer", &String::from_utf16_lossy(&id), &name(), &folder.to_string_lossy().to_lowercase()]), home: folder.into(), ..Sync::default() }
     }
-    pub fn is_on(&self) -> bool { self.on.get() }
+    pub fn is_on(&self) -> bool { self.service.get() != Service::Off }
     pub fn is_busy(&self) -> bool { self.busy.get() }
     pub fn has_folder(&self) -> bool { self.folder.borrow().is_some() }
+    pub fn has_account(&self) -> bool { self.session.borrow().is_some() }
     /// Something is wrong that the user should know: at once when only they can help, otherwise after a day.
     pub fn warns(&self) -> bool {
-        self.on.get() && (self.newer.get() || self.broken.get() || match &*self.trouble.borrow() { None => false, Some(Fail::SignIn | Fail::Full) => true, Some(Fail::Away(_)) => now() - self.last.get() > DAY })
+        self.is_on() && (self.newer.get() || self.broken.get() || match &*self.trouble.borrow() { None => false, Some(Fail::SignIn | Fail::Full) => true, Some(Fail::Away(_)) => now() - self.last.get() > DAY })
     }
     pub fn holds(&self) -> bool { self.held.get() }
     pub fn why(&self) -> Option<&'static str> {
-        if !self.on.get() { return None }
+        if !self.is_on() { return None }
         if self.broken.get() { return Some("저장 실패") }
-        match &*self.trouble.borrow() { Some(Fail::Away(_)) => Some("폴더 연결 안 됨"), Some(Fail::SignIn) => Some("로그인 필요"), Some(Fail::Full) => Some("저장 공간 부족"), None => self.newer.get().then_some("새 버전 필요") }
+        match &*self.trouble.borrow() { Some(Fail::Away(_)) => Some(if self.service.get() == Service::Google { "연결 안 됨" } else { "폴더 연결 안 됨" }), Some(Fail::SignIn) => Some("로그인 필요"), Some(Fail::Full) => Some("저장 공간 부족"), None => self.newer.get().then_some("새 버전 필요") }
     }
 }
+/// Names the account without telling whose it is.
+fn place_of(a: &Account) -> String { format!("google|{}", ics::id(&["account", &a.id])) }
 /// Name of the computer.
 fn name() -> String { std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into()) }
 /// Seconds since a key or the mouse was used.
@@ -99,46 +112,110 @@ impl App {
         s.battery.set(read("sync_battery") != "0");
         s.done.set(read("synced").parse::<i64>().is_ok_and(|n| n > 0));
         s.last.set(read("synced").parse().ok().filter(|n| *n > 0).unwrap_or_else(now));
-        s.on.set(read("sync") == "folder" && s.has_folder() && self.join());
+        s.session.replace(google::client().and_then(|c| Some(Arc::new(Session::new(c, google::read(&s.home)?)))));
+        s.service.set(match read("sync").as_str() { "folder" if s.has_folder() => Service::Folder, "google" if google::client().is_some() => Service::Google, _ => Service::Off });
+        if self.join().is_none() { s.service.set(Service::Off) }
+        s.used.set(!matches!(self.store.borrow().place(), Ok(None)));
         self.sync_first();
     }
     /// After the program has begun, or the computer was asleep.
     pub fn sync_first(&self) {
         let s = &self.sync;
-        if !s.on.get() || !s.auto.get() || s.held.replace(true) { return }
+        if !s.is_on() || !s.auto.get() || s.held.replace(true) { return }
         self.sync_in(BEGIN);
         unsafe { SetTimer(Some(self.hub), HELD, HOLD * 1000, None); }
     }
     /// Reminders need not wait any longer.
     pub fn sync_let_go(&self) { unsafe { let _ = KillTimer(Some(self.hub), HELD); } if self.sync.held.take() { self.remind() } }
     /// Tells the store which place is used.
-    fn join(&self) -> bool {
-        let place = format!("folder|{}", self.sync.folder.borrow().as_ref().map_or(String::new(), |f| f.to_string_lossy().to_lowercase()));
-        let r = self.store.borrow_mut().join(&self.sync.machine, &place);
-        if let Err(e) = &r { eprintln!("sync not begun: {e}") }
-        r.is_ok()
-    }
-    /// Switches it on or off, or takes another folder.
-    pub fn sync_with(&self, on: bool, folder: Option<PathBuf>) {
+    /// Returns whether it is another one than before. `None` = it could not be done.
+    fn join(&self) -> Option<bool> {
         let s = &self.sync;
-        if folder.is_none() && on == s.on.get() { return }
+        let place = match s.service.get() {
+            Service::Off => return Some(false),
+            Service::Folder => format!("folder|{}", s.folder.borrow().as_ref().map_or(String::new(), |f| f.to_string_lossy().to_lowercase())),
+            // Until somebody signs in again it stays what it was
+            Service::Google => match &*s.session.borrow() { Some(s) => place_of(&s.account), None => return Some(false) },
+        };
+        let other = self.store.borrow_mut().join(&s.machine, &place).inspect_err(|e| eprintln!("sync not begun: {e}")).ok();
+        if other.is_some() { s.used.set(true) }
+        other
+    }
+    pub fn sync_folder(&self, folder: PathBuf) {
+        self.sign_stop();
+        let f = playvas_calendar_store::sync::Folder::meant(folder);
+        self.save("sync_folder", &f.to_string_lossy());
+        self.sync.folder.replace(Some(f));
+        self.sync_begin(Service::Folder);
+    }
+    /// Opens the browser, where the user signs in.
+    pub fn sign_in(&self) {
+        let Some(client) = google::client() else { return };
+        self.sign_stop();
+        let hub = self.hub.0 as usize;
+        let email = self.sync.session.borrow().as_ref().map(|s| s.account.email.clone()).filter(|e| !e.is_empty());
+        let r = Signing::begin(client, email.as_deref(), self.fits(), show, move || unsafe { let _ = PostMessageW(Some(HWND(hub as *mut c_void)), SIGNED, WPARAM(0), LPARAM(0)); });
+        match r { Ok(s) => { self.sync.signing.replace(Some(s)); } Err(e) => message(None, &format!("로그인 실패\n{e}")) }
+        settings::refresh(self);
+    }
+    /// While Google Drive is used it has to stay the same account.
+    fn fits(&self) -> impl Fn(&Account) -> bool + Send + 'static {
+        let place = self.store.borrow().place().ok().flatten().filter(|p| self.sync.service.get() == Service::Google && p.starts_with("google|"));
+        move |a| place.as_ref().is_none_or(|p| *p == place_of(a))
+    }
+    pub fn sign_stop(&self) { if let Some(s) = self.sync.signing.take() { s.stop() } }
+    /// The browser has answered, or nobody waits for it any longer.
+    pub fn signed(&self) {
+        let s = &self.sync;
+        // One that was given up says so too
+        let Some(answer) = s.signing.borrow().as_ref().and_then(|s| s.answer()) else { return };
+        s.signing.take();
+        match answer {
+            None => {}
+            Some(Err(Fail::SignIn)) => message(None, "Google Drive 권한 없음"),
+            Some(Err(e)) => { eprintln!("not signed in: {e:?}"); message(None, "로그인 실패\n연결 안 됨") }
+            Some(Ok(account)) => {
+                // Whoever signs in again is asked for the same account: two calendars that were brought together cannot be taken apart
+                if !self.fits()(&account) { settings::refresh(self); return message(None, "로그인 실패\n다른 계정") }
+                // Otherwise the next start would go on with somebody else
+                if let Err(e) = google::keep(&s.home, &account) { settings::refresh(self); return message(None, &format!("로그인 정보 저장 실패\n{e}")) }
+                if let Some(c) = google::client() { s.session.replace(Some(Arc::new(Session::new(c, account)))); self.sync_begin(Service::Google) }
+            }
+        }
+        settings::refresh(self);
+    }
+    /// Forgets the account on this computer. Other computers stay signed in: Google can only shut out all of them at once.
+    pub fn sign_out(&self) {
+        self.sign_stop();
+        if self.sync.service.get() == Service::Google { self.sync_with(Service::Off) }
+        if !google::forget(&self.sync.home) { return message(None, "로그인 정보 삭제 실패") }
+        self.sync.session.take();
+        settings::refresh(self);
+    }
+    /// Uses another service, or none.
+    pub fn sync_with(&self, service: Service) { self.sign_stop(); if service != self.sync.service.get() { self.sync_begin(service) } }
+    fn sync_begin(&self, service: Service) {
+        let s = &self.sync;
         self.sync_note();
         unsafe { let _ = KillTimer(Some(self.hub), TIMER); }
         if s.busy.get() { s.stale.set(true) }
         s.failed.set(0);
         s.trouble.replace(None);
         s.newer.set(false);
-        if let Some(f) = folder.map(playvas_calendar_store::sync::Folder::meant) { self.save("sync_folder", &f.to_string_lossy()); s.folder.replace(Some(f)); s.done.set(false); s.noted.set(0); self.save("synced", "0"); }
-        if on {
+        if service != Service::Off {
             // As it was before anything is brought in
             let r = self.store.borrow().copy_before(minute().0).map_err(|e| e.to_string());
-            if let Err(e) = r { s.on.set(false); self.save("sync", ""); return message(None, &format!("백업 실패\n{e}")) }
+            if let Err(e) = r { s.service.set(Service::Off); self.save("sync", ""); return message(None, &format!("백업 실패\n{e}")) }
             s.last.set(now());
         }
-        s.on.set(on && self.join());
-        if on && !s.on.get() { message(None, "동기화 시작 실패") }
+        s.service.set(service);
+        match self.join() {
+            None => { s.service.set(Service::Off); message(None, "동기화 시작 실패") }
+            Some(true) => { s.done.set(false); s.noted.set(0); self.save("synced", "0"); }
+            Some(false) => {}
+        }
         s.broken.set(false);
-        self.save("sync", if s.on.get() { "folder" } else { "" });
+        self.save("sync", match s.service.get() { Service::Off => "", Service::Folder => "folder", Service::Google => "google" });
         s.drawn.set(false);
         self.redraw(None);
         self.sync_let_go();
@@ -147,12 +224,12 @@ impl App {
     pub fn sync_auto(&self, on: bool) { self.sync.auto.set(on); self.save("sync_auto", if on { "1" } else { "0" }); self.sync_in(CHANGED) }
     pub fn sync_battery(&self, on: bool) { self.sync.battery.set(on); self.save("sync_battery", if on { "1" } else { "0" }); }
     /// After so many seconds, unless it is asked for.
-    pub fn sync_in(&self, seconds: u32) { if self.sync.on.get() && self.sync.auto.get() { unsafe { SetTimer(Some(self.hub), TIMER, seconds * 1000, None); } } }
+    pub fn sync_in(&self, seconds: u32) { if self.sync.is_on() && self.sync.auto.get() { unsafe { SetTimer(Some(self.hub), TIMER, seconds * 1000, None); } } }
     /// Something may have been changed.
     pub fn sync_soon(&self) {
         let s = &self.sync;
         // Also while it is switched off, as it may be switched on again
-        if !s.has_folder() || self.store.borrow().changes() == s.sent.get() { return }
+        if !s.used.get() || self.store.borrow().changes() == s.sent.get() { return }
         // Also when it is not brought together by itself: it has to be known when it was changed
         if s.busy.get() { s.again.set(true) } else { unsafe { SetTimer(Some(self.hub), TIMER, CHANGED * 1000, None); } }
     }
@@ -160,7 +237,7 @@ impl App {
     pub fn sync_note(&self) {
         let s = &self.sync;
         let changes = self.store.borrow().changes();
-        if !s.has_folder() || changes == s.sent.get() || changes == s.dated.get() { return }
+        if !s.used.get() || changes == s.sent.get() || changes == s.dated.get() { return }
         let r = self.store.borrow_mut().note();
         if let Err(e) = r { return eprintln!("not taken down: {e}") }
         s.dated.set(self.store.borrow().changes());
@@ -172,7 +249,7 @@ impl App {
         unsafe { let _ = KillTimer(Some(self.hub), TIMER); }
         if s.busy.get() { return }
         self.sync_note();
-        if !s.on.get() { return }
+        if !s.is_on() { return }
         if !asked && !s.auto.get() { return }
         let changed = self.store.borrow().changes() != s.sent.get();
         // Nobody is here to see it. That someone has come back is noticed without looking at the place
@@ -190,10 +267,17 @@ impl App {
         settings::refresh(self);
     }
     fn elsewhere(&self, f: impl FnOnce(&dyn Place) -> Answer + Send + 'static) {
-        let Some(folder) = self.sync.folder.borrow().clone() else { return };
+        let s = &self.sync;
+        let (folder, session) = (s.folder.borrow().clone().filter(|_| s.service.get() == Service::Folder), s.session.borrow().clone().filter(|_| s.service.get() == Service::Google));
+        if folder.is_none() && session.is_none() { return self.ended(Some(Fail::SignIn)) }
         let (answer, hub) = (self.sync.answer.clone(), self.hub.0 as usize);
         let run = move || {
-            let a = f(&playvas_calendar_store::sync::Folder::new(&folder));
+            let wrong = |e: Fail| Answer::Sent(Err(e));
+            let a = match (&folder, &session) {
+                (Some(p), _) => f(&playvas_calendar_store::sync::Folder::new(p)),
+                (_, Some(session)) => match Net::new() { Ok(net) => f(&Drive::new(&net, session)), Err(e) => wrong(Fail::Away(e.to_string())) },
+                _ => wrong(Fail::SignIn),
+            };
             if let Ok(mut l) = answer.lock() { *l = Some(a) }
             unsafe { let _ = PostMessageW(Some(HWND(hub as *mut c_void)), SYNCED, WPARAM(0), LPARAM(0)); }
         };
@@ -206,7 +290,7 @@ impl App {
         // Not while an entry is being dragged: it is looked for again in a moment
         if self.is_dragging() { unsafe { SetTimer(Some(self.hub), LATER, 500, None); } return }
         let Some(a) = s.answer.lock().ok().and_then(|mut l| l.take()) else { return };
-        if s.stale.take() { s.busy.set(false); s.step.take(); return if s.on.get() { self.sync_now(true) } else { settings::refresh(self) } }
+        if s.stale.take() { s.busy.set(false); s.step.take(); return if s.is_on() { self.sync_now(true) } else { settings::refresh(self) } }
         match a {
             Answer::Found(Err(e)) | Answer::Sent(Err(e)) => self.ended(Some(e)),
             Answer::Found(Ok(found)) => {
@@ -263,7 +347,9 @@ impl App {
         let again = s.again.take();
         if again { self.sync_note() }
         s.sent.set(self.store.borrow().changes());
-        self.sync_in(if again { CHANGED } else { match s.failed.get() { 0 => USED, n => (60 << (n - 1).min(6)).min(3600) } });
+        // To see that the network is back costs little
+        let longest = if s.service.get() == Service::Google && matches!(*s.trouble.borrow(), Some(Fail::Away(_))) { USED } else { 3600 };
+        self.sync_in(if again { CHANGED } else { match s.failed.get() { 0 => USED, n => (60 << (n - 1).min(6)).min(longest) } });
         if s.drawn.replace(s.warns()) != s.warns() { self.redraw(None) }
         self.sync_let_go();
         settings::refresh(self);
@@ -274,9 +360,11 @@ impl App {
         let today = self.today();
         let when = |ms: i64| { let (d, m) = files::when(ms / 60_000); let (_, month, day) = d.ymd(); format!("{} {:02}:{:02}", if d == today { "오늘".to_string() } else { format!("{month}월 {day}일") }, m / 60, m % 60) };
         Together {
-            on: s.on.get(), folder: s.folder.borrow().as_ref().map_or(String::new(), |f| f.to_string_lossy().into_owned()), auto: s.auto.get(), battery: s.battery.get(),
+            service: s.service.get(), google: google::client().is_some(), signing: s.signing.borrow().is_some(), again: matches!(*s.trouble.borrow(), Some(Fail::SignIn)),
+            account: s.session.borrow().as_ref().map_or(String::new(), |s| if s.account.email.is_empty() { "로그인됨".into() } else { s.account.email.clone() }),
+            folder: s.folder.borrow().as_ref().map_or(String::new(), |f| f.to_string_lossy().into_owned()), auto: s.auto.get(), battery: s.battery.get(),
             last: if s.done.get() { when(s.last.get()) } else { "없음".into() }, busy: s.busy.get(), trouble: s.why(),
-            devices: if s.on.get() { store.devices().unwrap_or_default().into_iter().map(|d| (d.name, if d.here { "현재 기기".into() } else { when(d.at) })).collect() } else { Vec::new() },
+            devices: if s.is_on() { store.devices().unwrap_or_default().into_iter().map(|d| (d.name, if d.here { "현재 기기".into() } else { when(d.at) })).collect() } else { Vec::new() },
         }
     }
 }

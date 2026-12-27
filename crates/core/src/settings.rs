@@ -55,9 +55,10 @@ pub enum Act {
     TrayOpens(bool),
     Key(usize, Option<Key>), /// The next keys that are pressed are for this one.
     Listen(Option<usize>),
-    /// Brings computers together through a folder, or no longer.
-    Sync(bool), /// Asks which folder.
-    SyncFolder, SyncNow, SyncAuto(bool), /// Also without a power supply.
+    /// Brings computers together through this, or no longer.
+    Sync(Service), /// Asks which folder.
+    SyncFolder, /// Opens the browser. Gives up on it. Forgets the account on this computer.
+    SignIn, SignStop, SignOut, SyncNow, SyncAuto(bool), /// Also without a power supply.
     SyncBattery(bool),
     BackUp, Folder,
     /// Asks for a file, and takes what was read from it.
@@ -99,9 +100,18 @@ pub struct Taken { pub name: String, pub new: usize, /// They were taken before.
 pub struct Gone { pub id: String, pub title: String, pub date: Option<Date>, pub repeats: bool, /// Days until it is gone for good.
     pub left: i64 }
 
+/// What brings computers together.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Service { #[default] Off, Folder, Google }
+
 /// How computers are brought together.
 #[derive(Clone, Debug, Default)]
-pub struct Together { pub on: bool, pub folder: String, pub auto: bool, pub battery: bool, /// When it was done last.
+pub struct Together { pub service: Service, pub folder: String, /// This program can be used with Google Drive.
+    pub google: bool, /// Address of who has signed in.
+    pub account: String, /// The browser is open for it.
+    pub signing: bool, /// They have to do it again.
+    pub again: bool,
+    pub auto: bool, pub battery: bool, /// When it was done last.
     pub last: String, pub busy: bool, /// Why it cannot be done.
     pub trouble: Option<&'static str>,
     /// Their names, and when they last wrote something.
@@ -275,15 +285,27 @@ pub fn page(s: &State, page: usize) -> Vec<Group<Act>> {
         ],
         SYNC => {
             let t = &s.sync;
-            let mut place = vec![row("서비스", choice([("폴더".to_string(), true), ("끔".to_string(), false)], t.on, Act::Sync))];
-            if !t.on { return vec![group("저장 위치", place)] }
-            place.push(row("폴더", Value::Noted(t.folder.clone(), ("변경".into(), Act::SyncFolder))));
+            let mut all = Vec::new();
+            // While the browser is open it looks as it is going to be
+            let shown = if t.signing { Service::Google } else { t.service };
+            for (name, v) in [("Google Drive", Service::Google), ("폴더", Service::Folder), ("끔", Service::Off)] { if v != Service::Google || t.google { all.push((name.to_string(), shown == v, Act::Sync(v))) } }
+            let mut place = vec![row("서비스", Value::Choice(all))];
+            if t.signing { place.push(row("계정", Value::Noted("로그인 중".into(), ("취소".into(), Act::SignStop)))) }
+            // Also while something else is used, as long as it is kept
+            let account = (!t.account.is_empty() && !t.signing).then(|| row("계정", Value::Noted(t.account.clone(), ("연결 해제".into(), Act::SignOut))));
+            match shown {
+                _ if t.signing => return vec![group("저장 위치", place)],
+                Service::Off => { place.extend(account); return vec![group("저장 위치", place)] }
+                Service::Folder => place.push(row("폴더", Value::Noted(t.folder.clone(), ("변경".into(), Act::SyncFolder)))),
+                Service::Google => {}
+            }
+            place.extend(account);
             let mut all = vec![group("저장 위치", place), group("동기화", vec![
                 row("자동 동기화", on(t.auto, Act::SyncAuto(!t.auto))),
                 row("마지막 동기화", if t.busy { Value::Text("동기화 중".into()) } else { Value::Noted(t.last.clone(), ("지금 동기화".into(), Act::SyncNow)) }),
                 row("배터리 사용 중 동기화", on(t.battery, Act::SyncBattery(!t.battery))),
             ])];
-            if let Some(w) = t.trouble { all[1].rows.insert(1, row("상태", Value::Text(w.into()))) }
+            if let Some(w) = t.trouble { all[1].rows.insert(1, row("상태", if t.again { Value::Noted(w.into(), ("로그인".into(), Act::SignIn)) } else { Value::Text(w.into()) })) }
             if !t.devices.is_empty() { all.push(group("기기", t.devices.iter().map(|(name, at)| row(name, Value::Text(at.clone()))).collect())) }
             all
         }

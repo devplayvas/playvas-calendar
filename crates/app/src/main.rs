@@ -5,6 +5,7 @@
 #[cfg(windows)] mod editor;
 #[cfg(windows)] mod fetch;
 #[cfg(windows)] mod files;
+#[cfg(windows)] mod google;
 #[cfg(windows)] mod looks;
 #[cfg(windows)] mod maker;
 #[cfg(windows)] mod mine;
@@ -19,6 +20,7 @@
 #[cfg(windows)] mod sync;
 #[cfg(windows)] mod system;
 #[cfg(windows)] mod toast;
+#[cfg(windows)] mod web;
 
 #[cfg(windows)]
 fn main() { app::main() }

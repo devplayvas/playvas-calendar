@@ -3,7 +3,7 @@
 //! Two windows: `hub` is never shown and owns the notification area icon and the clock,
 //! `calendar` is the visible one. Nothing runs between events, and no picture is kept after it was handed to Windows.
 use crate::{corner, editor, fetch, files, looks::{self, About}, maker, mine::Mine, months, peek, quick, search, settings, slip, sticker, sync::{self, Sync}, system::*, toast::*};
-use playvas_calendar_core::{date::{Date, days_in_month}, day, duty::Duties, form::{self, At}, ics, table, holiday, hotkey::{self, HOTKEYS}, layout::*, lunar, note::{self, Line, Near}, place::{self, Area, Edge, Preset}, panel::{self, Shade}, remind, sticker::{Group, PAPERS}, style::{self, Style}, settings::{self as shown, AGAIN, Act, Letters, PART, SIZE_NAMES, State, WEEKS}, theme::{Family, THEMES, Theme}, tone::{self, Choice, Seen}, typeface::{self, Chosen, Stored, TYPEFACES}};
+use playvas_calendar_core::{date::{Date, days_in_month}, day, duty::Duties, form::{self, At}, ics, table, holiday, hotkey::{self, HOTKEYS}, layout::*, lunar, note::{self, Line, Near}, place::{self, Area, Edge, Preset}, panel::{self, Shade}, remind, sticker::{Group, PAPERS}, style::{self, Style}, settings::{self as shown, AGAIN, Act, Letters, PART, SIZE_NAMES, Service, State, WEEKS}, theme::{Family, THEMES, Theme}, tone::{self, Choice, Seen}, typeface::{self, Chosen, Stored, TYPEFACES}};
 use playvas_calendar_render::*;
 use playvas_calendar_store::{Due, Entry, Key, Scope, Store, Todo};
 use std::cell::{Cell, RefCell};
@@ -965,7 +965,11 @@ impl App {
                 self.save(HOTKEYS[n].1, &hotkey::Key::stored(key));
                 self.take_keys();
             }
-            Act::Sync(on) => self.sync_with(on, None),
+            Act::Sync(Service::Google) if !self.sync.has_account() => self.sign_in(),
+            Act::Sync(service) => self.sync_with(service),
+            Act::SignIn => self.sign_in(),
+            Act::SignStop => self.sign_stop(),
+            Act::SignOut => self.sign_out(),
             Act::SyncNow => self.sync_now(true),
             Act::SyncAuto(on) => self.sync_auto(on),
             Act::SyncBattery(on) => self.sync_battery(on),
@@ -1510,6 +1514,7 @@ unsafe extern "system" fn hub_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         ANSWER => app.answer(),
         fetch::FETCHED => app.fetched(),
         sync::SYNCED => app.synced(),
+        sync::SIGNED => app.signed(),
         WM_TIMER if w.0 == sync::HELD => app.sync_let_go(),
         WM_TIMER if w.0 == sync::LATER => { let _ = KillTimer(Some(hwnd), sync::LATER); app.synced() }
         WM_TIMER if w.0 == sync::TIMER => app.sync_now(false),

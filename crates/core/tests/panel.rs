@@ -18,7 +18,7 @@ fn state(order: &str) -> State {
     duties.set(duty::read(order), today, None);
     State {
         today, start: true, visible: true, locked: false, week_start: 0, text: 100, letters: letters(), weeks: 0, dim_past: true, lunar: 1, terms: false, week_numbers: false, ddays: true, saturday_blue: false, theme: 0, themes: Themes::default(), follow: true, accent: None, opacity: 0, dense: 86, least: 80, dark: true, desktop: 0x808080, color: 4,
-        duties, duties_on: true, usable: (true, false), remind: true, again: 10, todos: true, overdue: false, sync: Together { on: true, folder: "C:\\Users\\Playvas\\OneDrive\\문서\\달력".into(), auto: true, battery: true, last: "오늘 19:41".into(), busy: false, trouble: None, devices: vec![("집 PC".into(), "현재 기기".into()), ("노트북".into(), "오늘 08:12".into())] }, shield: false, by_weeks: true, one_click: false, peek: true, tray_date: true, tray_opens: true, keys: [(Some(HOTKEYS[0].2), false), (Some(HOTKEYS[1].2), true), (Some(HOTKEYS[2].2), false), (None, false)], listens: Some(2), several: false, backups: (0..9).map(|n| settings::Backup { day: today.add(-(n % 7)), before: (n > 6).then_some((15, 47)), file: format!("{n}") }).collect(), file: Some(Taken { name: "가족 달력.ics".into(), new: 128, known: 3, days: Some((today, today.add(400))), left: vec![Left { title: "월급날".into(), date: Some(today), why: Why::Rule }], altered: vec![Left { title: "정산".into(), date: Some(today), why: Why::LastDay }], done: false }), span: 0, trash: vec![Gone { id: "a".into(), title: "치과".into(), date: Some(today), repeats: true, left: 30 }, Gone { id: "b".into(), title: "책장 정리".into(), date: None, repeats: false, left: 1 }], ask: Some(Act::Restore("1".into())), version: "0.0.1".into(),
+        duties, duties_on: true, usable: (true, false), remind: true, again: 10, todos: true, overdue: false, sync: Together { service: Service::Folder, google: true, account: String::new(), signing: false, again: false, folder: "C:\\Users\\Playvas\\OneDrive\\문서\\달력".into(), auto: true, battery: true, last: "오늘 19:41".into(), busy: false, trouble: None, devices: vec![("집 PC".into(), "현재 기기".into()), ("노트북".into(), "오늘 08:12".into())] }, shield: false, by_weeks: true, one_click: false, peek: true, tray_date: true, tray_opens: true, keys: [(Some(HOTKEYS[0].2), false), (Some(HOTKEYS[1].2), true), (Some(HOTKEYS[2].2), false), (None, false)], listens: Some(2), several: false, backups: (0..9).map(|n| settings::Backup { day: today.add(-(n % 7)), before: (n > 6).then_some((15, 47)), file: format!("{n}") }).collect(), file: Some(Taken { name: "가족 달력.ics".into(), new: 128, known: 3, days: Some((today, today.add(400))), left: vec![Left { title: "월급날".into(), date: Some(today), why: Why::Rule }], altered: vec![Left { title: "정산".into(), date: Some(today), why: Why::LastDay }], done: false }), span: 0, trash: vec![Gone { id: "a".into(), title: "치과".into(), date: Some(today), repeats: true, left: 30 }, Gone { id: "b".into(), title: "책장 정리".into(), date: None, repeats: false, left: 1 }], ask: Some(Act::Restore("1".into())), version: "0.0.1".into(),
     }
 }
 fn overlap(a: &Rect, b: &Rect) -> bool { a.right().min(b.right()) - a.x.max(b.x) > 0.6 && a.bottom().min(b.bottom()) - a.y.max(b.y) > 0.6 }
@@ -381,11 +381,24 @@ fn computers_are_brought_together_in_the_settings() {
     let hits = |s: &State| settings::compose(1.0, &Rough, s, SYNC, 0.0).hits().iter().map(|h| h.1.clone()).collect::<Vec<_>>();
     let texts = |s: &State| settings::compose(1.0, &Rough, s, SYNC, 0.0).shapes.into_iter().filter_map(|k| match k { Shape::Text { text, .. } => Some(text), _ => None }).collect::<Vec<_>>();
     let on = hits(&s);
-    for a in [Act::Sync(false), Act::SyncFolder, Act::SyncNow, Act::SyncAuto(false), Act::SyncBattery(false)] { assert!(on.contains(&a), "{a:?}") }
+    assert!(!on.contains(&Act::SignOut));
+    for a in [Act::Sync(Service::Off), Act::Sync(Service::Google), Act::SyncFolder, Act::SyncNow, Act::SyncAuto(false), Act::SyncBattery(false)] { assert!(on.contains(&a), "{a:?}") }
     for t in ["현재 기기", "노트북", "오늘 08:12"] { assert!(texts(&s).iter().any(|x| x == t), "{t}") }
     assert!(!texts(&s).iter().any(|t| t == "상태"));
     let wrong = State { sync: Together { trouble: Some("폴더 연결 안 됨"), busy: true, ..s.sync.clone() }, ..s.clone() };
     assert!(texts(&wrong).iter().any(|t| t == "폴더 연결 안 됨") && !hits(&wrong).contains(&Act::SyncNow));
+    // Google Drive, and what there is to do when the user has to sign in again
+    let google = State { sync: Together { service: Service::Google, account: "sample@gmail.com".into(), ..s.sync.clone() }, ..s.clone() };
+    assert!(texts(&google).iter().any(|t| t == "sample@gmail.com") && hits(&google).contains(&Act::SignOut) && !hits(&google).contains(&Act::SyncFolder) && !hits(&google).contains(&Act::SignIn));
+    let again = State { sync: Together { trouble: Some("로그인 필요"), again: true, ..google.sync.clone() }, ..google.clone() };
+    assert!(hits(&again).contains(&Act::SignIn));
+    let signing = State { sync: Together { signing: true, ..s.sync.clone() }, ..s.clone() };
+    assert!(hits(&signing).contains(&Act::SignStop) && !hits(&signing).contains(&Act::SyncNow) && texts(&signing).iter().any(|t| t == "로그인 중"));
+    // An account that is kept can be forgotten, whatever is used
+    for service in [Service::Off, Service::Folder] { assert!(hits(&State { sync: Together { service, ..google.sync.clone() }, ..google.clone() }).contains(&Act::SignOut)) }
+    // Built without what Google knows it by
+    let none = State { sync: Together { google: false, ..s.sync.clone() }, ..s.clone() };
+    assert!(!hits(&none).contains(&Act::Sync(Service::Google)) && !texts(&none).iter().any(|t| t == "Google Drive"));
     let off = State { sync: Together { folder: String::new(), ..Default::default() }, ..s };
-    assert!(hits(&off).contains(&Act::Sync(true)) && !hits(&off).contains(&Act::SyncNow));
+    assert!(hits(&off).contains(&Act::Sync(Service::Folder)) && !hits(&off).contains(&Act::SyncNow));
 }

@@ -1,6 +1,6 @@
 //! The settings. Every change takes effect at once.
 use crate::{app::{App, Dress, app}, files, sheet::{self, Field}, system::{message, shield, work_areas}};
-use playvas_calendar_core::{duty, ics::Read, hotkey::Key, panel::{Panel, SETTINGS, TOP}, own::{Base, Cells, Own}, place::{self, Area}, settings::{self, Act, DUTY, LETTERS, LOOKS, Taken}, theme::KINDS, typeface::Installed};
+use playvas_calendar_core::{duty, ics::Read, hotkey::Key, panel::{Panel, SETTINGS, TOP}, own::{Base, Cells, Own}, place::{self, Area}, settings::{self, Act, DUTY, LETTERS, LOOKS, Service, Taken}, theme::KINDS, typeface::Installed};
 use playvas_calendar_render::Picture;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -146,7 +146,7 @@ impl Settings {
             }
             // Without a folder it is asked for
             Act::SyncFolder => self.join(app),
-            Act::Sync(true) if !app.sync.has_folder() => self.join(app),
+            Act::Sync(Service::Folder) if !app.sync.has_folder() => self.join(app),
             Act::TakeIn => {
                 let file = self.file.take();
                 if let Some((r, t)) = file {
@@ -194,8 +194,10 @@ impl Settings {
     }
     /// Asks for the folder that other computers have too.
     fn join(&self, app: &App) {
+        // Not while the browser may still answer
+        app.sign_stop();
         match files::ask_folder(self.hwnd) {
-            Ok(Some(path)) => app.sync_with(true, Some(path)),
+            Ok(Some(path)) => app.sync_folder(path),
             Ok(None) => {}
             Err(e) => message(Some(self.hwnd), &format!("폴더를 고를 수 없음\n{e}")),
         }

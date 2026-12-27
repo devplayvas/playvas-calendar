@@ -12,6 +12,7 @@
 //! What was last known of a row is in the table `base`. The difference to the row itself is what the user did since then,
 //! so nothing else in this crate has to know about sync.
 mod folder;
+pub mod google;
 mod parts;
 pub use folder::Folder;
 use crate::*;
@@ -352,7 +353,8 @@ fn count(t: &Connection, key: &str) -> Result<i64> { Ok(state(t, key)?.and_then(
 impl Store {
     /// Makes this calendar one of those that are brought together. `machine` tells the computer and the file apart from
     /// others: a file that was copied becomes a computer of its own. `place` = where the files are, in words that change with it.
-    pub fn join(&mut self, machine: &str, place: &str) -> Result<()> {
+    /// Returns whether it is another place than before.
+    pub fn join(&mut self, machine: &str, place: &str) -> Result<bool> {
         let t = self.db.transaction()?;
         if state(&t, "machine")?.as_deref() != Some(machine) {
             set_state(&t, "me", t.query_row("SELECT lower(hex(randomblob(8)))", [], |r| r.get::<_, String>(0))?)?;
@@ -360,13 +362,17 @@ impl Store {
             set_state(&t, "number", 0)?;
             t.execute("DELETE FROM seen", [])?;
         }
-        if state(&t, "place")?.as_deref() != Some(place) {
+        let other = state(&t, "place")?.as_deref() != Some(place);
+        if other {
             set_state(&t, "place", place)?;
             t.execute("DELETE FROM seen", [])?;
             t.execute("DELETE FROM device", [])?;
         }
-        t.commit()
+        t.commit()?;
+        Ok(other)
     }
+    /// The place of `join` that was used last, also when none is used now.
+    pub fn place(&self) -> Result<Option<String>> { state(&self.db, "place") }
     /// Copies everything as it is now, before others are brought in. `minute` as for a restore.
     pub fn copy_before(&self, minute: i64) -> std::result::Result<(), Box<dyn std::error::Error>> { self.keep_before(minute, &|key| !key.starts_with("duty_") && key != "memo") }
     /// Another number after every change of the file.

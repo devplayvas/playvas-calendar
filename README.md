@@ -7,6 +7,7 @@
 A free and open-source desktop calendar for Windows 10 and 11.
 
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-FF6B6B)](LICENSE)
+[![Download](https://img.shields.io/github/v/release/devplayvas/playvas-calendar?include_prereleases&label=download&color=6D5BFF)](https://github.com/devplayvas/playvas-calendar/releases)
 ![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011%20%2864--bit%29-252c55)
 
 <img src="docs/images/sizes.png" width="820" alt="The same calendar at eight sizes, from 960 by 680 down to 200 by 220 pixels">
@@ -50,15 +51,19 @@ A free and open-source desktop calendar for Windows 10 and 11.
 | **Red days** | Saturdays, Sundays and Korean public holidays in red in every theme and at every size, including lunar holidays and substitute holidays from 2025 to 2040 |
 | **Lunar dates and solar terms** | Korean lunar dates from 1912 and the 24 solar terms from 1962, both to 2050. Computed from the JPL ephemeris DE440 and tested against the dates published by the Korea Astronomy and Space Science Institute. Shown for the first and fifteenth of a lunar month and for today, or for all days |
 | **Light on memory** | Drawn directly with Direct2D on the CPU, without a browser engine or a graphics device. Nothing runs while nothing changes |
-| **Several computers** | The calendars of several computers are brought together through Google Drive, or through a folder that is kept in step by OneDrive, Dropbox or a network drive. In Google Drive the program uses a hidden folder of its own and cannot see any other file. The user signs in with the browser, and what keeps the program signed in is encrypted by Windows and stays on that computer. Each computer writes only files of its own, so nothing is overwritten. Changes to different parts of one entry are both kept, of two changes to the same part the later one, and an empty or missing folder never removes anything. Entries, to-dos, looks of days, shifts and own themes go along; size, place and the chosen theme stay with each computer |
-| **Local data** | Entries are kept in one SQLite file on the computer, with a daily copy of the last seven days that can be restored in the settings. No account is needed, and there is no server of ours. The program uses the network for two things only: Google Drive, once the user has signed in, and a free typeface that is not on the computer, which is fetched from its public repository when it is chosen and used only if its SHA-256 checksum is the expected one |
+| **Several computers** | The calendars of several computers are brought together through a folder that is kept in step by OneDrive, Google Drive for desktop, Dropbox or a network drive. Each computer writes only files of its own, so nothing is overwritten. Changes to different parts of one entry are both kept, of two changes to the same part the later one, and an empty or missing folder never removes anything. Entries, to-dos, looks of days, shifts and own themes go along; size, place and the chosen theme stay with each computer |
+| **Local data** | Entries are kept in one SQLite file on the computer, with a daily copy of the last seven days that can be restored in the settings. No account is needed, and there is no server of ours. The program uses the network for one thing only: a free typeface that is not on the computer, which is fetched from its public repository when it is chosen and used only if its SHA-256 checksum is the expected one |
 | **Settings** | Theme, accent, opacity, typefaces, text sizes, number of weeks, first day of the week, colour of Saturdays, lunar dates, numbers of the weeks, reminders and backups. Every change is shown at once |
 
 The calendar is in Korean.
 
-## Status
+## Installation
 
-In development. There is no download yet; the project can be built from source.
+1. Download `PlayvasCalendar_<version>_x64-setup.exe` from [Releases](https://github.com/devplayvas/playvas-calendar/releases).
+2. Run it. Administrator rights are not needed. The installer is not digitally signed, so Windows may show a SmartScreen warning; the SHA-256 checksum of every release is on its page.
+3. Starting with Windows is switched on in the settings.
+
+A later version is installed the same way and takes the place of the calendar that runs. Uninstalling leaves the entries in `%LOCALAPPDATA%\Playvas\Calendar`.
 
 ## Build
 
@@ -82,7 +87,7 @@ cargo test -p playvas-calendar-core -p playvas-calendar-store
 
 The program is a single file, `PlayvasCalendar.exe`. `--data <folder>` keeps the entries in another folder.
 
-Google Drive needs an OAuth client of the type "Desktop app" with the scope `drive.appdata`. Its values go into `.env` (see `.env.example`), which `scripts/build.sh` reads. Without them everything else works, and Google Drive is not offered.
+`scripts/setup.sh` builds the installer on Linux or WSL and needs [NSIS](https://nsis.sourceforge.io).
 
 `scripts/preview.sh` renders the calendar at any size to PNG files without opening a window.
 
@@ -95,6 +100,7 @@ Google Drive needs an OAuth client of the type "Desktop app" with the scope `dri
 | `crates/render` | Direct2D drawing |
 | `crates/app` | The desktop window, the window of a day, the to-do sticker, search and settings, notifications and the notification area icon |
 | `crates/preview` | Command-line tool that renders and checks sizes |
+| `installer` | The installer, and the test that installs, updates and removes the program |
 
 ## License
 

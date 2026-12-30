@@ -264,8 +264,15 @@ thread_local! { static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None
 pub fn app() -> Option<Rc<App>> { APP.with(|a| a.borrow().clone()) }
 
 pub fn main() {
+    // For the installer: the calendar of the user stores what is being written and leaves. Fails if it is still there
+    if std::env::args().any(|a| a == "--quit") { std::process::exit(if quit() { 0 } else { 1 }) }
     if let Err(e) = run() { message(None, &format!("시작 실패\n{e}")) }
 }
+
+/// The folder of the user, and what the window that belongs to a folder is called.
+fn usual() -> Option<PathBuf> { Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Playvas").join("Calendar")) }
+fn called(folder: &std::path::Path) -> HSTRING { HSTRING::from(folder.to_string_lossy().to_lowercase().as_str()) }
+fn quit() -> bool { unsafe { usual().is_none_or(|f| FindWindowW(HUB, &called(&f)).map_or(true, end)) } }
 
 fn run() -> std::result::Result<(), Box<dyn std::error::Error>> { unsafe {
     let args: Vec<String> = std::env::args().collect();
@@ -273,10 +280,10 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> { unsafe {
     let other = args.iter().any(|a| a == "--data");
     let folder = match args.iter().position(|a| a == "--data").and_then(|i| args.get(i + 1)) {
         Some(f) => PathBuf::from(f),
-        None => PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA")?).join("Playvas").join("Calendar"),
+        None => usual().ok_or("LOCALAPPDATA")?,
     };
     std::fs::create_dir_all(&folder)?;
-    let title = HSTRING::from(folder.to_string_lossy().to_lowercase().as_str());
+    let title = called(&folder);
     let mutex = HSTRING::from(format!("PlayvasCalendar-{}", title.to_string().replace(['\\', '/'], "|")));
     let only = CreateMutexW(None, false, &mutex)?;
     // Another one that is just starting has no window yet

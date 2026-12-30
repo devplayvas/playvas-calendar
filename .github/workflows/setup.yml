@@ -1,0 +1,49 @@
+name: Setup
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Test the installer of this release instead of a new one
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: setup-${{ github.ref }}-${{ inputs.tag }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the release
+        if: inputs.tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          gh release download "$TAG" --dir setup
+          cd setup && sha256sum -c SHA256SUMS.txt
+      - name: Build the installer
+        if: ${{ !inputs.tag }}
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal && rustup default stable
+          cargo build --locked --release -p playvas-calendar
+          mkdir setup && python scripts/third-party-notices.py > setup/THIRD-PARTY-NOTICES.txt
+          choco install nsis --no-progress -y
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          root=$(cygpath -w "$PWD")
+          MSYS2_ARG_CONV_EXCL='*' "/c/Program Files (x86)/NSIS/makensis.exe" -V2 "-DVERSION=$version" "-DEXE=$root\\target\\release\\PlayvasCalendar.exe" "-DNOTICES=$root\\setup\\THIRD-PARTY-NOTICES.txt" "-DOUT=$root\\setup\\PlayvasCalendar_${version}_x64-setup.exe" installer/setup.nsi
+      - name: Install, use, update and remove
+        shell: pwsh
+        run: installer/test.ps1 (Get-Item setup/*-setup.exe).FullName

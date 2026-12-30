@@ -133,7 +133,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "playvas-calendar"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "embed-resource",
  "playvas-calendar-core",
@@ -144,14 +144,14 @@ dependencies = [
 
 [[package]]
 name = "playvas-calendar-core"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "unicode-segmentation",
 ]
 
 [[package]]
 name = "playvas-calendar-preview"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "playvas-calendar-core",
  "playvas-calendar-render",
@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "playvas-calendar-render"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "playvas-calendar-core",
  "windows",
@@ -168,7 +168,7 @@ dependencies = [
 
 [[package]]
 name = "playvas-calendar-store"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "playvas-calendar-core",
  "rusqlite",

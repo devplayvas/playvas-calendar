@@ -3,10 +3,11 @@
 
 Usage: python3 scripts/third-party-notices.py > THIRD-PARTY-NOTICES.txt
 """
-import json, os, subprocess
+import json, os, subprocess, sys
 
 TARGET = "x86_64-pc-windows-msvc"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.stdout.reconfigure(encoding="utf-8")
 
 
 def run(*command): return subprocess.check_output(command, cwd=ROOT, text=True, encoding="utf-8")

@@ -130,6 +130,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let read = [(Icon::Date, "12월 24일 목"), (Icon::Clock, "17:30"), (Icon::Repeat, "매주 목"), (Icon::Bell, "30분 전"), (Icon::Entries, "할 일"), (Icon::Flag, "D-day")].map(|(i, t)| (i, t.to_string()));
                 let (q, h) = panel::quick(scale, fonts, c, &read, &colors, &list, 3, veil);
                 save(format!("quick-{name}"), &q.shapes, &[], (panel::QUICK.0 * scale).round(), h)?;
+                // With a line as it is written
+                let (mut q, h) = panel::quick(scale, fonts, c, &read[..2], &colors, &[entry("19:30", "헬스", 2, None, "")], 0, veil);
+                q.shapes.push(Shape::Text { rect: Rect { x: 42.0 * scale, y: 14.0 * scale, w: 440.0 * scale, h: 23.0 * scale }, text: "목요일 오후 5시 30분 케이크 찾기".into(), px: 17.0 * scale, weight: Weight::Regular, ink: Ink::Rgb(c.ink), faded: false, strike: false });
+                save(format!("quick-{name}-written"), &q.shapes, &[], (panel::QUICK.0 * scale).round(), h)?;
                 for n in [0, 1, 3] {
                     let t = THEMES[n];
                     let t = Theme { sheet: (t.sheet.0, 1.0), look: Look { radius: 0.0, ..t.look }, ..t };

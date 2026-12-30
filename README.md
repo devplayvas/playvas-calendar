@@ -10,7 +10,7 @@ A free and open-source desktop calendar for Windows 10 and 11.
 [![Download](https://img.shields.io/github/v/release/devplayvas/playvas-calendar?include_prereleases&label=download&color=6D5BFF)](https://github.com/devplayvas/playvas-calendar/releases)
 ![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011%20%2864--bit%29-252c55)
 
-<img src="docs/images/sizes.png" width="820" alt="The same calendar at eight sizes, from 960 by 680 down to 200 by 220 pixels">
+<img src="docs/images/sizes.png" width="820" alt="The same calendar at seven sizes, from 640 by 480 down to 192 by 200 pixels">
 
 </div>
 
